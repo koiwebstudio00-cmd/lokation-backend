@@ -8,7 +8,8 @@ import {
   seedSuperAdmin,
   seedTenantWithUsers,
   TEST_PASSWORD,
-  truncateAll
+  truncateAll,
+  uploadPresigned
 } from "./helpers.js";
 
 type Agent = ReturnType<typeof request.agent>;
@@ -176,7 +177,8 @@ describe.runIf(DB_AVAILABLE)("Feedback (sugerencias y reportes)", () => {
       .send({ count: 2 });
     expect(presign.status).toBe(200);
     expect(presign.body.uploads).toHaveLength(2);
-    const keys = presign.body.uploads.map((u: { r2_key: string }) => u.r2_key);
+    const keys = presign.body.uploads.map((u: { storage_key: string }) => u.storage_key);
+    await uploadPresigned(app, presign.body.uploads);
 
     const confirm = await agenteA.agent
       .post(`/v1/feedback/${reporteId}/adjuntos/confirm`)

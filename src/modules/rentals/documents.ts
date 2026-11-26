@@ -23,7 +23,7 @@ const uploadTicketSchema = z.object({
   folderId: uuid.optional(),
   mode: z.enum(["vault", "contract"]), title: metadata.shape.title, kind: metadata.shape.kind,
   visibility: metadata.shape.visibility.default("interna"), originalName: z.string().trim().min(1).max(255),
-  contractId: uuid.optional(), personId: uuid.optional(), dossierKind: z.enum(["identidad","ingresos","garantia","otro"]).optional(),
+  subjectPersonId:uuid.optional(), contractId: uuid.optional(), personId: uuid.optional(), dossierKind: z.enum(["identidad","ingresos","garantia","otro"]).optional(),
   size: z.number().int().min(8).max(10 * 1024 * 1024)
 }).strict();
 rentalDocumentRoutes.post("/rental-documents/upload-ticket", async (req,res) => {
@@ -40,7 +40,7 @@ rentalDocumentRoutes.post("/rental-documents/upload-ticket", async (req,res) => 
   });
   const query = new URLSearchParams({title:info.title,kind:info.kind});
   if(info.folderId) query.set("folderId",info.folderId);
-  if(info.mode === "contract") query.set("visibility",info.visibility);
+  if(info.mode === "contract") { query.set("visibility",info.visibility);if(info.subjectPersonId)query.set("subjectPersonId",info.subjectPersonId); }
   else {
     query.set("originalName",info.originalName);
     if(info.contractId) { query.set("contractId",info.contractId); query.set("personId",info.personId!); query.set("dossierKind",info.dossierKind!); }
@@ -134,7 +134,9 @@ rentalDocumentRoutes.get("/rental-contracts/:id/documents", async (req, res) => 
   const data = await runWithContext(auth, async (tx) => {
     const contract = await tx.rentalContract.findUnique({ where: { id }, select: { id: true } });
     if (!contract) throw new ApiError("NOT_FOUND", "El contrato no existe.");
-    return tx.rentalDocument.findMany({ where: { contractId: id, deletedAt:null }, select, orderBy: { createdAt: "desc" } });
+    const docs=await tx.rentalDocument.findMany({ where: { contractId: id, deletedAt:null }, select, orderBy: { createdAt: "desc" } });
+    const subjects=await tx.$queryRaw<{id:string;nombre:string}[]>`SELECT d.id,p.nombre FROM rental_documents d JOIN rental_people p ON p.id=d.subject_person_id AND p.tenant_id=d.tenant_id WHERE d.contract_id=${id}::uuid AND d.deleted_at IS NULL`;
+    return docs.map(d=>({...d,subject:subjects.find(p=>p.id===d.id)?.nombre??null}));
   });
   res.json({ data });
 });
@@ -151,9 +153,16 @@ rentalDocumentRoutes.post("/rental-contracts/:id/documents", express.raw({ type:
   const key = newDocumentKey(auth.tenantId!, id);
   await saveRentalPdf(key, req.body);
   try {
-    const document = await runWithContext(auth,
-      (tx) => tx.rentalDocument.create({ data: { tenantId: auth.tenantId!, contractId: id,
-        uploadedById: auth.userId, storageKey: key, size: req.body.length, ...info }, select }));
+    const subject=uuid.optional().parse(req.query.subjectPersonId);
+    const document = await runWithContext(auth,async tx=>{
+      const doc=await tx.rentalDocument.create({data:{tenantId:auth.tenantId!,contractId:id,uploadedById:auth.userId,storageKey:key,size:req.body.length,...info},select});
+      if(subject){
+        const matched=await tx.$executeRaw`UPDATE rental_documents d SET subject_person_id=${subject}::uuid FROM rental_contracts c WHERE d.id=${doc.id}::uuid AND d.contract_id=c.id AND
+          (${subject}::uuid IN(c.owner_person_id,c.tenant_person_id) OR EXISTS(SELECT FROM rental_guarantors g WHERE g.person_id=${subject}::uuid AND g.contract_id=c.id))`;
+        if(!matched)throw new ApiError("VALIDATION_ERROR","La persona debe estar vinculada a este contrato.");
+      }
+      return doc;
+    });
     res.status(201).json({ document });
   } catch (error) {
     await deleteRentalPdf(key);

@@ -32,14 +32,12 @@ Pantallas guiadas del front (el backend solo expone los endpoints):
 
 Bajas: `PATCH /users/:id { estado: inactivo }` — conserva sus propiedades (reasignables por el admin editándolas), revoca sesiones activas.
 
-## 4. Migración de Lamelas (tenant fundador)
+## 4. Operaciones manuales sobre usuarios
 
-Caso especial: Lamelas no pasa por invitaciones — sus usuarios ya existen en Supabase.
+La importación desde el prototipo ya se completó y sus scripts se retiraron. Para casos fuera del flujo de invitación, el super admin usa la CLI:
 
-1. Crear tenant `lamelas` + importar `users` (sin password: hash incompatible con Supabase Auth).
-2. Importar `properties` (todas con `publicacion = 'publicada'` para no interrumpir la operación actual) y `property_images` (fotos ya copiadas a R2).
-3. Todos los usuarios se importan con rol `agente` y una contraseña aleatoria irrecuperable (decisión 2026-07-26). El super admin de Koi promueve después al designado por Lamelas: `npm run admin -- set-rol --email <email> --rol admin`. Cada vendedor define la suya por el flujo de reset; si el SMTP todavía no está configurado, el operador puede fijarla con `npm run admin -- set-password --email <email>`.
-4. Validar con Lamelas: login de todos, inventario completo visible, fotos OK. Recién ahí, apagar Supabase.
+- Promover o cambiar el rol: `npm run admin -- set-rol --email <email> --rol admin`.
+- Fijar una contraseña si el correo todavía no está configurado: `npm run admin -- set-password --email <email>`. Lo habitual es que cada usuario la defina con el flujo de recuperación.
 
 ## 5. Self-service (post-MVP, diseñado)
 

@@ -1,5 +1,7 @@
 # back-lamelas
 
+> **Nota 2026-11-26.** Supabase y Cloudflare R2 ya no forman parte del proyecto: no quedan código, variables ni scripts que dependan de ellos. Sus menciones en este documento son históricas.
+
 Backend API REST multi-tenant de la plataforma inmobiliaria (Koi Studio).
 Express 5 + TypeScript + Prisma + Postgres 17 (RLS). Documentación en `docs/`.
 

@@ -5,6 +5,7 @@ import { ACCESS_COOKIE, CSRF_COOKIE } from "../../lib/cookies.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { ApiError } from "../../lib/errors.js";
 import { rentalDocumentRoutes } from "./documents.js";
+import { requestRoutes } from "./requests.js";
 import { rentalPortalRoutes } from "./portal.js";
 
 declare global {
@@ -27,7 +28,7 @@ fileTransferRoutes.use("/file-transfers", (req,res,next) => {
   }
   next();
 });
-fileTransferRoutes.post("/file-transfers/upload", requireAuth, requireRole("admin", "agente", "community"), async (req,res,next) => {
+fileTransferRoutes.post("/file-transfers/upload", (req,res,next) => req.fileTransfer?.portal ? next() : requireAuth(req,res,next), (req,res,next) => req.fileTransfer?.portal ? next() : requireRole("admin","agente","community")(req,res,next), async (req,res,next) => {
   const ticket = req.fileTransfer!;
   if (req.get("content-type") !== "application/octet-stream" && req.get("content-type") !== "application/pdf") throw new ApiError("VALIDATION_ERROR", "Formato de transferencia inválido.");
   if (Number(req.get("content-length")) !== ticket.size) throw new ApiError("VALIDATION_ERROR", "El tamaño no coincide con el archivo autorizado.");
@@ -35,10 +36,10 @@ fileTransferRoutes.post("/file-transfers/upload", requireAuth, requireRole("admi
   const inserted = await runWithContext({rol:"auth"}, tx => tx.$executeRaw`INSERT INTO file_upload_uses(id, expires_at) VALUES (${ticket.id}::uuid, ${new Date(ticket.expires)}) ON CONFLICT DO NOTHING`);
   if (!inserted) throw new ApiError("CONFLICT", "La autorización de carga ya fue utilizada.");
   req.url = ticket.path;
-  rentalDocumentRoutes(req,res,next);
+  (ticket.path.includes("/solicitudes/archivos/") || ticket.path.startsWith("/rental-requests/") ? requestRoutes : rentalDocumentRoutes)(req,res,next);
 });
 fileTransferRoutes.get("/file-transfers/download", (req,res,next) => {
   const ticket = req.fileTransfer!;
   req.url = ticket.path;
-  (ticket.portal ? rentalPortalRoutes : rentalDocumentRoutes)(req,res,next);
+  (ticket.path.includes("/solicitudes/archivos/") || ticket.path.startsWith("/rental-requests/") ? requestRoutes : ticket.portal ? rentalPortalRoutes : rentalDocumentRoutes)(req,res,next);
 });

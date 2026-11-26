@@ -8,8 +8,8 @@ export async function seedClients(prisma: PrismaClient, tenantId: string, adminI
     const email = `${role}@clientes-demo-${suffix}.test`;
     const existing = await prisma.rentalPerson.findFirst({ where: { tenantId, email } });
     const person = existing ?? await prisma.rentalPerson.create({ data: { tenantId, createdById: adminId,
-      nombre: `${role === "comprador" ? "Comprador" : "Vendedor"} Demo ${suffix.toUpperCase()}`, email,
-      roles: role === "vendedor" ? ["vendedor", "propietario"] : ["comprador"] } });
+      nombre: `${role === "comprador" ? "Comprador" : "Propietario"} Demo ${suffix.toUpperCase()}`, email,
+      roles: role === "vendedor" ? ["propietario"] : ["comprador"] } });
     people.push(person);
   }
   const canalRef = `seed-client-sale-${suffix}`;

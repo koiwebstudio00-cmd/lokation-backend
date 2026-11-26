@@ -1,5 +1,7 @@
 # Plan MVP — Backend + BD en VPS
 
+> **Nota 2026-11-26.** Supabase y Cloudflare R2 ya no forman parte del proyecto: no quedan código, variables ni scripts que dependan de ellos. Sus menciones en este documento son históricas.
+
 > **Plan histórico.** Las fases y estimaciones documentan el desarrollo inicial;
 > para el comportamiento implementado usar `api-spec.md`, `arquitectura.md`,
 > `diagrama-er.md`, `permisos-rls.md` y `webhooks.md`.

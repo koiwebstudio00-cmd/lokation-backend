@@ -59,9 +59,10 @@ describe.runIf(DB_AVAILABLE)("Cuentas de servicios de alquiler", () => {
     expect((await create(propertyB, input)).status).toBe(404);
   });
 
-  it("aísla tenants y restringe acceso a administradores", async () => {
+  it("limita al vendedor a sus inmuebles y aísla las dos inmobiliarias", async () => {
     expect((await adminB.get(`/v1/rental-properties/${propertyA}/services`)).status).toBe(404);
-    expect((await agentA.get(`/v1/rental-properties/${propertyA}/services`)).status).toBe(403);
+    expect((await agentA.get(`/v1/rental-properties/${propertyA}/services`)).status).toBe(200);
+    expect((await agentA.get(`/v1/rental-properties/${propertyB}/services`)).status).toBe(404);
     expect((await request(app).get(`/v1/rental-properties/${propertyA}/services`)).status).toBe(401);
     expect(await runWithContext({ tenantId: b.tenant.id, userId: b.admin.id, rol: "admin" },
       (tx) => tx.rentalServiceAccount.findMany())).toHaveLength(0);

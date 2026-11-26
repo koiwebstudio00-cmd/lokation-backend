@@ -55,7 +55,7 @@ describe.runIf(DB_AVAILABLE)("Personas de alquiler", () => {
     expect((await adminB.get(`/v1/rental-people/${personId}`)).status).toBe(404);
     expect((await adminB.patch(`/v1/rental-people/${personId}`).set("x-csrf-token", csrfB)
       .send({ nombre: "Cambio cruzado" })).status).toBe(404);
-    expect((await agentA.get("/v1/rental-people")).status).toBe(403);
+    expect((await agentA.get("/v1/rental-people").expect(200)).body.data).toEqual([]);
     const rows = await runWithContext({ tenantId: b.tenant.id, userId: b.admin.id, rol: "admin" },
       (tx) => tx.rentalPerson.findMany());
     expect(rows).toHaveLength(0);

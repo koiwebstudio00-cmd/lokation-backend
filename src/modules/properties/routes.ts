@@ -83,6 +83,7 @@ const createSchema = z.object({
   precio: z.coerce.number().nonnegative("El precio es obligatorio."),
   moneda: z.enum(["ARS", "USD"]).default("ARS"),
   // El vendedor puede fijar el estado ya en el alta (ej: cargar una privada).
+  administrationOnly: z.boolean().optional(),
   estado: estadoEnum.default("disponible")
 });
 

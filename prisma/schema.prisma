@@ -378,6 +378,8 @@ model Tenant {
 }
 
 model User {
+  fic_payers_fic_payers_created_by_tenant_idTousers fic_payers[]             @relation("fic_payers_created_by_tenant_idTousers")
+  fic_payers_fic_payers_ended_by_tenant_idTousers   fic_payers[]             @relation("fic_payers_ended_by_tenant_idTousers")
   assignedCaptations Captation[] @relation("captationAssignee")
   createdCaptations Captation[] @relation("captationCreator")
 
@@ -439,6 +441,7 @@ model User {
 }
 
 model Property {
+  fic_relations         fic_relations[]
   captations Captation[]
 
   managed Boolean @default(false)
@@ -508,6 +511,10 @@ model Property {
 /// Contacto comercial interno. Los roles son una clasificación preliminar;
 /// los permisos de portales se derivarán del contrato y sus vínculos vigentes.
 model RentalPerson {
+  fic_documents     fic_documents[]
+  fic_payers        fic_payers[]
+  fic_profiles      fic_profiles[]
+  fic_relations     fic_relations[]
   captations Captation[]
 
   id          String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -538,6 +545,10 @@ model RentalPerson {
 /// Registro administrativo de un contrato. Un borrador no acredita firma ni
 /// genera automáticamente cargos o cambios de publicación.
 model RentalContract {
+  renewedFromId String? @unique(map: "rental_renewal_once") @map("renewed_from_id") @db.Uuid
+  source RentalContract? @relation("Renewal", fields: [renewedFromId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction, map: "rental_renewal_source_fk")
+  renewals RentalContract[] @relation("Renewal")
+  fic_payers          fic_payers[]
   id             String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId       String               @map("tenant_id") @db.Uuid
   propertyId     String               @map("property_id") @db.Uuid
@@ -671,17 +682,18 @@ model RentalCharge {
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
   contractId  String   @map("contract_id") @db.Uuid
-  createdById String   @map("created_by_id") @db.Uuid
+  createdById String?   @map("created_by_id") @db.Uuid
   period      DateTime @db.Date
   dueDate     DateTime @map("due_date") @db.Date
   amount      Decimal  @db.Decimal(14, 2)
   currency    Moneda
+  origin String @default("manual")
   concept     String   @default("alquiler")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   contract RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  createdBy User @relation("rentalChargeCreator", fields: [createdById], references: [id])
+  createdBy User? @relation("rentalChargeCreator", fields: [createdById], references: [id])
   payments RentalPayment[]
   settlements RentalSettlement[]
 
@@ -694,6 +706,7 @@ model RentalCharge {
 
 /// Cobro manual. Un error se revierte con motivo; el registro original persiste.
 model RentalPayment {
+  payerPersonId String? @map("payer_person_id") @db.Uuid
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
   idempotencyKey String @map("idempotency_key") @db.Uuid
@@ -1034,7 +1047,7 @@ model PropertyImage {
   id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId   String   @map("tenant_id") @db.Uuid
   propertyId String   @map("property_id") @db.Uuid
-  r2Key      String   @unique @map("r2_key")
+  storageKey String   @unique @map("storage_key")
   url        String
   esPortada  Boolean  @default(false) @map("es_portada")
   orden      Int      @default(0)
@@ -1335,7 +1348,7 @@ model FeedbackAdjunto {
   id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId   String   @map("tenant_id") @db.Uuid
   feedbackId String   @map("feedback_id") @db.Uuid
-  r2Key      String   @unique @map("r2_key")
+  storageKey String   @unique @map("storage_key")
   url        String
   orden      Int      @default(0)
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -1573,4 +1586,64 @@ model Captation {
   ownerPerson RentalPerson? @relation(fields:[ownerPersonId,tenantId],references:[id,tenantId],onDelete:NoAction,onUpdate:NoAction)
   property Property? @relation(fields:[propertyId,tenantId],references:[id,tenantId],onDelete:NoAction,onUpdate:NoAction)
   @@map("captations")
+}
+
+model fic_documents {
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id     String         @db.Uuid
+  person_id     String         @db.Uuid
+  relation_id   String?        @db.Uuid
+  tipo          String
+  nombre        String
+  storage_key   String         @unique
+  mime          String
+  created_at    DateTime       @default(now()) @db.Timestamptz(6)
+  rental_people RentalPerson   @relation(fields: [person_id, tenant_id], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+  fic_relations fic_relations? @relation(fields: [relation_id, person_id, tenant_id], references: [id, person_id, tenant_id], onDelete: NoAction, onUpdate: NoAction)
+}
+
+model fic_payers {
+  id                                           String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id                                    String         @db.Uuid
+  person_id                                    String         @db.Uuid
+  contract_id                                  String         @db.Uuid
+  created_by                                   String         @db.Uuid
+  created_at                                   DateTime       @default(now()) @db.Timestamptz(6)
+  ended_at                                     DateTime?      @db.Timestamptz(6)
+  ended_by                                     String?        @db.Uuid
+  motivo                                       String?
+  rental_contracts                             RentalContract @relation(fields: [contract_id, tenant_id], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+  users_fic_payers_created_by_tenant_idTousers User           @relation("fic_payers_created_by_tenant_idTousers", fields: [created_by, tenant_id], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+  users_fic_payers_ended_by_tenant_idTousers   User?          @relation("fic_payers_ended_by_tenant_idTousers", fields: [ended_by, tenant_id], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+  rental_people                                RentalPerson   @relation(fields: [person_id, tenant_id], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([person_id], map: "fic_payer_person")
+}
+
+model fic_profiles {
+  person_id     String       @id @db.Uuid
+  tenant_id     String       @db.Uuid
+  dni           String?
+  cuit          String?
+  whatsapp      String?
+  same_phone    Boolean      @default(false)
+  modalidad     String?
+  entidad       String?
+  titular       String?
+  cuenta        String?
+  rental_people RentalPerson @relation(fields: [person_id, tenant_id], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model fic_relations {
+  id            String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  person_id     String          @db.Uuid
+  property_id   String          @db.Uuid
+  tenant_id     String          @db.Uuid
+  caracter      String
+  fic_documents fic_documents[]
+  rental_people RentalPerson    @relation(fields: [person_id, tenant_id], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+  properties    Property        @relation(fields: [property_id, tenant_id], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([id, person_id, tenant_id])
+  @@unique([person_id, property_id, caracter])
 }

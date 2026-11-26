@@ -46,7 +46,6 @@ services:
       CORS_ORIGIN: ${CORS_ORIGIN:-https://lokation.koistudio.com.ar,https://admin-lokation.koistudio.com.ar}
       COOKIE_SECURE: "true"
       COOKIE_SAMESITE: lax
-      STORAGE_DRIVER: local
       LOCAL_STORAGE_DIR: /app/storage
       LOCAL_STORAGE_URL: ${LOCAL_STORAGE_URL:-https://api-lokation.koistudio.com.ar/media}
       RESEND_API_KEY: ${RESEND_API_KEY:?Configurar RESEND_API_KEY}

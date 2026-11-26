@@ -132,12 +132,12 @@ async function main() {
       }
     });
 
-    // URLs locales ficticias: permiten verificar portada y reordenamiento sin R2.
+    // URLs locales ficticias: permiten verificar portada y reordenamiento sin archivos reales.
     for (const [order, asset] of ["foto-1.svg", "foto-2.svg", "foto-3.svg"].entries()) {
       const key = `${tenant.id}/${rentalProperty.id}/demo-${order}.webp`;
       await prisma.propertyImage.upsert({
-        where: { r2Key: key }, update: {},
-        create: { tenantId: tenant.id, propertyId: rentalProperty.id, r2Key: key,
+        where: { storageKey: key }, update: {},
+        create: { tenantId: tenant.id, propertyId: rentalProperty.id, storageKey: key,
           url: `http://localhost:3000/demo/${asset}`, esPortada: order === 0, orden: order }
       });
     }

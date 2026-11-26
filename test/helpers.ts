@@ -2,6 +2,8 @@
 // bypassa RLS a propósito. La app bajo test usa app_rt (ver setup.ts).
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcrypt";
+import request from "supertest";
+import type { Express } from "express";
 
 export const DB_AVAILABLE = Boolean(process.env.DATABASE_URL_TEST);
 
@@ -64,4 +66,16 @@ export async function seedSuperAdmin() {
       rol: "super_admin"
     }
   });
+}
+
+// WebP mínimo de 1x1 para simular la subida del navegador al disco del VPS.
+const TEST_WEBP = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA", "base64");
+
+/** Hace el PUT a las URLs firmadas que devuelve presign, como haría el navegador. */
+export async function uploadPresigned(app: Express, uploads: { upload_url: string }[]) {
+  for (const { upload_url } of uploads) {
+    const url = new URL(upload_url);
+    const res = await request(app).put(url.pathname + url.search).set("Content-Type", "image/webp").send(TEST_WEBP);
+    if (res.status !== 201) throw new Error(`Subida de prueba falló: ${res.status}`);
+  }
 }

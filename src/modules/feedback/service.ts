@@ -1,11 +1,11 @@
 // Feedback — sugerencias y reportes de error de los usuarios del panel.
 // Un solo módulo con discriminador `tipo`. Solo los reportes ('error') aceptan
-// adjuntos (imágenes en R2). RLS es la autorización real (ver migración 0014):
+// adjuntos (imágenes en el disco del VPS). RLS es la autorización real (ver migración 0014):
 // Lectura global del panel; moderación exclusiva del superadmin.
 import { ApiError } from "../../lib/errors.js";
 import { sendMail } from "../../lib/mailer.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
-import { deleteObjects, newAttachmentKey, presignUpload, publicUrl, verifyUploadedObject } from "../../lib/r2.js";
+import { deleteObjects, newAttachmentKey, presignUpload, publicUrl, verifyUploadedObject } from "../../lib/storage.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { config } from "../../config.js";
 
@@ -171,18 +171,18 @@ export async function updateFeedbackEstado(
   });
 }
 
-/** Borra el ítem (cascade limpia adjuntos y comentarios). Devuelve las keys de R2. */
+/** Borra el ítem (cascade limpia adjuntos y comentarios). Borra también los archivos. */
 export async function deleteFeedback(auth: AccessClaims, id: string) {
-  const r2Keys = await runWithContext(ctxOf(auth), async (tx) => {
+  const storageKeys = await runWithContext(ctxOf(auth), async (tx) => {
     const adjuntos = await tx.feedbackAdjunto.findMany({
       where: { feedbackId: id },
-      select: { r2Key: true }
+      select: { storageKey: true }
     });
     const { count } = await tx.feedbackItem.deleteMany({ where: { id } });
     if (count === 0) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    return adjuntos.map((a) => a.r2Key);
+    return adjuntos.map((a) => a.storageKey);
   });
-  await deleteObjects(r2Keys);
+  await deleteObjects(storageKeys);
 }
 
 export async function addComentario(auth: AccessClaims, feedbackId: string, cuerpo: string) {
@@ -230,24 +230,24 @@ export async function presignAdjuntos(auth: AccessClaims, feedbackId: string, co
     }
     return Promise.all(
       Array.from({ length: count }, async () => {
-        const r2Key = newAttachmentKey(item.tenantId, feedbackId);
-        return { r2_key: r2Key, upload_url: await presignUpload(r2Key) };
+        const storageKey = newAttachmentKey(item.tenantId, feedbackId);
+        return { storage_key: storageKey, upload_url: await presignUpload(storageKey) };
       })
     );
   });
 }
 
-export async function confirmAdjuntos(auth: AccessClaims, feedbackId: string, r2Keys: string[]) {
+export async function confirmAdjuntos(auth: AccessClaims, feedbackId: string, storageKeys: string[]) {
   return runWithContext(ctxOf(auth), async (tx) => {
     const item = await itemParaAdjunto(tx, auth, feedbackId);
 
     const prefix = `${item.tenantId}/feedback/${feedbackId}/`;
-    if (r2Keys.some((k) => !k.startsWith(prefix))) {
+    if (storageKeys.some((k) => !k.startsWith(prefix))) {
       throw new ApiError("VALIDATION_ERROR", "Alguna key no corresponde a este reporte.");
     }
 
     const existing = await tx.feedbackAdjunto.count({ where: { feedbackId } });
-    if (existing + r2Keys.length > MAX_ADJUNTOS) {
+    if (existing + storageKeys.length > MAX_ADJUNTOS) {
       throw new ApiError("LIMIT_EXCEEDED", `Máximo ${MAX_ADJUNTOS} imágenes por reporte.`);
     }
 
@@ -258,11 +258,11 @@ export async function confirmAdjuntos(auth: AccessClaims, feedbackId: string, r2
     let orden = (maxOrden._max.orden ?? -1) + 1;
 
     const created = [];
-    for (const key of r2Keys) await verifyUploadedObject(key);
-    for (const r2Key of r2Keys) {
+    for (const key of storageKeys) await verifyUploadedObject(key);
+    for (const storageKey of storageKeys) {
       created.push(
         await tx.feedbackAdjunto.create({
-          data: { tenantId: item.tenantId, feedbackId, r2Key, url: publicUrl(r2Key), orden: orden++ }
+          data: { tenantId: item.tenantId, feedbackId, storageKey, url: publicUrl(storageKey), orden: orden++ }
         })
       );
     }
@@ -271,12 +271,12 @@ export async function confirmAdjuntos(auth: AccessClaims, feedbackId: string, r2
 }
 
 export async function removeAdjunto(auth: AccessClaims, adjuntoId: string) {
-  const r2Key = await runWithContext(ctxOf(auth), async (tx) => {
+  const storageKey = await runWithContext(ctxOf(auth), async (tx) => {
     const adjunto = await tx.feedbackAdjunto.findUnique({ where: { id: adjuntoId } });
     if (!adjunto) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     const { count } = await tx.feedbackAdjunto.deleteMany({ where: { id: adjuntoId } });
     if (count === 0) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    return adjunto.r2Key;
+    return adjunto.storageKey;
   });
-  await deleteObjects([r2Key]);
+  await deleteObjects([storageKey]);
 }

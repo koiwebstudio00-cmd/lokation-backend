@@ -91,7 +91,7 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
   it("aísla tenants, roles y referencias cruzadas", async () => {
     expect((await adminB.get(`/v1/rental-contracts/${contractA}/charges`)).status).toBe(404);
     expect((await adminA.get(`/v1/rental-contracts/${contractB}/charges`)).status).toBe(404);
-    expect((await agentA.get(`/v1/rental-contracts/${contractA}/charges`)).status).toBe(403);
+    expect((await agentA.get(`/v1/rental-contracts/${contractA}/charges`)).status).toBe(200);
     expect((await request(app).get(`/v1/rental-contracts/${contractA}/charges`)).status).toBe(401);
     expect(await runWithContext({ tenantId: b.tenant.id, userId: b.admin.id, rol: "admin" },
       (tx) => tx.rentalCharge.findMany())).toHaveLength(0);
@@ -109,7 +109,7 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
     expect(own.body.balances).toEqual([{ currency: "ARS", balance: "50000.25", overdue: "50000.25" }]);
     expect(other.body.contracts.vigente).toBe(1);
     expect(other.body.balances).toEqual([]);
-    expect((await agentA.get("/v1/rental-overview")).status).toBe(403);
+    expect((await agentA.get("/v1/rental-overview")).status).toBe(200);
   });
 
   it("aplica ajustes futuros y registra liquidación y pago manual al propietario", async () => {
@@ -166,6 +166,6 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
     expect((await adminA.post(marchSettlementPath).set("x-csrf-token", csrfA)
       .send({ commission: "5000", expenses: "0" })).status).toBe(201);
     expect((await adminB.get(`/v1/rental-contracts/${contractA}/settlements`)).status).toBe(404);
-    expect((await agentA.get(adjustmentPath)).status).toBe(403);
+    expect((await agentA.get(adjustmentPath)).status).toBe(200);
   });
 });

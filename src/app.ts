@@ -1,3 +1,4 @@
+import { ficRoutes } from "./modules/rentals/fic.js";
 import { captationRoutes } from "./modules/captations/routes.js";
 import { fileTransferRoutes } from "./modules/rentals/file-transfers.js";
 import { rentalDossierRoutes } from "./modules/rentals/dossiers.js";
@@ -32,6 +33,8 @@ import { rentalServiceRoutes } from "./modules/rentals/services.js";
 import { maintenanceRoutes } from "./modules/rentals/maintenance.js";
 import { rentalChargeRoutes } from "./modules/rentals/charges.js";
 import { rentalFinancialRoutes } from "./modules/rentals/financials.js";
+import { portfolioRoutes } from "./modules/rentals/portfolio.js";
+import { requestRoutes } from "./modules/rentals/requests.js";
 import { rentalPortalRoutes } from "./modules/rentals/portal.js";
 import { rentalInquiryRoutes } from "./modules/rentals/inquiries.js";
 import { vaultRoutes } from "./modules/rentals/vault.js";
@@ -67,15 +70,17 @@ export function buildApp() {
   // JSON re-serializado. Fuera de /v1 a propósito (regla 12: /v1 es el
   // contrato versionado; esto es transporte de un proveedor externo).
   app.use("/webhooks/zernio", express.raw({ type: "*/*", limit: "1mb" }), zernioWebhookRoutes);
-  if (config.STORAGE_DRIVER === "local") app.use("/media", localStorageRouter());
+  app.use("/media", localStorageRouter());
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
 
   const v1 = express.Router();
   v1.use(healthRoutes);
+  v1.use(ficRoutes);
   v1.use(fileTransferRoutes);
   v1.use(taskRoutes);
   v1.use(captationRoutes);
+  v1.use(portfolioRoutes);
   v1.use(managedPropertyRoutes);
   v1.use(rentalTermsRoutes);
   v1.use(notificationRoutes);
@@ -91,6 +96,7 @@ export function buildApp() {
   v1.use(rentalChargeRoutes);
   v1.use(rentalFinancialRoutes);
   v1.use(rentalPortalRoutes);
+  v1.use(requestRoutes);
   v1.use(rentalInquiryRoutes);
   v1.use(vaultRoutes);
   v1.use(rentalDocumentRoutes);

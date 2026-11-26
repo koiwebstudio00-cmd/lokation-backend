@@ -1,6 +1,9 @@
 // Corre antes de cada archivo de test (vitest setupFiles).
 // La app se conecta a la BD de test como app_rt (para que RLS aplique de verdad).
 import "dotenv/config";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 if (process.env.DATABASE_URL_TEST) {
   const url = new URL(process.env.DATABASE_URL_TEST);
@@ -24,3 +27,7 @@ process.env.AGENT_SERVICE_SECRET = "test-agent-service-secret-32-characters-long
 // Los tests nunca envían correos reales aun si el .env tiene credenciales.
 process.env.RESEND_API_KEY = "";
 process.env.SMTP_HOST = "";
+
+// Archivos subidos durante los tests: carpeta temporal, nunca ./storage.
+process.env.LOCAL_STORAGE_DIR = mkdtempSync(join(tmpdir(), "cubiko-test-storage-"));
+process.env.LOCAL_STORAGE_URL = "http://localhost:3001/media";

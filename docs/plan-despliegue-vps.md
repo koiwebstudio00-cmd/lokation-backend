@@ -1,7 +1,9 @@
 # Plan de despliegue — Fase 3.5 (VPS Hostinger + Dokploy)
 
+> **Nota 2026-11-26.** Supabase y Cloudflare R2 ya no forman parte del proyecto. Los archivos se guardan en un volumen persistente del VPS (`LOCAL_STORAGE_DIR`) y se sirven desde la API en `/media`. Las menciones a la migración desde Supabase en el orden de ejecución son registro histórico; los pasos operativos de abajo ya están actualizados.
+
 **Objetivo del finde:** `GET /health` OK en producción con SSL, push a `main` deploya solo, backup restaurado con éxito.
-**Herramienta elegida:** **Dokploy** (panel open source autoalojado). Trae incluido: proxy con SSL automático (Traefik, no hay que configurarlo a mano), deploy desde GitHub sin escribir workflows, gestión de bases de datos y backups a S3/R2 desde la UI. Reemplaza al despliegue manual del plan original del plan original de F3.5 — mismo checkpoint, menos piezas nuevas que aprender.
+**Herramienta elegida:** **Dokploy** (panel open source autoalojado). Trae incluido: proxy con SSL automático (Traefik, no hay que configurarlo a mano), deploy desde GitHub sin escribir workflows, gestión de bases de datos y backups a destinos S3 desde la UI. Reemplaza al despliegue manual del plan original del plan original de F3.5 — mismo checkpoint, menos piezas nuevas que aprender.
 **Estado al 2026-07-24:** VPS contratado ✅ · dominio existe, falta registro DNS · sin R2 prod, sin SMTP prod, sin SSH configurado, repo aún no en GitHub.
 
 ---
@@ -18,7 +20,7 @@ Decisión de Cacho: el deploy va al **final**, con todo probado en local primero
 6. **Pruebas integrales en local** (admin + web + emails + fotos) hasta que todo ande perfecto.
 7. **Subir todo al VPS**: Pasos 2–5 de este plan (BD + API en Dokploy, auto-deploy, backups con restore, smoke test) + apuntar los fronts a la URL de producción + corte final desde Supabase (re-corrida del script de migración con datos frescos).
 
-Los pasos 0.3 (R2), 0.4 (SMTP) y 0.5 (GitHub) siguen vigentes pero se necesitan antes: R2 para el punto 3, GitHub para el punto 7, SMTP puede esperar al punto 6–7 (en dev los emails se loggean a consola).
+Los pasos 0.3 (archivos y backups), 0.4 (SMTP) y 0.5 (GitHub) siguen vigentes; GitHub para el punto 7, SMTP puede esperar al punto 6–7 (en dev los emails se loggean a consola).
 
 ---
 
@@ -36,10 +38,9 @@ Todo lo de este paso desbloquea el resto. El DNS conviene hacerlo **primero** (p
 - [ ] Registro **A**: `panel.<tu-dominio>` → IP del VPS (para entrar a Dokploy con SSL en vez de `IP:3000`).
 - [ ] Verificar: `dig +short api.<tu-dominio>` devuelve la IP. Sin esto no hay certificado SSL.
 
-### 0.3 Cloudflare R2
-- [ ] Crear bucket `lamelas-prod` (fotos; free tier 10 GB alcanza — estimado ~0,6 GB) con dominio público habilitado.
-- [ ] Crear bucket `lamelas-backups` (privado).
-- [ ] API token de R2 (Object Read & Write) → guardar `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY` y el endpoint `https://<account_id>.r2.cloudflarestorage.com`.
+### 0.3 Archivos y backups
+- [ ] Volumen persistente para la API montado en `/app/storage` (fotos y documentos privados; estimado inicial ~0,6 GB).
+- [ ] Destino de backups fuera del VPS (bucket privado S3 compatible) con credenciales de lectura y escritura.
 
 ### 0.4 SMTP para nodemailer
 Nodemailer (ya en el código) necesita credenciales de un servidor SMTP. Opciones — cualquiera funciona sin tocar código:
@@ -85,7 +86,7 @@ Todo desde la UI de Dokploy:
 - [ ] Cargar variables de entorno en la UI (verificar nombres exactos contra el `.env.example` del repo):
   - `DATABASE_URL` (rol `app_rt`, host = nombre interno del servicio de BD) y URL de migraciones (rol `app_owner`)
   - Secrets JWT (generar: `openssl rand -base64 48`), `NODE_ENV=production`, `CORS_ORIGIN`, dominio de cookies
-  - R2: endpoint, keys, bucket, URL pública
+  - Archivos: `LOCAL_STORAGE_DIR=/app/storage` y `LOCAL_STORAGE_URL=https://api.<tu-dominio>/media`
   - SMTP: host, port, user, pass, from
 - [ ] Migraciones: el comando de arranque corre `npx prisma migrate deploy` (con la URL owner) antes de levantar el server — así cada deploy migra solo.
 - [ ] **Domains** de la app: `api.<tu-dominio>`, puerto 3000, HTTPS activado → Dokploy/Traefik emite el certificado solo.
@@ -109,13 +110,14 @@ Todo desde la UI de Dokploy:
 
 Obligatorio antes de F5: **sin restore probado no se migra Lamelas.**
 
-- [ ] Dokploy → **S3 Destinations**: agregar R2 (endpoint de 0.3, keys, bucket `lamelas-backups`).
+- [ ] Dokploy → **S3 Destinations**: agregar el destino de backups de 0.3.
 - [ ] En la BD `inmo`: programar **backup diario** (03:00) hacia ese destino.
-- [ ] Correr un backup manual ya y verificar que el archivo aparece en R2.
+- [ ] Correr un backup manual ya y verificar que el archivo aparece en el destino.
+- [ ] Programar también la copia del volumen de archivos (`/app/storage`).
 - [ ] **Prueba de restore**: crear una BD temporal `inmo_restore_test` → restaurar el dump (desde la UI de Dokploy o `pg_restore` en la terminal del contenedor) → verificar conteos de tablas clave → borrar la BD de prueba.
 - [ ] Documentar el procedimiento y los tiempos en `RESTORE.md` del repo (objetivo: restore < 1 h).
 
-**Checkpoint:** backup del día en R2 + restore verificado y documentado.
+**Checkpoint:** backup del día (base y archivos) en el destino + restore verificado y documentado.
 
 ---
 
@@ -125,7 +127,7 @@ Con curl/Postman contra `https://api.<tu-dominio>`:
 
 - [ ] `GET /health` OK.
 - [ ] Login super admin → crear tenant de prueba → invitación admin → aceptar → invitar agente (**verifica que los emails llegan de verdad** — revisar spam; si caen, repasar SPF/DKIM de 0.4).
-- [ ] Agente crea propiedad → presign R2 → subir foto real → confirm → visible en contexto public al instante (verifica R2 prod end-to-end).
+- [ ] Agente crea propiedad → presign → subir foto real a `/media/upload` → confirm → visible en contexto public al instante (verifica el almacenamiento de producción end-to-end).
 - [ ] Alta pública de lead por slug → email al agente → gestionar estado + nota.
 - [ ] Webhook de prueba (n8n o webhook.site) → `lead.created` llega firmado.
 - [ ] Aislamiento: segundo tenant no ve nada del primero.
@@ -139,7 +141,7 @@ Con curl/Postman contra `https://api.<tu-dominio>`:
 
 | Cuándo | Qué |
 |---|---|
-| Viernes | Paso 0 (DNS **ya**, SSH, R2, SMTP, repo a GitHub) |
+| Viernes | Paso 0 (DNS **ya**, SSH, volumen y backups, SMTP, repo a GitHub) |
 | Sábado AM | Paso 1 — VPS + Dokploy |
 | Sábado PM | Paso 2 — BD + API deployada con SSL |
 | Domingo AM | Paso 3 — auto-deploy |

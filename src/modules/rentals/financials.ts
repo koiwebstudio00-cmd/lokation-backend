@@ -3,14 +3,15 @@ import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
-import { runWithContext, type Tx } from "../../lib/prisma.js";
+import type { Tx } from "../../lib/prisma.js";
+import { runWithRentalContext } from "./management-context.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
 export const rentalFinancialRoutes = Router();
-rentalFinancialRoutes.use("/rental-contracts", requireAuth, requireRole("admin"));
-rentalFinancialRoutes.use("/rental-charges", requireAuth, requireRole("admin"));
-rentalFinancialRoutes.use("/rental-settlements", requireAuth, requireRole("admin"));
+rentalFinancialRoutes.use("/rental-contracts", requireAuth, requireRole("admin", "agente"));
+rentalFinancialRoutes.use("/rental-charges", requireAuth, requireRole("admin", "agente"));
+rentalFinancialRoutes.use("/rental-settlements", requireAuth, requireRole("admin", "agente"));
 
 const uuid = z.string().uuid();
 const period = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
@@ -56,7 +57,7 @@ async function lockCharge(tx: Tx, id: string) {
 
 rentalFinancialRoutes.get("/rental-contracts/:id/adjustments", async (req, res) => {
   const id = uuid.parse(req.params.id);
-  const data = await runWithContext(context(req.auth!), async (tx) => {
+  const data = await runWithRentalContext(context(req.auth!), async (tx) => {
     await contractExists(tx, id);
     return tx.rentalAdjustment.findMany({ where: { contractId: id }, orderBy: { effectivePeriod: "desc" } });
   });
@@ -69,7 +70,7 @@ rentalFinancialRoutes.post("/rental-contracts/:id/adjustments", async (req, res)
   const auth = req.auth!;
   let adjustment;
   try {
-    adjustment = await runWithContext(context(auth), async (tx) => {
+    adjustment = await runWithRentalContext(context(auth), async (tx) => {
       const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_contracts WHERE id = ${id}::uuid FOR UPDATE`;
       if (!locked.length) throw new ApiError("NOT_FOUND", "El contrato no existe.");
       const contract = await tx.rentalContract.findUniqueOrThrow({ where: { id } });
@@ -104,7 +105,7 @@ rentalFinancialRoutes.post("/rental-contracts/:id/adjustments", async (req, res)
 rentalFinancialRoutes.get("/rental-contracts/:id/settlements", async (req, res) => {
   const id = uuid.parse(req.params.id);
   const { page } = listSchema.parse(req.query);
-  const result = await runWithContext(context(req.auth!), async (tx) => {
+  const result = await runWithRentalContext(context(req.auth!), async (tx) => {
     await contractExists(tx, id);
     const [data, total] = await Promise.all([
       tx.rentalSettlement.findMany({ where: { contractId: id }, orderBy: { createdAt: "desc" },
@@ -122,7 +123,7 @@ rentalFinancialRoutes.post("/rental-charges/:id/settlements", async (req, res) =
   const auth = req.auth!;
   let settlement;
   try {
-    settlement = await runWithContext(context(auth), async (tx) => {
+    settlement = await runWithRentalContext(context(auth), async (tx) => {
       await lockCharge(tx, id);
       const charge = await tx.rentalCharge.findUniqueOrThrow({ where: { id },
         include: { payments: { where: { voidedAt: null }, select: { amount: true } } } });
@@ -162,7 +163,7 @@ rentalFinancialRoutes.post("/rental-settlements/:id/paid", async (req, res) => {
   const id = uuid.parse(req.params.id);
   const body = paidSchema.parse(req.body);
   const auth = req.auth!;
-  const settlement = await runWithContext(context(auth), async (tx) => {
+  const settlement = await runWithRentalContext(context(auth), async (tx) => {
     const current = await tx.rentalSettlement.findUnique({ where: { id } });
     if (!current) throw new ApiError("NOT_FOUND", "La liquidación no existe.");
     await lockCharge(tx, current.chargeId);
@@ -181,7 +182,7 @@ rentalFinancialRoutes.post("/rental-settlements/:id/cancel", async (req, res) =>
   const id = uuid.parse(req.params.id);
   const body = cancelSchema.parse(req.body);
   const auth = req.auth!;
-  const settlement = await runWithContext(context(auth), async (tx) => {
+  const settlement = await runWithRentalContext(context(auth), async (tx) => {
     const current = await tx.rentalSettlement.findUnique({ where: { id } });
     if (!current) throw new ApiError("NOT_FOUND", "La liquidación no existe.");
     await lockCharge(tx, current.chargeId);

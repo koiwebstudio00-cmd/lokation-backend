@@ -37,8 +37,10 @@ Local: `npm run db:migrate:deploy`; test: `npm run test:prepare` y `npm test`. L
 Ver [guía de implementación y pruebas](../docs/CORREOS_NOTIFICACIONES_WEB.md).
 Resend opcional con `RESEND_API_KEY` y `EMAIL_FROM`; notificaciones personales con RLS y migración `20261003000000_notifications`.
 
-## Almacenamiento de imágenes en VPS
+## Almacenamiento de archivos
 
-Disponible `STORAGE_DRIVER=local`: conserva presign/PUT/confirm y guarda imágenes en un directorio persistente. Configurar `LOCAL_STORAGE_DIR` y `LOCAL_STORAGE_URL` (URL pública del backend terminada en `/media`). Ver [despliegue VPS](../docs/DESPLIEGUE_VPS.md) para volumen, proxy, copias y prueba del piloto. R2 sigue siendo el valor por defecto; no migra imágenes ya guardadas.
+Todos los archivos viven en el disco del VPS; el proyecto no usa Cloudflare R2 ni Supabase. Las imágenes (fotos y adjuntos de reportes) siguen el flujo presign → PUT a `/media/upload` firmado con HMAC → confirm, y se sirven en `/media`. Los documentos privados se guardan en `LOCAL_STORAGE_DIR/private` y sólo se leen por rutas autenticadas. Configurar `LOCAL_STORAGE_DIR` (absoluto en producción, sobre un volumen persistente incluido en las copias) y `LOCAL_STORAGE_URL` (URL pública HTTPS del backend terminada en `/media`). En desarrollo se usa `./storage`, ignorado por git. Ver [despliegue VPS](../docs/DESPLIEGUE_VPS.md) para volumen, proxy, copias y prueba del piloto.
+
+La clave de cada archivo se guarda en la columna `storage_key` (antes `r2_key`; migración `20261126020000_storage_key`). El contrato de presign devuelve `storage_key` en lugar de `r2_key`: publicar backend y panel juntos.
 
 La imagen de PostgreSQL de `compose.production.yml` se construye desde `deploy/postgres.Dockerfile` e incluye el script de inicialización. No requiere montajes de scripts en la interfaz de Dokploy.

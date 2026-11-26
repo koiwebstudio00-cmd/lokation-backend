@@ -4,7 +4,7 @@
 
 ## 1. Contexto de sesión
 
-Sin Supabase no existe `auth.uid()`. El middleware `tenant-context` abre una transacción por request y ejecuta:
+Postgres no conoce al usuario de la API, así que el middleware `tenant-context` abre una transacción por request y ejecuta:
 
 ```sql
 SET LOCAL app.user_id = '<uuid del JWT>';

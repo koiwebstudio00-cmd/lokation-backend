@@ -34,17 +34,10 @@ const envSchema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   EMAIL_FROM: z.string().default("Plataforma <no-reply@localhost>"),
-  // Cloudflare R2 (S3-compatible). Sin credenciales, presign/delete quedan en
-  // modo stub local (dev/test sin R2 real).
-  STORAGE_DRIVER: z.enum(["r2", "local"]).default("r2"),
+  // Archivos en el disco persistente del VPS: imágenes públicas servidas en
+  // /media y documentos privados en LOCAL_STORAGE_DIR/private.
   LOCAL_STORAGE_DIR: z.string().default("./storage"),
   LOCAL_STORAGE_URL: z.string().url().default("http://localhost:3001/media").transform((value) => value.replace(/\/$/, "")),
-  R2_ACCOUNT_ID: z.string().optional(),
-  R2_ACCESS_KEY_ID: z.string().optional(),
-  R2_SECRET_ACCESS_KEY: z.string().optional(),
-  R2_BUCKET: z.string().default("property-images-dev"),
-  R2_PRIVATE_BUCKET: z.string().optional(),
-  R2_PUBLIC_URL: z.string().optional(),
   // Borradores de fichas: credencial exclusiva del servidor, nunca del panel.
   OPENAI_API_KEY: z.string().optional(),
   OPENAI_PROPERTY_MODEL: z.string().default("gpt-5-mini"),
@@ -62,6 +55,7 @@ const envSchema = z.object({
   /** Días laborables, formato cron (0 = domingo). Default: lunes a viernes. */
   LABORAL_DIAS: z.string().default("1,2,3,4,5"),
   // Tucumán no tiene horario de verano: alcanza un offset fijo.
+  RENTAL_CHARGES_WORKER: z.enum(["true","false"]).default("false").transform(value => value === "true"),
   TZ_OFFSET_HORAS: z.coerce.number().default(-3),
   // Fallback del link público que el agente le manda al lead, cuando el tenant
   // no tiene `config_sitio.url_publica` cargado.
@@ -104,7 +98,7 @@ if (config.AGENT_CODE_TENANT_IDS.trim()) {
 }
 
 if (config.NODE_ENV === "production") {
-  if (config.STORAGE_DRIVER === "local" && (!config.LOCAL_STORAGE_DIR.startsWith("/") || !config.LOCAL_STORAGE_URL.startsWith("https://"))) {
+  if ((!config.LOCAL_STORAGE_DIR.startsWith("/") || !config.LOCAL_STORAGE_URL.startsWith("https://"))) {
     throw new Error("Almacenamiento local requiere LOCAL_STORAGE_DIR absoluto y LOCAL_STORAGE_URL HTTPS en producción.");
   }
   if (!config.SUPER_ADMIN_URL.startsWith("https://")) throw new Error("SUPER_ADMIN_URL debe usar HTTPS en producción.");

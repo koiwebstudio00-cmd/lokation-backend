@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { ApiError } from "../../lib/errors.js";
 import { emitEvent, publicPropertyPayload } from "../../lib/events.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
-import { deleteObjects } from "../../lib/r2.js";
+import { deleteObjects } from "../../lib/storage.js";
 import { parseSearchQuery, palabrasWhere } from "../../lib/search.js";
 import type {
   Tipo,
@@ -136,12 +136,14 @@ export async function createProperty(
     precio: number;
     moneda?: "ARS" | "USD";
     estado?: Estado;
+    administrationOnly?: boolean;
   }
 ) {
   return runWithContext(ctxOf(auth), async (tx) => {
     const property = await tx.property.create({
       data: {
         ...data,
+        ...(data.administrationOnly ? {estado:"privado" as const, managed:true} : {}),
         tenantId: auth.tenantId!,
         userId: auth.userId
       }
@@ -248,14 +250,14 @@ export async function deleteProperty(auth: AccessClaims, id: string) {
   const keys = await runWithContext(ctxOf(auth), async (tx) => {
     const images = await tx.propertyImage.findMany({
       where: { propertyId: id },
-      select: { r2Key: true }
+      select: { storageKey: true }
     });
     const { count } = await tx.property.deleteMany({ where: { id } });
     if (count === 0) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     await emitEvent(tx, "property.deleted", { property_id: id });
-    return images.map((i: { r2Key: string }) => i.r2Key);
+    return images.map((i: { storageKey: string }) => i.storageKey);
   });
-  // Fuera de la transacción: si R2 falla, la BD ya quedó consistente.
+  // Fuera de la transacción: si el borrado de archivos falla, la BD ya quedó consistente.
   await deleteObjects(keys);
 }
 

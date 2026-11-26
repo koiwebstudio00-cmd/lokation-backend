@@ -20,7 +20,8 @@
 
 - [ ] **DNS**: registro A `api.inmobiliarialyc.com.ar` → IP del VPS. Verificar con `dig +short api.inmobiliarialyc.com.ar`. Sin esto no hay certificado.
 - [ ] **Repo en GitHub** (privado) con `main` al día — Dokploy deploya desde ahí.
-- [ ] **R2**: buckets `lamelas-prod` (público) y `lamelas-backups` (privado) + token Object Read & Write.
+- [ ] **Volumen de archivos**: volumen persistente montado en `/app/storage` para fotos y documentos (como en `compose.production.yml`).
+- [ ] **Destino de backups** fuera del VPS (destino S3 compatible configurado en Dokploy).
 - [x] **SMTP**: host, puerto, usuario, password y remitente. **Configurado con Resend en prod (02/08/2026), envío verificado a inbox.** Sin `SMTP_HOST` los emails se loggean a consola y nadie se entera de nada.
 - [ ] Generar los secretos en la Mac:
 
@@ -64,11 +65,9 @@ CORS_ORIGIN=https://panel.inmobiliarialyc.com.ar,https://inmobiliarialyc.com.ar
 
 FRONT_URL=https://panel.inmobiliarialyc.com.ar
 
-R2_ACCOUNT_ID=
-R2_ACCESS_KEY_ID=
-R2_SECRET_ACCESS_KEY=
-R2_BUCKET=lamelas-prod
-R2_PUBLIC_URL=https://<dominio-publico-del-bucket>
+# Archivos en el volumen persistente del contenedor
+LOCAL_STORAGE_DIR=/app/storage
+LOCAL_STORAGE_URL=https://api.inmobiliarialyc.com.ar/media
 
 SMTP_HOST=
 SMTP_PORT=587
@@ -137,10 +136,11 @@ Activar **Auto Deploy** en la app. Probar con un commit trivial a `main` y ver e
 
 **Sin restore probado no se migra Lamelas.** No es una formalidad: un backup que nunca se restauró es un backup que no sabés si sirve.
 
-1. Dokploy → **S3 Destinations** → R2 (endpoint, keys, bucket `lamelas-backups`).
+1. Dokploy → **S3 Destinations** → agregar el destino de backups (endpoint, keys, bucket privado).
 2. BD `inmo` → backup diario a las 03:00 hacia ese destino.
-3. Correr uno manual **ahora** y verificar que el archivo aparece en R2.
-4. **Restore de prueba**: crear `inmo_restore_test`, restaurar el dump ahí, comparar conteos, borrar la BD de prueba.
+3. Correr uno manual **ahora** y verificar que el archivo aparece en el destino.
+4. Incluir también el volumen de archivos (`LOCAL_STORAGE_DIR`): las fotos y los documentos privados no están en la base.
+5. **Restore de prueba**: crear `inmo_restore_test`, restaurar el dump ahí, comparar conteos, borrar la BD de prueba.
 
 ```sql
 -- Comparar en las dos bases:
@@ -152,13 +152,13 @@ union all select 'conversations', count(*) from conversations
 union all select 'conversation_messages', count(*) from conversation_messages;
 ```
 
-5. Anotar cuánto tardó y el procedimiento en `RESTORE.md`. Objetivo: menos de 1 hora.
+6. Anotar cuánto tardó y el procedimiento en `RESTORE.md`. Objetivo: menos de 1 hora.
 
 ---
 
 ## 7. Smoke test contra producción
 
-Además del smoke test del plan original (login, tenant, propiedad + foto real a R2, lead público, webhook, aislamiento entre tenants), ahora hay que probar lo nuevo:
+Además del smoke test del plan original (login, tenant, propiedad + foto real subida a `/media`, lead público, webhook, aislamiento entre tenants), ahora hay que probar lo nuevo:
 
 ```bash
 API=https://api.inmobiliarialyc.com.ar
@@ -201,6 +201,4 @@ Al terminar: borrar el lead y la conversación de prueba.
 ## 8. Después del deploy
 
 1. Apuntar `lamelas` (panel) y `lamelas-web` a `https://api.inmobiliarialyc.com.ar` y desplegarlos.
-2. Correr la migración de datos con datos frescos (`npm run migrate:supabase`).
-3. Dejar Supabase en read-only una semana como rollback.
-4. Recién ahí, el agente en n8n — que ya tiene contra qué hablar.
+2. Recién ahí, el agente en n8n — que ya tiene contra qué hablar.

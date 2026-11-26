@@ -6,7 +6,7 @@ Seguí esto de arriba a abajo. Cada paso dice dónde hacer clic y qué escribir.
 
 ## Antes de empezar: la planilla de valores
 
-Vas a necesitar 6 datos. Abrí un archivo de texto y andá completándolo — los vas a pegar todos juntos al final.
+Vas a necesitar 5 datos. Abrí un archivo de texto y andá completándolo — los vas a pegar todos juntos al final.
 
 ```
 1. HOST INTERNO DE LA BASE ......  (lo da Dokploy en el paso 2)
@@ -14,7 +14,6 @@ Vas a necesitar 6 datos. Abrí un archivo de texto y andá completándolo — lo
 3. PASSWORD DEL OWNER ...........  (la genera Dokploy en el paso 2)
 4. PASSWORD DE app_rt ...........  (la generás vos, abajo)
 5. JWT_SECRET ...................  (lo generás vos, abajo)
-6. CREDENCIALES DE R2 ...........  (ya las tenés)
 ```
 
 Los dos que generás vos, en la terminal de tu Mac:
@@ -131,11 +130,8 @@ COOKIE_DOMAIN=.inmobiliarialyc.com.ar
 CORS_ORIGIN=https://panel.inmobiliarialyc.com.ar,https://inmobiliarialyc.com.ar
 FRONT_URL=https://panel.inmobiliarialyc.com.ar
 
-R2_ACCOUNT_ID=<tu_account_id>
-R2_ACCESS_KEY_ID=<tu_access_key>
-R2_SECRET_ACCESS_KEY=<tu_secret>
-R2_BUCKET=lamelas-prod
-R2_PUBLIC_URL=<url_publica_del_bucket>
+LOCAL_STORAGE_DIR=/app/storage
+LOCAL_STORAGE_URL=https://api.inmobiliarialyc.com.ar/media
 
 HANDOFF_TIMEOUT_MIN=60
 LABORAL_DESDE=9
@@ -144,6 +140,8 @@ LABORAL_DIAS=1,2,3,4,5
 TZ_OFFSET_HORAS=-3
 SITIO_PUBLICO_URL=https://inmobiliarialyc.com.ar
 ```
+
+**Volumen para archivos.** En la aplicación → pestaña **Advanced** → **Volumes**, agregá un volumen con ruta de montaje `/app/storage`. Ahí quedan las fotos y los documentos; sin el volumen se borran en cada deploy. Incluilo en los backups.
 
 **El SMTP ya está puesto (Resend, 02/08/2026).** Las variables `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=587`, `SMTP_USER=resend`, `SMTP_PASS=<api-key>` y `EMAIL_FROM` están cargadas en prod y el envío está verificado. (Si faltaran, los emails se escriben en los logs en vez de enviarse y la app arranca igual.)
 
@@ -158,7 +156,7 @@ SITIO_PUBLICO_URL=https://inmobiliarialyc.com.ar
 | `COOKIE_SAMESITE` / `COOKIE_DOMAIN` | Hacen que la cookie de sesión funcione entre `panel.` y `api.` del mismo dominio |
 | `CORS_ORIGIN` | Qué sitios web pueden llamar a la API desde el navegador. Sin esto, cualquier página de internet podría hacer pedidos con la sesión de tus usuarios |
 | `FRONT_URL` | La base de los links que van en los emails (invitaciones, reset de contraseña) |
-| `R2_*` | Dónde se guardan las fotos de las propiedades |
+| `LOCAL_STORAGE_DIR` / `LOCAL_STORAGE_URL` | Carpeta del volumen persistente donde se guardan fotos y documentos, y la URL pública (`/media`) desde la que se sirven las fotos. La carpeta tiene que ser un volumen montado en la app: si no, los archivos se pierden en cada deploy |
 | `LABORAL_*`, `HANDOFF_TIMEOUT_MIN` | El horario de atención y los 60 minutos antes de reasignar una derivación del agente |
 
 ---

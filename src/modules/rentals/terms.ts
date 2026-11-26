@@ -3,11 +3,12 @@ import { Prisma, type RentalTerms } from "@prisma/client";
 import { z } from "zod";
 import { config } from "../../config.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
-import { runWithContext, type Tx } from "../../lib/prisma.js";
+import type { Tx } from "../../lib/prisma.js";
+import { runWithRentalContext } from "./management-context.js";
 import { ApiError } from "../../lib/errors.js";
 
 export const rentalTermsRoutes = Router();
-rentalTermsRoutes.use("/rental-contracts", requireAuth, requireRole("admin"));
+rentalTermsRoutes.use("/rental-contracts", requireAuth, requireRole("admin", "agente"));
 export const termsOrder = [{ effectivePeriod: "desc" }, { createdAt: "desc" }, { id: "desc" }] as const;
 const period = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const percent = z.string().regex(/^\d{1,4}(\.\d{1,2})?$/);
@@ -67,13 +68,13 @@ export async function termsOverview(tx: Tx, id: string) {
 
 rentalTermsRoutes.get("/rental-contracts/:id/terms", async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
-  res.json(await runWithContext(req.auth!, tx => termsOverview(tx, id)));
+  res.json(await runWithRentalContext(req.auth!, tx => termsOverview(tx, id)));
 });
 rentalTermsRoutes.post("/rental-contracts/:id/terms", async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const body = termsSchema.parse(req.body);
   const auth = req.auth!;
-  const terms = await runWithContext(auth, async tx => {
+  const terms = await runWithRentalContext(auth, async tx => {
     const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_contracts WHERE id = ${id}::uuid FOR UPDATE`;
     if (!locked.length) throw new ApiError("NOT_FOUND", "El contrato no existe.");
     const contract = await tx.rentalContract.findUniqueOrThrow({ where: { id } });

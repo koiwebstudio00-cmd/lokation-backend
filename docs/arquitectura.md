@@ -1,11 +1,11 @@
 # Arquitectura — Backend de la Plataforma Inmobiliaria (VPS)
 
-**Cliente:** Koi Studio · **Fecha:** Julio 2026 · **Versión:** 1.1 · **Revisión:** 2026-09-13
+**Cliente:** Koi Studio · **Fecha:** Julio 2026 · **Versión:** 1.2 · **Revisión:** 2026-11-26
 **Docs relacionados:** `plan-mvp-backend.md`, `diagrama-er.md`, `permisos-rls.md`, `api-spec.md`, `webhooks.md`, `onboarding.md`
 
 ## 1. Visión
 
-Backend API REST multi-tenant para la plataforma SaaS inmobiliaria, desplegado en VPS propio (Hostinger). Reemplaza a Supabase como backend del MVP actual de Lamelas y da soporte a la etapa SaaS: roles, CRM de leads, export de datos para sitios de clientes y webhooks. El frontend (Next.js) pasa a ser cliente de esta API. **Fuera de alcance por ahora:** facturación, subdominios/dominios custom, sitio público (fase posterior).
+Backend API REST multi-tenant para la plataforma SaaS inmobiliaria, desplegado en VPS propio (Hostinger). Es el único backend del producto y da soporte a la etapa SaaS: roles, CRM de leads, export de datos para sitios de clientes y webhooks. El frontend (Next.js) pasa a ser cliente de esta API. **Fuera de alcance por ahora:** facturación, subdominios/dominios custom, sitio público (fase posterior).
 
 ## 2. Stack
 
@@ -17,7 +17,7 @@ Backend API REST multi-tenant para la plataforma SaaS inmobiliaria, desplegado e
 | Validación | Zod | Compartible con el front; schemas por endpoint |
 | Base de datos | PostgreSQL 17 (local en VPS) | Multi-tenant por `tenant_id` + RLS |
 | Auth | JWT propio en cookies httpOnly (access + refresh rotativo), bcrypt, CSRF | Independencia total de proveedores; inmune a XSS vs localStorage |
-| Storage | Cloudflare R2 (S3-compatible), presigned URLs | Fotos fuera del disco del VPS |
+| Storage | Disco persistente del VPS (`LOCAL_STORAGE_DIR`), URLs de subida firmadas con HMAC | Sin proveedores externos; imágenes públicas en `/media`, documentos privados sólo por rutas autenticadas |
 | Emails | nodemailer (SMTP, proveedor a elección) | Invitaciones, reset de contraseña, notificación de leads |
 | Log de requests | morgan | Una línea por request; formato `dev` en local, `combined` en producción |
 | Docs API | Markdown (`docs/api-spec.md`) | Contrato revisado contra rutas y schemas; no hay OpenAPI generado hoy |
@@ -32,19 +32,20 @@ Backend API REST multi-tenant para la plataforma SaaS inmobiliaria, desplegado e
 Internet → proxy HTTPS de Dokploy/Traefik → contenedor API :3000
                                          → Postgres por red privada
 
-Browser → URL presignada → Cloudflare R2
+Browser → URL firmada → API /media/upload → volumen persistente
 Zernio → /webhooks/zernio → cola Postgres → worker → n8n
 API → SMTP/Resend y webhooks salientes desde workers/servicios
 ```
 
 El proceso arranca con `docker-entrypoint.sh`: aplica migraciones usando
 `DATABASE_URL_MIGRATE` y después sirve la API con `DATABASE_URL` como `app_rt`.
-Postgres no debe exponerse a internet. Las fotos no atraviesan el proceso Node.
+Postgres no debe exponerse a internet. Los archivos viven en un volumen persistente
+montado en `LOCAL_STORAGE_DIR` y deben incluirse en las copias de seguridad.
 
 ## 4. Multi-tenancy y autorización
 
 - **Una sola BD, `tenant_id` en toda tabla de negocio** (modelo ya validado en el MVP).
-- **RLS de Postgres es la autorización real.** Sin `auth.uid()` de Supabase, el contexto se inyecta por variables de sesión: cada request corre dentro de una transacción que ejecuta `SET LOCAL app.user_id / app.tenant_id / app.rol` (tomados del JWT verificado) antes de cualquier query. Detalle en `permisos-rls.md`.
+- **RLS de Postgres es la autorización real.** El contexto se inyecta por variables de sesión: cada request corre dentro de una transacción que ejecuta `SET LOCAL app.user_id / app.tenant_id / app.rol` (tomados del JWT verificado) antes de cualquier query. Detalle en `permisos-rls.md`.
 - La API se conecta con un rol de BD **sin `BYPASSRLS`** (`app_rt`). Migraciones corren con un rol privilegiado separado (`app_owner`).
 - El check de rol en handlers (middleware `requireRole`) es UX/fail-fast; la garantía es RLS.
 
@@ -60,7 +61,7 @@ src/
     tenants/             # CRUD tenants (super admin), tenant actual
     users/               # equipo, invitaciones, roles
     properties/          # CRUD, estado comercial (alta visible al instante, sin aprobación)
-    images/              # presign R2, portada, orden
+    images/              # URLs de subida firmadas, portada, orden
     crm/                 # leads web/manual/WhatsApp, asignación, toma y seguimiento
     agent/               # conversaciones, tools, resúmenes, round-robin y handoffs
     integrations/        # API keys, cuentas de canal y webhook/worker Zernio
@@ -68,7 +69,7 @@ src/
     feedback/            # sugerencias y reportes del panel
     export/              # datos públicos para sitios (API key)
     webhooks/            # outbox saliente, entregas y firma HMAC
-  lib/                   # prisma, r2, mailer (nodemailer), errors, pagination
+  lib/                   # prisma, storage + local-storage (disco), mailer, errors, pagination
 prisma/
   schema.prisma
   migrations/            # incluye SQL custom: RLS, triggers, enums
@@ -88,19 +89,22 @@ Cada módulo: `routes.ts` (rutas + schemas Zod) · `service.ts` (lógica) · `re
 4. RLS filtra/permite según `permisos-rls.md`. Errores → formato uniforme (`api-spec.md` §2).
 5. Commit. Eventos de dominio se encolan para webhooks (outbox, ver `webhooks.md`).
 
-## 7. Fotos (R2)
+## 7. Archivos
 
-1. `POST /v1/properties/:id/images/presign` → valida límite (20) y permisos → devuelve presigned PUT URL con key `{tenant_id}/{property_id}/{uuid}.webp`.
-2. El browser redimensiona client-side (máx. 1600px, WebP — igual que el MVP) y sube directo a R2.
-3. `POST /v1/properties/:id/images/confirm` registra la fila (portada automática si es la primera).
-4. Servido vía dominio público de R2 con caché de Cloudflare. El VPS nunca recibe bytes de imagen.
+**Fotos de propiedades y adjuntos de reportes (públicos)**
 
-## 8. Migración desde Supabase (Lamelas)
+1. `POST /v1/properties/:id/images/presign` → valida límite (20) y permisos → devuelve `storage_key` (`{tenant_id}/{property_id}/{uuid}.webp`) y una URL `PUT {LOCAL_STORAGE_URL}/upload` firmada con HMAC, válida 10 minutos.
+2. El browser redimensiona client-side (máx. 1600px, WebP) y hace el PUT. La API acepta sólo WebP, PNG o JPEG de hasta 10 MB y no permite sobrescribir.
+3. `POST /v1/properties/:id/images/confirm` verifica que el archivo exista y registra la fila (portada automática si es la primera).
+4. Se sirven desde `GET /media/{key}` con `Cache-Control: public, max-age=3600`.
 
-1. **Datos:** `pg_dump` de Supabase → transformar (`auth.users` → `users` propios; los usuarios definen nueva contraseña vía flujo de reset) → import.
-2. **Fotos:** copia bucket `property-images` → R2 con `rclone`; reescritura de URLs en `property_images`.
-3. **Corte:** ventana corta, front apuntando a la nueva API. Rollback: Supabase queda intacto hasta validar.
-4. Detalle operativo en `plan-mvp-backend.md` F5.
+**Documentos privados** (contratos, legajos, archivos de la bóveda): se guardan en `LOCAL_STORAGE_DIR/private` y sólo se leen a través de rutas autenticadas; `/media` no los expone.
+
+En producción `LOCAL_STORAGE_DIR` debe ser absoluto y `LOCAL_STORAGE_URL` HTTPS (la API se niega a arrancar si no). En desarrollo se usa `./storage`, ignorado por git.
+
+## 8. Proveedores retirados
+
+El prototipo usó Supabase (base, auth y storage) y después Cloudflare R2 para imágenes. Ninguno forma parte del proyecto: no hay código, variables de entorno ni scripts que dependan de ellos. La columna que guarda la clave de cada archivo se renombró de `r2_key` a `storage_key` (migración `20261126020000_storage_key`).
 
 ## 9. Decisiones y descartes
 

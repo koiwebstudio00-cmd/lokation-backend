@@ -3,14 +3,15 @@ import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
-import { runWithContext, type Tx } from "../../lib/prisma.js";
+import type { Tx } from "../../lib/prisma.js";
+import { runWithRentalContext } from "./management-context.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
 export const rentalChargeRoutes = Router();
-rentalChargeRoutes.use("/rental-contracts", requireAuth, requireRole("admin"));
-rentalChargeRoutes.use("/rental-charges", requireAuth, requireRole("admin"));
-rentalChargeRoutes.use("/rental-payments", requireAuth, requireRole("admin"));
+rentalChargeRoutes.use("/rental-contracts", requireAuth, requireRole("admin", "agente"));
+rentalChargeRoutes.use("/rental-charges", requireAuth, requireRole("admin", "agente"));
+rentalChargeRoutes.use("/rental-payments", requireAuth, requireRole("admin", "agente"));
 
 const uuid = z.string().uuid();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -21,6 +22,7 @@ const money = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/)
 const period = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const paymentSchema = z.object({
   idempotency_key: uuid,
+  payer_person_id: uuid.optional(),
   amount: money,
   paid_at: date,
   method: z.string().trim().min(1).max(80),
@@ -46,7 +48,7 @@ function summary<T extends { amount: Prisma.Decimal; payments: { amount: Prisma.
 rentalChargeRoutes.get("/rental-contracts/:id/charges", async (req, res) => {
   const id = uuid.parse(req.params.id);
   const page = z.coerce.number().int().min(1).parse(req.query.page ?? 1);
-  const result = await runWithContext(context(req.auth!), async (tx) => {
+  const result = await runWithRentalContext(context(req.auth!), async (tx) => {
     const contract = await tx.rentalContract.findUnique({ where: { id }, select: { id: true } });
     if (!contract) throw new ApiError("NOT_FOUND", "El contrato no existe.");
     const [charges, total, terms] = await Promise.all([
@@ -62,9 +64,12 @@ rentalChargeRoutes.get("/rental-contracts/:id/charges", async (req, res) => {
 
 rentalChargeRoutes.post("/rental-contracts/:id/charges", async (req, res) => {
   const id = uuid.parse(req.params.id);
-  const { period: requestedPeriod } = z.object({ period }).strict().parse(req.body);
+  const input = z.object({ period, concept: z.string().trim().min(1).max(80).optional(), amount: money.optional() }).strict().parse(req.body);
+  const requestedPeriod = input.period;
+  if (!!input.concept !== !!input.amount || input.concept?.toLowerCase() === "alquiler") throw new ApiError("VALIDATION_ERROR", "Ingresá concepto e importe del cargo extra.");
+  const concept = input.concept ?? "alquiler";
   const auth = req.auth!;
-  const result = await runWithContext(context(auth), async (tx) => {
+  const result = await runWithRentalContext(context(auth), async (tx) => {
     const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_contracts WHERE id = ${id}::uuid FOR UPDATE`;
     if (!locked.length) throw new ApiError("NOT_FOUND", "El contrato no existe.");
     const contract = await tx.rentalContract.findUniqueOrThrow({ where: { id } });
@@ -75,8 +80,9 @@ rentalChargeRoutes.post("/rental-contracts/:id/charges", async (req, res) => {
       throw new ApiError("VALIDATION_ERROR", "El período queda fuera de la vigencia del contrato.");
     }
     const existing = await tx.rentalCharge.findUnique({ where: {
-      contractId_period_concept: { contractId: id, period: first, concept: "alquiler" }
+      contractId_period_concept: { contractId: id, period: first, concept }
     } });
+    if (existing && input.amount && !existing.amount.equals(input.amount)) throw new ApiError("CONFLICT", "Ya existe este concepto con otro importe.");
     if (existing) return { charge: existing, created: false };
     const adjustment = await tx.rentalAdjustment.findFirst({ where: {
       contractId: id, effectivePeriod: { lte: first }
@@ -85,8 +91,8 @@ rentalChargeRoutes.post("/rental-contracts/:id/charges", async (req, res) => {
     const dueDate = due < contract.startDate ? contract.startDate : due;
     const charge = await tx.rentalCharge.create({ data: {
       tenantId: auth.tenantId!, contractId: id, createdById: auth.userId,
-      period: first, dueDate, amount: adjustment?.amount ?? contract.monthlyRent, currency: contract.currency,
-      concept: "alquiler"
+      period: first, dueDate, amount: input.amount ?? adjustment?.amount ?? contract.monthlyRent, currency: contract.currency,
+      concept
     } });
     return { charge, created: true };
   });
@@ -97,13 +103,13 @@ rentalChargeRoutes.post("/rental-charges/:id/payments", async (req, res) => {
   const id = uuid.parse(req.params.id);
   const body = paymentSchema.parse(req.body);
   const auth = req.auth!;
-  const result = await runWithContext(context(auth), async (tx) => {
+  const result = await runWithRentalContext(context(auth), async (tx) => {
     await lockCharge(tx, id);
     const existing = await tx.rentalPayment.findUnique({ where: {
       tenantId_idempotencyKey: { tenantId: auth.tenantId!, idempotencyKey: body.idempotency_key }
     } });
     if (existing) {
-      if (existing.chargeId !== id || !existing.amount.equals(body.amount)
+      if ((body.payer_person_id && existing.payerPersonId !== body.payer_person_id) || existing.chargeId !== id || !existing.amount.equals(body.amount)
         || existing.paidAt.toISOString().slice(0, 10) !== body.paid_at || existing.method !== body.method
         || (existing.reference ?? "") !== (body.reference ?? "")
         || (existing.note ?? "") !== (body.note ?? "")) {
@@ -117,9 +123,15 @@ rentalChargeRoutes.post("/rental-charges/:id/payments", async (req, res) => {
     if (new Prisma.Decimal(body.amount).plus(paid).greaterThan(charge.amount)) {
       throw new ApiError("CONFLICT", "El cobro supera el saldo del cargo.");
     }
+    const contract = await tx.rentalContract.findUniqueOrThrow({where:{id:charge.contractId}});
+    if (body.payer_person_id && body.payer_person_id !== contract.tenantPersonId && !await tx.rentalPerson.findUnique({
+      where:{id:body.payer_person_id,...(auth.rol === "agente" ? {createdById:auth.userId} : {})}, select:{id:true}
+    })) throw new ApiError("NOT_FOUND","La persona no está disponible.");
+    const [usual] = await tx.$queryRaw<{ person_id: string }[]>`SELECT person_id FROM rental_contract_payers(${charge.contractId}::uuid) WHERE ended_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1`;
+    const payerPersonId = body.payer_person_id ?? usual?.person_id ?? contract.tenantPersonId;
     const payment = await tx.rentalPayment.create({ data: {
       tenantId: auth.tenantId!, chargeId: id, createdById: auth.userId,
-      idempotencyKey: body.idempotency_key, amount: body.amount,
+      payerPersonId, idempotencyKey: body.idempotency_key, amount: body.amount,
       paidAt: new Date(`${body.paid_at}T00:00:00Z`), method: body.method,
       reference: body.reference || null, note: body.note || null
     } });
@@ -132,7 +144,7 @@ rentalChargeRoutes.post("/rental-payments/:id/void", async (req, res) => {
   const id = uuid.parse(req.params.id);
   const { reason } = voidSchema.parse(req.body);
   const auth = req.auth!;
-  const payment = await runWithContext(context(auth), async (tx) => {
+  const payment = await runWithRentalContext(context(auth), async (tx) => {
     const existing = await tx.rentalPayment.findUnique({ where: { id } });
     if (!existing) throw new ApiError("NOT_FOUND", "El cobro no existe.");
     await lockCharge(tx, existing.chargeId);

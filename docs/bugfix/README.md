@@ -19,13 +19,12 @@ incidente asociado van inline en "Mejoras pendientes".
 
 ## Índice
 
-- [2026-08-13 — Fotos lentas o que no cargan en Safari](./2026-08-13-fotos-lentas-safari.md) — **runbook listo, PENDIENTE de aplicar** (revalidado 2026-09-27)
 - [2026-08-13 — Consultas del formulario web no aparecen en el panel](./2026-08-13-consultas-no-aparecen-en-panel.md) — **desplegado** (verificado 2026-09-27)
 - [2026-08-13 — 500 al crear consulta web: SMTP dentro de la transacción (P2028)](./2026-08-13-500-lead-smtp-en-transaccion.md) — **desplegado** (verificado 2026-09-27)
 
-SQL auxiliar: [`2026-08-13-fotos-safari-swap-host.sql`](./2026-08-13-fotos-safari-swap-host.sql)
-(reescribe las URLs guardadas de `property_images` y `feedback_adjuntos` al dominio
-propio; correr como el rol dueño de la base).
+El incidente "Fotos lentas o que no cargan en Safari" (2026-08-13) dependía del host
+`r2.dev` de Cloudflare R2. Quedó sin efecto al retirar R2 (2026-11-26) y su runbook
+y SQL auxiliar se eliminaron.
 
 ## Mejoras pendientes
 
@@ -56,8 +55,8 @@ Los items de conducta que requieren decisión o desarrollo viven en
   falla con `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR` y toma la IP equivocada.
 - Filtrar en el cliente lo que el servidor ya paginó y contó rompe la paginación:
   los filtros van en el `where` del servidor.
-- Las URLs públicas de R2 se hornean al subir (`publicUrl()` en `src/lib/r2.ts`):
-  cambiar `R2_PUBLIC_URL` no reescribe lo ya guardado. Cualquier cambio de host
-  necesita el SQL de backfill.
+- Las URLs públicas de las imágenes se hornean al subir (`publicUrl()` en
+  `src/lib/storage.ts`): cambiar `LOCAL_STORAGE_URL` no reescribe lo ya guardado.
+  Cualquier cambio de host necesita un backfill de `url` a partir de `storage_key`.
 - El backend no tiene cron propio: todo lo periódico que no sea un worker interno
   depende de un workflow de n8n **publicado**. Verificarlo es parte del deploy.

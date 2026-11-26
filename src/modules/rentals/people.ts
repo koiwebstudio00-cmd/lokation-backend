@@ -6,18 +6,18 @@ import { requireAuth, requireRole } from "../../middleware/auth.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
 export const rentalPeopleRoutes = Router();
-rentalPeopleRoutes.use(["/rental-people", "/clients"], requireAuth, requireRole("admin"));
+rentalPeopleRoutes.use(["/rental-people", "/clients"], requireAuth, requireRole("admin", "agente"));
 
 const personFields = z.object({
   nombre: z.string().trim().min(1).max(200),
   email: z.union([z.string().trim().email().max(320), z.literal("")]).optional(),
   telefono: z.string().trim().max(50).optional(),
-  roles: z.array(z.enum(["propietario", "inquilino", "garante", "contacto", "comprador", "vendedor"]))
-    .min(1).max(6).refine((items) => new Set(items).size === items.length, "No repitas roles.")
+  roles: z.array(z.enum(["propietario", "inquilino", "garante", "contacto", "comprador"]))
+    .min(1).max(5).refine((items) => new Set(items).size === items.length, "No repitas roles.")
 }).strict();
 const updateFields = personFields.partial().refine((value) => Object.keys(value).length > 0, "Nada para actualizar.");
 const listQuery = z.object({
-  role: z.enum(["propietario", "inquilino", "garante", "contacto", "comprador", "vendedor"]).optional(),
+  role: z.enum(["alquiler", "propietario", "inquilino", "garante", "contacto", "comprador"]).optional(),
   q: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(24)
@@ -32,7 +32,7 @@ function context(auth: AccessClaims) {
 rentalPeopleRoutes.get(["/rental-people", "/clients"], async (req, res) => {
   const query = listQuery.parse(req.query);
   const result = await runWithContext(context(req.auth!), async (tx) => {
-    const where = { ...(query.role ? { roles: { has: query.role } } : {}), ...(query.q ? { OR: [
+    const where: import("@prisma/client").Prisma.RentalPersonWhereInput = { ...(query.role === "alquiler" ? { roles: {hasSome:["inquilino","propietario","garante"]} } : query.role ? { roles: { has: query.role } } : {}), ...(query.q ? { OR: [
       { nombre: { contains: query.q, mode: "insensitive" as const } },
       { email: { contains: query.q, mode: "insensitive" as const } }
     ] } : {}) };
@@ -83,6 +83,8 @@ rentalPeopleRoutes.patch(["/rental-people/:id", "/clients/:id"], async (req, res
   });
   res.json({ person });
 });
+
+rentalPeopleRoutes.use("/clients", requireRole("admin"));
 
 // Opciones paginadas: se vincula por ID, nunca por coincidencia de nombre/email.
 rentalPeopleRoutes.get("/clients/:id/operation-candidates", async (req, res) => {

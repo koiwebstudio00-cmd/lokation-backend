@@ -82,18 +82,18 @@
 | POST | `/properties` | admin, agente | Alta rápida: `{ titulo, operacion, tipo, precio, moneda? }` (moneda default ARS) → nace `disponible` y ya visible públicamente |
 | GET | `/properties/:id` | miembros | Ficha completa con imágenes ordenadas (portada primero) |
 | PATCH | `/properties/:id` | dueño/admin | Cualquier campo opcional (descripción, dirección, zona, ciudad, ambientes, superficies, notas, `requisitos`, campos de alquiler `destino/plazo_contrato/plazo_otro/ajuste/ajuste_otro/indice_ajuste/indice_fijo_pct/expensas/mascotas/amoblado`, mapa `lat/lng/link_maps`...) |
-| DELETE | `/properties/:id` | dueño/admin | Borra fila + imágenes en R2 |
+| DELETE | `/properties/:id` | dueño/admin | Borra fila + archivos de imágenes |
 | PATCH | `/properties/:id/estado` | dueño/admin | `{ estado: disponible\|reservado\|proximamente\|pausado\|vendida\|alquilada }` |
 
 ## 7. Imágenes
 
 | Método | Ruta | Rol | Descripción |
 |---|---|---|---|
-| POST | `/properties/:id/images/presign` | dueño/admin | `{ count }` → valida límite 20 → `[{ upload_url, r2_key }]` (PUT presignado, expira 10 min) |
-| POST | `/properties/:id/images/confirm` | dueño/admin | `[{ r2_key }]` → crea filas; primera = portada |
+| POST | `/properties/:id/images/presign` | dueño/admin | `{ count }` → valida límite 20 → `[{ upload_url, storage_key }]` (PUT a `/media/upload` firmado con HMAC, expira 10 min) |
+| POST | `/properties/:id/images/confirm` | dueño/admin | `{ keys: [storage_key] }` → verifica que el archivo exista y crea filas; primera = portada |
 | PATCH | `/images/:id/portada` | dueño/admin | Marca portada única (desmarca la anterior) |
 | PATCH | `/properties/:id/images/order` | dueño/admin | `{ ids: [...] }` reordena |
-| DELETE | `/images/:id` | dueño/admin | Borra fila + objeto R2; si era portada, promueve la siguiente |
+| DELETE | `/images/:id` | dueño/admin | Borra fila + archivo; si era portada, promueve la siguiente |
 
 ## 8. CRM (leads)
 

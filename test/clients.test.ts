@@ -50,7 +50,7 @@ describe.runIf(DB_AVAILABLE)("Clientes unificados", () => {
     expect((await adminA.get("/v1/rental-documents?page=0")).status).toBe(400);
   });
   it("amplía roles sin cambiar identidad ni perder contratos", async () => {
-    const updated = await adminA.patch(`/v1/clients/${personId}`).set("x-csrf-token", csrf).send({ roles: ["propietario", "comprador", "vendedor"] });
+    const updated = await adminA.patch(`/v1/clients/${personId}`).set("x-csrf-token", csrf).send({ roles: ["propietario", "comprador"] });
     expect(updated.status).toBe(200);
     const detail = await adminA.get(`/v1/clients/${personId}`);
     expect(detail.body.person.id).toBe(personId);
@@ -83,9 +83,9 @@ describe.runIf(DB_AVAILABLE)("Clientes unificados", () => {
     expect(await runWithContext({ tenantId: b.tenant.id, userId: b.admin.id, rol: "admin" }, (tx) => tx.clientOperation.findMany())).toHaveLength(0);
     await expect(runWithContext({ tenantId: b.tenant.id, userId: b.admin.id, rol: "admin" }, (tx) => tx.clientOperation.create({ data: { personId, leadId, tenantId: a.tenant.id } }))).rejects.toThrow();
   });
-  it("mantiene el directorio restringido a administradores y no da permisos de portal por un rol comercial", async () => {
+  it("limita el directorio del vendedor a sus clientes y no da permisos de portal por un rol comercial", async () => {
     expect((await request(app).get("/v1/clients")).status).toBe(401);
-    expect((await agentA.get("/v1/clients")).status).toBe(403);
+    expect((await agentA.get("/v1/clients").expect(200)).body.data).toEqual([]);
     expect((await agentA.get(`/v1/clients/${personId}/operation-candidates`)).status).toBe(403);
     expect((await adminA.get(`/v1/rental-people/${personId}/portal-access`)).body.access).toBeNull();
   });

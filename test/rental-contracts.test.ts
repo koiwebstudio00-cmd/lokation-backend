@@ -84,7 +84,7 @@ describe.runIf(DB_AVAILABLE)("Borradores de contrato de alquiler", () => {
     expect((await send({ ...body(), property_id: rentalB })).status).toBe(404);
     expect((await adminB.get(`/v1/rental-contracts/${contractId}`)).status).toBe(404);
     expect((await adminB.get("/v1/rental-contracts")).body.meta.total).toBe(0);
-    expect((await agentA.get("/v1/rental-contracts")).status).toBe(403);
+    expect((await agentA.get("/v1/rental-contracts")).status).toBe(200);
     expect((await request(app).get("/v1/rental-contracts")).status).toBe(401);
     expect(await runWithContext({ tenantId: b.tenant.id, userId: b.admin.id, rol: "admin" },
       (tx) => tx.rentalContract.findMany())).toHaveLength(0);
@@ -121,12 +121,12 @@ describe.runIf(DB_AVAILABLE)("Borradores de contrato de alquiler", () => {
     expect(duplicate.status).toBe(409);
 
     const finished = await adminA.post(`/v1/rental-contracts/${contractId}/finish`)
-      .set("x-csrf-token", csrfA).send({ note: "Entrega de llaves registrada" });
+      .set("x-csrf-token", csrfA).send({ note: "Entrega de llaves registrada", effective_date: new Date().toISOString().slice(0,10) });
     expect(finished.status).toBe(200);
     expect(finished.body.contract.status).toBe("finalizado");
     expect(finished.body.contract.closedAt).toBeTruthy();
     expect((await adminA.post(`/v1/rental-contracts/${contractId}/finish`).set("x-csrf-token", csrfA)
-      .send({ note: "Intento duplicado" })).status).toBe(409);
+      .send({ note: "Intento duplicado", effective_date: new Date().toISOString().slice(0,10) })).status).toBe(409);
 
     const detail = await adminA.get(`/v1/rental-contracts/${contractId}`);
     expect(detail.body.contract.events.map((event: { action: string }) => event.action)).toEqual([

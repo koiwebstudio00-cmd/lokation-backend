@@ -136,7 +136,7 @@ erDiagram
         uuid id PK
         uuid tenant_id FK
         uuid property_id FK
-        text r2_key "tenant/property/uuid.webp"
+        text storage_key "tenant/property/uuid.webp"
         text url
         boolean es_portada
         int orden
@@ -254,7 +254,7 @@ erDiagram
 4. **Obligatorios de propiedad sin cambios:** solo `titulo`, `operacion`, `tipo`, `precio` (regla 6 del MVP). **Sin flujo de aprobación:** la propiedad es visible públicamente desde el alta (decisión de producto — sin fricción, igual que el MVP). Los campos de alquiler (`destino`, `plazo_contrato`, `ajuste`, `indice_ajuste`, `expensas`, `mascotas`, `amoblado`, `requisitos`) y de mapa (`lat`, `lng`, `link_maps`) son todos opcionales; `tipo` y `estado` se ampliaron (ver la entidad). Migración `20260814000000_property_alquiler`.
 5. **Nunca se guardan tokens/keys en claro:** `invitations`, `refresh_tokens`, `password_resets` y `api_keys` almacenan hash (SHA-256). Las API keys muestran solo `prefix` después de la creación.
 6. **CRM multicanal:** `web` y `manual` crean leads desde formularios/panel; WhatsApp entra mediante Zernio y Sofía. `instagram` y `messenger` existen en el enum de leads, pero todavía no tienen conector ni conversación implementada.
-7. **`updated_at`** por trigger (reutilizar el del MVP). Borrado de propiedad → cascade a `property_images` + limpieza de objetos R2 (en el service, no en la BD). `leads.property_id` con `ON DELETE SET NULL` (el lead sobrevive a la propiedad).
-8. **Compatibilidad de migración:** `properties` es la misma tabla del schema Supabase actual + `link_maps`; `property_images` agrega `tenant_id` y `r2_key` — el import de Lamelas es directo.
+7. **`updated_at`** por trigger (reutilizar el del MVP). Borrado de propiedad → cascade a `property_images` + borrado de los archivos en disco (en el service, no en la BD). `leads.property_id` con `ON DELETE SET NULL` (el lead sobrevive a la propiedad).
+8. **Claves de archivo:** `property_images.storage_key` y `feedback_adjuntos.storage_key` guardan la ruta relativa a `LOCAL_STORAGE_DIR` (`{tenant_id}/{property_id}/{uuid}.webp`, `{tenant_id}/feedback/{feedback_id}/{uuid}.webp`). Antes se llamaban `r2_key`; migración `20261126020000_storage_key`.
 9. **Sin `subscriptions` ni `tenant_domains` por ahora** (billing y dominios custom fuera de alcance). Se agregan por migración cuando toque; nada del modelo actual las asume.
 10. **Seguimiento durable:** el paso y vencimiento viven en `conversations`; el claim evita que dos réplicas procesen la misma etapa. Un handoff con `reasignable=false` queda fuera del timeout normal. Migración `20260914000000_whatsapp_followups`.

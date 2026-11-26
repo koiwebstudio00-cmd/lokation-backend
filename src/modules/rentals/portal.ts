@@ -30,7 +30,7 @@ function portalCtx(req: import("express").Request) {
   return { tenantId: req.portal.tenantId, userId: req.portal.accountId, rol: "portal" as const };
 }
 
-const requirePortal: RequestHandler = async (req, _res, next) => {
+export const requirePortal: RequestHandler = async (req, _res, next) => {
   const match = /^Bearer ([a-f0-9]{64})$/.exec(req.get("authorization") ?? "");
   if (!match) throw new ApiError("UNAUTHORIZED", "Iniciá sesión en el portal.");
   const requestedSlug = slug.parse(req.params.slug);
@@ -289,7 +289,8 @@ rentalPortalRoutes.get("/rental-people/:id/portal-access", requireAuth, requireR
       tenantId: auth.tenantId!, personId: id
     } }, select: { active: true, account: { select: { email: true } } } });
   });
-  res.json({ access });
+  const pending=await runWithContext(authCtx,tx=>tx.rentalPortalInvitation.findFirst({where:{tenantId:auth.tenantId!,personId:id,acceptedAt:null,expiresAt:{gt:new Date()}},select:{id:true}}));
+  res.json({ access,pending:!!pending });
 });
 
 rentalPortalRoutes.delete("/rental-people/:id/portal-access", requireAuth, requireRole("admin"), async (req, res) => {

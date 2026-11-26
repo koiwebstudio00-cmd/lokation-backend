@@ -62,7 +62,7 @@ describe.runIf(DB_AVAILABLE)("Aislamiento HTTP entre inmobiliarias", () => {
       data: {
         tenantId: B.tenant.id,
         propertyId,
-        r2Key: `${B.tenant.id}/${propertyId}/foto.webp`,
+        storageKey: `${B.tenant.id}/${propertyId}/foto.webp`,
         url: "https://example.test/foto.webp",
         esPortada: true,
         orden: 0

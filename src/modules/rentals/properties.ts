@@ -1,3 +1,6 @@
+import { propertySummary } from "./portfolio.js";
+import { rentalDay } from "./billing.worker.js";
+import {runWithRentalContext} from "./management-context.js";
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -7,18 +10,19 @@ import { TIPOS } from "../../lib/property-opciones.js";
 import { ApiError } from "../../lib/errors.js";
 
 export const managedPropertyRoutes = Router();
-managedPropertyRoutes.use("/rental-properties", requireAuth, requireRole("admin"));
+managedPropertyRoutes.use("/rental-properties", requireAuth, requireRole("admin", "agente"));
 const select = { id: true, titulo: true, direccion: true, tipo: true, estado: true, operacion: true, managed: true, administrationOnly: true } as const;
 managedPropertyRoutes.get("/rental-properties", async (req, res) => {
   const query = z.object({ q: z.string().trim().max(160).default(""), page: z.coerce.number().int().min(1).max(100000).default(1),
     scope: z.enum(["managed", "eligible", "all"]).default("managed") }).parse(req.query);
-  const result = await runWithContext(req.auth!, async tx => {
-    const where = { tenantId: req.auth!.tenantId!, AND: [
+  const result = await runWithRentalContext(req.auth!, async tx => {
+    const where = { tenantId: req.auth!.tenantId!, ...(req.auth!.rol === "agente" ? { userId: req.auth!.userId } : {}), AND: [
       query.scope === "managed" ? { managed: true } : query.scope === "eligible" ? { OR: [{ managed: true }, { operacion: { in: ["alquiler", "ambos"] as ("alquiler" | "ambos")[] } }] } : {},
       query.q ? { OR: [{ titulo: { contains: query.q, mode: "insensitive" as const } }, { direccion: { contains: query.q, mode: "insensitive" as const } }] } : {}
     ] };
     const [data, total] = await Promise.all([tx.property.findMany({ where, select, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (query.page - 1) * 20, take: 20 }), tx.property.count({ where })]);
-    return { data, meta: { total, page: query.page, limit: 20 } };
+    const summary=query.scope==="managed"&&data.length?await tx.$queryRaw<({id:string}&Record<string,unknown>)[]>`SELECT * FROM (${propertySummary(req.auth!,rentalDay())}) s WHERE id=ANY(${data.map(p=>p.id)}::uuid[])`:[];
+    return { data:data.map(p=>({...p,...summary.find(s=>s.id===p.id)})), meta: { total, page: query.page, limit: 20 } };
   });
   res.json(result);
 });
@@ -34,9 +38,10 @@ managedPropertyRoutes.post("/rental-properties", async (req, res) => {
 managedPropertyRoutes.post("/rental-properties/:id/manage", async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const property = await runWithContext(req.auth!, async tx => {
-    const found = await tx.property.findUnique({ where: { id } });
+    const where = { id, tenantId: req.auth!.tenantId!, ...(req.auth!.rol === "agente" ? { userId: req.auth!.userId } : {}) };
+    const found = await tx.property.findUnique({ where, select: { id: true } });
     if (!found) throw new ApiError("NOT_FOUND", "La propiedad no existe.");
-    return tx.property.update({ where: { id }, data: { managed: true }, select });
+    return tx.property.update({ where, data: { managed: true }, select });
   });
   res.json({ property });
 });

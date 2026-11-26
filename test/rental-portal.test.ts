@@ -90,6 +90,56 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
       .body.data[0].id).toBe(contractB);
   });
 
+  it("mantiene el hilo, las notas y los indicadores aislados por inmobiliaria", async () => {
+    const path = "/v1/portal/portal-a/solicitudes";
+    const auth = "Bearer " + renterTokenA;
+    const upload = async(portal:boolean, name:string, data:Buffer) => {
+      const grant=portal?await request(app).post(path+"/archivos/ticket").set("Authorization",auth).send({nombre:name,size:data.length}).expect(200):
+        await adminA.post("/v1/rental-requests/archivos/ticket").set("x-csrf-token",csrfA).send({nombre:name,size:data.length}).expect(200);
+      const file=await request(app).post(new URL(grant.body.url).pathname).set("Authorization","Bearer "+grant.body.token)
+        .set("Content-Type","application/octet-stream").send(data).expect(201);
+      return file.body.id as string;
+    };
+    const photo=await upload(true,"cocina.png",Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+cj+kAAAAASUVORK5CYII=","base64"));
+    const pdf=await upload(false,"presupuesto.pdf",Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"));
+    const created = await request(app).post(path).set("Authorization", auth).send({
+      contract_id: contractA, type: "reparacion", priority: "urgente",
+      title: "Pérdida en la cocina", attachments:[photo], body: "Hay agua debajo de la pileta."
+    }).expect(201);
+    const id = created.body.item.id;
+    const detail = "/v1/rental-requests/" + id;
+    const waiting = await adminA.get("/v1/rental-requests?awaiting_team=true").expect(200);
+    expect(waiting.body.data.map((r: {id:string}) => r.id)).toContain(id);
+    await adminB.get(detail).expect(404);
+    await adminA.post(detail + "/messages").set("x-csrf-token",csrfA).send({body:"Presupuesto interno",internal:true}).expect(204);
+    await adminA.post(detail + "/messages").set("x-csrf-token",csrfA).send({body:"El técnico va mañana.",attachments:[pdf]}).expect(204);
+    const reply = await request(app).get(path+"/"+id).set("Authorization", auth).expect(200);
+    expect(reply.body.messages.map((m:{body:string})=>m.body)).toEqual(["Hay agua debajo de la pileta.","El técnico va mañana."]);
+    expect(reply.body.messages[0].attachments[0].id).toBe(photo);
+    const ticket=await request(app).get(path+"/archivos/"+pdf+"/ticket").set("Authorization",auth).expect(200);
+    const download=new URL(ticket.body.url);
+    await request(app).get(download.pathname+download.search).expect(200);
+    await adminB.get("/v1/rental-requests/archivos/"+pdf+"/ticket").expect(404);
+    expect(reply.body.item.status).toBe("en_curso");
+    await adminA.patch(detail).set("x-csrf-token",csrfA).send({status:"resuelta"}).expect(204);
+    for(const agent of [adminA,adminB]){
+      for(const route of ["rental-overview","rental-attention","rental-upcoming","cartera-alquileres/propiedades","rental-charges"]){
+        await agent.get("/v1/"+route).expect(200);
+      }
+    }
+    const phone=await adminA.post("/v1/rental-requests").set("x-csrf-token",csrfA).send({contract_id:contractA,requested_by_person_id:renterA,type:"consulta",title:"Consulta telefónica",body:"Recibimos tu consulta"}).expect(201);
+    await request(app).get(path+"/"+phone.body.item.id).set("Authorization",auth).expect(200);
+    await request(app).get(path+"/"+phone.body.item.id).set("Authorization","Bearer "+ownerTokenA).expect(404);
+    await request(app).post(path+"/"+phone.body.item.id+"/messages").set("Authorization",auth).send({body:"Gracias por el aviso"}).expect(204);
+    const {issueRentalCharges}=await import("../src/modules/rentals/billing.worker.js");
+    expect(await issueRentalCharges("2026-10-01")).toBe(2);
+    expect(await issueRentalCharges("2026-10-01")).toBe(0);
+    for (const [agent,contractId] of [[adminA,contractA],[adminB,contractB]] as const){
+      const charges=await agent.get("/v1/rental-charges?periodo=2026-10").expect(200);
+      expect(charges.body.data.map((row:{contract_id:string})=>row.contract_id)).toEqual([contractId]);
+    }
+  });
+
   it("muestra pagos sólo al inquilino, liquidaciones sólo al propietario y aísla contratos", async () => {
     const owner = await request(app).get(`/v1/portal/portal-a/contracts/${contractA}`)
       .set("Authorization", `Bearer ${ownerTokenA}`);
@@ -103,7 +153,7 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
     expect(renter.status).toBe(200);
     expect(renter.body.role).toBe("inquilino");
     expect(renter.body.settlements).toHaveLength(0);
-    expect(renter.body.charges[0].payments[0].reference).toBe("PRIVADA");
+    expect(renter.body.charges.flatMap((c:{payments:{reference:string}[]})=>c.payments)[0].reference).toBe("PRIVADA");
     expect(renter.body.services[0].accountNumber).toBe("LUZ-PRIVADA");
     expect((await request(app).get(`/v1/portal/portal-a/contracts/${contractB}`)
       .set("Authorization", `Bearer ${ownerTokenA}`)).status).toBe(404);
@@ -130,10 +180,12 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
   it("guarda un PDF privado y respeta la visibilidad por contrato y rol", async () => {
     const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
     const upload = await adminA.post(`/v1/rental-contracts/${contractA}/documents`)
-      .query({ title: "Comprobante de prueba", kind: "comprobante", visibility: "inquilino" })
+      .query({ title: "Comprobante de prueba", kind: "comprobante", visibility: "inquilino",subjectPersonId:renterA })
       .set("x-csrf-token", csrfA).set("Content-Type", "application/pdf").send(pdf);
     expect(upload.status).toBe(201);
     const documentId = upload.body.document.id;
+    const list=await adminA.get(`/v1/rental-contracts/${contractA}/documents`).expect(200);
+    expect(list.body.data.find((d:{id:string})=>d.id===documentId).subject).toMatch(/Inquilino/);
     const grant = await request(app).get(`/v1/portal/portal-a/documents/${documentId}/download-ticket`).set("Authorization", `Bearer ${renterTokenA}`);
     expect(grant.status).toBe(200);
     const directUrl = new URL(grant.body.url);

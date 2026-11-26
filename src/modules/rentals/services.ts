@@ -1,12 +1,12 @@
 import { Router } from "express";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
-import { runWithContext } from "../../lib/prisma.js";
+import { runWithRentalContext as runWithContext } from "./management-context.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
 export const rentalServiceRoutes = Router();
-rentalServiceRoutes.use("/rental-properties", requireAuth, requireRole("admin"));
+rentalServiceRoutes.use("/rental-properties", requireAuth, requireRole("admin","agente"));
 
 const uuid = z.string().uuid();
 const accountFields = z.object({
@@ -28,7 +28,7 @@ function context(auth: AccessClaims) {
 rentalServiceRoutes.get("/rental-properties/:propertyId/services", async (req, res) => {
   const propertyId = uuid.parse(req.params.propertyId);
   const result = await runWithContext(context(req.auth!), async (tx) => {
-    const property = await tx.property.findUnique({ where: { id: propertyId }, select: { id: true, operacion: true } });
+    const property = await tx.property.findUnique({ where: { id: propertyId, ...(req.auth!.rol==="agente"?{userId:req.auth!.userId}:{}) }, select: { id: true, operacion: true } });
     if (!property) throw new ApiError("NOT_FOUND", "La propiedad no existe.");
     const data = await tx.rentalServiceAccount.findMany({ where: { propertyId },
       orderBy: [{ active: "desc" }, { type: "asc" }, { createdAt: "desc" }] });
@@ -42,7 +42,7 @@ rentalServiceRoutes.post("/rental-properties/:propertyId/services", async (req, 
   const body = accountFields.parse(req.body);
   const auth = req.auth!;
   const account = await runWithContext(context(auth), async (tx) => {
-    const property = await tx.property.findUnique({ where: { id: propertyId }, select: { operacion: true } });
+    const property = await tx.property.findUnique({ where: { id: propertyId, ...(req.auth!.rol==="agente"?{userId:req.auth!.userId}:{}) }, select: { operacion: true } });
     if (!property) throw new ApiError("NOT_FOUND", "La propiedad no existe.");
     if (property.operacion === "venta") throw new ApiError("VALIDATION_ERROR", "La propiedad no admite alquiler.");
     return tx.rentalServiceAccount.create({ data: {
@@ -65,4 +65,11 @@ rentalServiceRoutes.post("/rental-properties/:propertyId/services/:id/deactivate
     return tx.rentalServiceAccount.findUniqueOrThrow({ where: { id } });
   });
   res.json({ account });
+});
+
+rentalServiceRoutes.patch("/rental-properties/:propertyId/services/:id",async(req,res)=>{
+ const id=uuid.parse(req.params.id),propertyId=uuid.parse(req.params.propertyId),input=accountFields.parse(req.body);
+ const result=await runWithContext(req.auth!,tx=>tx.rentalServiceAccount.updateMany({where:{id,propertyId,active:true},data:{
+ type:input.type,provider:input.provider,accountNumber:input.account_number||null,meterNumber:input.meter_number||null,holderName:input.holder_name||null,visibility:input.visibility}}));
+ if(!result.count)throw new ApiError("NOT_FOUND","Servicio no disponible.");res.sendStatus(204);
 });

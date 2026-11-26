@@ -70,7 +70,7 @@ describe.runIf(DB_AVAILABLE)("Condiciones económicas", () => {
   it("aísla tenants y restringe rol e historial SQL",async()=>{
     expect((await other.get(`/v1/rental-contracts/${contractId}/terms`)).status).toBe(404);
     expect((await other.post(`/v1/rental-contracts/${contractId}/terms`).set("x-csrf-token",csrfB).send(conditions)).status).toBe(404);
-    expect((await agent.get(`/v1/rental-contracts/${contractId}/terms`)).status).toBe(403);
+    expect((await agent.get(`/v1/rental-contracts/${contractId}/terms`)).status).toBe(404);
     expect(await runWithContext({tenantId:b.tenant.id,userId:b.admin.id,rol:"admin"},tx=>tx.rentalTerms.count())).toBe(0);
     await expect(runWithContext({tenantId:a.tenant.id,userId:a.admin.id,rol:"admin"},tx=>tx.rentalTerms.update({where:{id:termId},data:{commissionRate:99}}))).rejects.toThrow();
   });

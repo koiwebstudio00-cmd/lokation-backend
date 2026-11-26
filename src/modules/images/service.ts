@@ -1,6 +1,6 @@
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
-import { deleteObjects, newImageKey, presignUpload, publicUrl, verifyUploadedObject } from "../../lib/r2.js";
+import { deleteObjects, newImageKey, presignUpload, publicUrl, verifyUploadedObject } from "../../lib/storage.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
 const MAX_FOTOS = 20;
@@ -33,25 +33,25 @@ export async function presign(auth: AccessClaims, propertyId: string, count: num
     }
     return Promise.all(
       Array.from({ length: count }, async () => {
-        const r2Key = newImageKey(auth.tenantId!, propertyId);
-        return { r2_key: r2Key, upload_url: await presignUpload(r2Key) };
+        const storageKey = newImageKey(auth.tenantId!, propertyId);
+        return { storage_key: storageKey, upload_url: await presignUpload(storageKey) };
       })
     );
   });
 }
 
-export async function confirm(auth: AccessClaims, propertyId: string, r2Keys: string[]) {
+export async function confirm(auth: AccessClaims, propertyId: string, storageKeys: string[]) {
   return runWithContext(ctxOf(auth), async (tx) => {
     await editableProperty(tx, auth, propertyId);
 
     // Las keys deben pertenecer a esta propiedad (las generó presign).
     const prefix = `${auth.tenantId}/${propertyId}/`;
-    if (r2Keys.some((k) => !k.startsWith(prefix))) {
+    if (storageKeys.some((k) => !k.startsWith(prefix))) {
       throw new ApiError("VALIDATION_ERROR", "Alguna key no corresponde a esta propiedad.");
     }
 
     const existing = await tx.propertyImage.count({ where: { propertyId } });
-    if (existing + r2Keys.length > MAX_FOTOS) {
+    if (existing + storageKeys.length > MAX_FOTOS) {
       throw new ApiError("LIMIT_EXCEEDED", `Máximo ${MAX_FOTOS} fotos por propiedad.`);
     }
 
@@ -65,15 +65,15 @@ export async function confirm(auth: AccessClaims, propertyId: string, r2Keys: st
     let orden = (maxOrden._max.orden ?? -1) + 1;
 
     const created = [];
-    for (const key of r2Keys) await verifyUploadedObject(key);
-    for (const [i, r2Key] of r2Keys.entries()) {
+    for (const key of storageKeys) await verifyUploadedObject(key);
+    for (const [i, storageKey] of storageKeys.entries()) {
       created.push(
         await tx.propertyImage.create({
           data: {
             tenantId: auth.tenantId!,
             propertyId,
-            r2Key,
-            url: publicUrl(r2Key),
+            storageKey,
+            url: publicUrl(storageKey),
             esPortada: !hasPortada && i === 0,
             orden: orden++
           }
@@ -113,7 +113,7 @@ export async function reorder(auth: AccessClaims, propertyId: string, ids: strin
 }
 
 export async function removeImage(auth: AccessClaims, imageId: string) {
-  const r2Key = await runWithContext(ctxOf(auth), async (tx) => {
+  const storageKey = await runWithContext(ctxOf(auth), async (tx) => {
     const image = await tx.propertyImage.findUnique({ where: { id: imageId } });
     if (!image) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     await editableProperty(tx, auth, image.propertyId);
@@ -129,7 +129,7 @@ export async function removeImage(auth: AccessClaims, imageId: string) {
         await tx.propertyImage.update({ where: { id: next.id }, data: { esPortada: true } });
       }
     }
-    return image.r2Key;
+    return image.storageKey;
   });
-  await deleteObjects([r2Key]);
+  await deleteObjects([storageKey]);
 }

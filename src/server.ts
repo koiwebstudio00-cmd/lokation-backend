@@ -6,12 +6,15 @@ import { startFollowupWorker } from "./modules/agent/followup.worker.js";
 
 import {startVaultTrashWorker} from "./modules/rentals/trash.worker.js";
 
+import { startRentalBillingWorker } from "./modules/rentals/billing.worker.js";
+
 const app = buildApp();
 
 app.listen(config.PORT, () => {
   console.log(`API escuchando en http://localhost:${config.PORT} (${config.NODE_ENV})`);
   startWebhookWorker();
   startVaultTrashWorker();
+  startRentalBillingWorker();
   startZernioEventsWorker();
   startFollowupWorker();
 });
