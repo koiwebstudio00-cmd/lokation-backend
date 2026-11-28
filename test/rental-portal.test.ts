@@ -123,7 +123,7 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
     expect(reply.body.item.status).toBe("en_curso");
     await adminA.patch(detail).set("x-csrf-token",csrfA).send({status:"resuelta"}).expect(204);
     for(const agent of [adminA,adminB]){
-      for(const route of ["rental-overview","rental-attention","rental-upcoming","cartera-alquileres/propiedades","rental-charges"]){
+      for(const route of ["rental-summary","rental-charges"]){
         await agent.get("/v1/"+route).expect(200);
       }
     }

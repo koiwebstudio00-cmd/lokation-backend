@@ -102,14 +102,16 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
   });
 
   it("resume saldos y contratos de la inmobiliaria sin cruzar datos", async () => {
-    const own = await adminA.get("/v1/rental-overview");
-    const other = await adminB.get("/v1/rental-overview");
+    const own = await adminA.get("/v1/rental-summary");
+    const other = await adminB.get("/v1/rental-summary");
     expect(own.status).toBe(200);
-    expect(own.body.contracts.vigente).toBe(1);
-    expect(own.body.balances).toEqual([{ currency: "ARS", balance: "50000.25", overdue: "50000.25" }]);
-    expect(other.body.contracts.vigente).toBe(1);
-    expect(other.body.balances).toEqual([]);
-    expect((await agentA.get("/v1/rental-overview")).status).toBe(200);
+    expect(own.body.indicators.contracts.vigentes).toBe(1);
+    expect(own.body.indicators.receivable).toEqual([
+      expect.objectContaining({ currency: "ARS", balance: "50000.25", overdue: 1 }),
+    ]);
+    expect(other.body.indicators.contracts.vigentes).toBe(1);
+    expect(other.body.indicators.receivable).toEqual([]);
+    expect((await agentA.get("/v1/rental-summary")).status).toBe(200);
   });
 
   it("aplica ajustes futuros y registra liquidación y pago manual al propietario", async () => {

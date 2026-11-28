@@ -11,9 +11,6 @@ import type { AccessClaims } from "../../lib/tokens.js";
 export const portfolioRoutes = Router();
 portfolioRoutes.use(
   [
-    "/cartera-alquileres",
-    "/rental-attention",
-    "/rental-upcoming",
     "/rental-charges",
     "/rental-properties",
     "/honorarios-alquiler",
@@ -63,54 +60,6 @@ export const propertySummary = (
  LEFT JOIN LATERAL (SELECT b.currency,sum(b.balance)::text AS balance,bool_or(b.balance>0 AND b.due_date<${day}::date) AS overdue FROM rental_charge_balances b WHERE b.contract_id=c.id AND b.period=date_trunc('month',${day}::date)::date GROUP BY b.currency LIMIT 1) payment ON TRUE
  LEFT JOIN LATERAL (SELECT user_id FROM rental_property_assignments WHERE property_id=p.id ORDER BY created_at DESC,id DESC LIMIT 1) assignment ON TRUE
  WHERE ${propertyScope(auth)} AND EXISTS(SELECT FROM rental_contracts history WHERE history.property_id=p.id)`;
-portfolioRoutes.get(
-  ["/cartera-alquileres/propiedades", "/rental-properties"],
-  async (req, res, next) => {
-    if (
-      req.path === "/rental-properties" &&
-      (req.query.scope ||
-        !(
-          req.query.ocupacion ||
-          req.query.deuda ||
-          req.query.solicitudes ||
-          req.query.vista === "cartera"
-        ))
-    )
-      return next();
-    const q = z
-      .object({
-        page: pagination,
-        q: z.string().max(160).default(""),
-        ocupacion: z.enum(["alquilada", "libre", "por_vencer"]).optional(),
-        deuda: z.literal("true").optional(),
-        solicitudes: z.literal("true").optional(),
-      })
-      .parse(req.query);
-    const filters = [Prisma.sql`true`];
-    if (q.q)
-      filters.push(
-        Prisma.sql`concat_ws(' ',titulo,direccion,owner_name,tenant_name) ILIKE ${"%" + q.q + "%"}`,
-      );
-    if (q.ocupacion)
-      filters.push(
-        q.ocupacion === "alquilada"
-          ? Prisma.sql`occupancy<>'libre'`
-          : Prisma.sql`occupancy=${q.ocupacion}`,
-      );
-    if (q.deuda) filters.push(Prisma.sql`overdue`);
-    if (q.solicitudes) filters.push(Prisma.sql`requests>0`);
-    res.json(
-      await runWithRentalContext(req.auth!, (tx) =>
-        paged(
-          tx,
-          Prisma.sql`SELECT * FROM (${propertySummary(req.auth!, rentalDay())}) p WHERE ${Prisma.join(filters, " AND ")}`,
-          q.page,
-          Prisma.sql`titulo,id`,
-        ),
-      ),
-    );
-  },
-);
 export async function owners(tx: Tx, id: string, day: string) {
   return tx.$queryRaw`SELECT s.person_id,p.nombre,s.percentage::text,s.capacity,s.contact,v.effective_date,fp.modalidad FROM rental_owner_shares s
  JOIN rental_ownership_versions v ON v.id=s.version_id LEFT JOIN rental_people p ON p.id=s.person_id LEFT JOIN fic_profiles fp ON fp.person_id=s.person_id
@@ -169,93 +118,6 @@ async function property(tx: Tx, auth: AccessClaims, id: string) {
   if (!p) throw new ApiError("NOT_FOUND", "Inmueble no disponible.");
   return p;
 }
-portfolioRoutes.get("/rental-properties/:id/rental", async (req, res) => {
-  const id = uuid.parse(req.params.id),
-    auth = req.auth!,
-    day = rentalDay();
-  res.json(
-    await runWithRentalContext(auth, async (tx) => {
-      const p = await property(tx, auth, id);
-      const [summary] = await tx.$queryRaw<
-        Record<string, unknown>[]
-      >`SELECT * FROM (${propertySummary(auth, day)}) r WHERE id=${id}::uuid`;
-      const contracts =
-        await tx.$queryRaw`SELECT c.id,c.start_date,c.end_date,c.monthly_rent,c.currency,${displayStatus(day)} AS status,
-    o.nombre AS owner,t.nombre AS renter FROM rental_contracts c LEFT JOIN rental_people o ON o.id=c.owner_person_id LEFT JOIN rental_people t ON t.id=c.tenant_person_id
-    WHERE c.property_id=${id}::uuid AND c.deleted_at IS NULL ORDER BY c.start_date DESC`;
-      const periods =
-        await tx.$queryRaw`SELECT b.id,b.contract_id,b.period,b.concept,b.currency,b.amount,b.balance,${balanceState(day)} AS status
-   FROM rental_charge_balances b JOIN rental_contracts c ON c.id=b.contract_id WHERE c.property_id=${id}::uuid ORDER BY b.period DESC,b.id`;
-      const services = await tx.rentalServiceAccount.findMany({
-        where: { propertyId: id },
-      });
-      const documents = await tx.rentalDocument.findMany({
-        where: { contract: { propertyId: id }, deletedAt: null },
-        select: {
-          id: true,
-          title: true,
-          kind: true,
-          visibility: true,
-          createdAt: true,
-        },
-      });
-      const subjects=await tx.$queryRaw<{id:string;nombre:string}[]>`SELECT d.id,p.nombre FROM rental_documents d JOIN rental_contracts c ON c.id=d.contract_id JOIN rental_people p ON p.id=coalesce(d.subject_person_id,d.person_id) AND p.tenant_id=d.tenant_id WHERE c.property_id=${id}::uuid AND d.deleted_at IS NULL`;
-      const assignment =
-        await tx.$queryRaw`SELECT a.user_id,u.nombre,a.created_at,a.reason FROM rental_property_assignments a LEFT JOIN users u ON u.id=a.user_id WHERE property_id=${id}::uuid ORDER BY created_at DESC,a.id DESC`;
-      const [fee] = await tx.$queryRaw<
-        { percentage: string }[]
-      >`SELECT rental_property_fee(${id}::uuid)::text AS percentage`;
-      const payouts = await tx.rentalSettlement.findMany({
-        where: { contract: { propertyId: id } },
-        include: { charge: { select: { period: true } } },
-        orderBy: { createdAt: "desc" },
-      });
-      const current = await tx.rentalContract.findFirst({
-        where: {
-          propertyId: id,
-          status: "vigente",
-          endDate: { gte: new Date(day) },
-        },
-        orderBy: { startDate: "asc" },
-        include: {
-          guarantors: { select: { personId: true } },
-          adjustments: {
-            where: { effectivePeriod: { lte: new Date(day) } },
-            orderBy: { effectivePeriod: "desc" },
-            take: 1,
-          },
-        },
-      });
-      const guarantors = current
-        ? await tx.rentalPerson.findMany({
-            where: { id: { in: current.guarantors.map((g) => g.personId) } },
-            select: { id: true, nombre: true },
-          })
-        : [];
-      const [payer] = current
-        ? await tx.$queryRaw<
-            { nombre: string }[]
-          >`SELECT nombre FROM rental_contract_payers(${current.id}::uuid) WHERE ended_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1`
-        : [];
-      return {
-        fee: fee?.percentage ?? null,
-        payouts,
-        guarantors,
-        payer: payer?.nombre ?? null,
-        currentRent:
-          current?.adjustments[0]?.amount ?? current?.monthlyRent ?? null,
-        property: p,
-        summary: summary ?? null,
-        contracts,
-        periods,
-        owners: await owners(tx, id, day),
-        services,
-        documents:documents.map(d=>({...d,subject:subjects.find(p=>p.id===d.id)?.nombre??null})),
-        assignment,
-      };
-    }),
-  );
-});
 portfolioRoutes.post("/rental-properties/:id/titularidad", async (req, res) => {
   const id = uuid.parse(req.params.id),
     auth = req.auth!,
@@ -336,44 +198,6 @@ portfolioRoutes.get("/rental-charges", async (req, res) => {
         q.page,
         Prisma.sql`due_date,id`,
       ),
-    ),
-  );
-});
-
-portfolioRoutes.get("/rental-upcoming", async (req, res) => {
-  const day = rentalDay(),
-    auth = req.auth!;
-  res.json(
-    await runWithRentalContext(auth, async (tx) => {
-      const [data] = (await tx.$queryRaw`SELECT
-   (SELECT count(*)::int FROM rental_charge_balances WHERE balance>0 AND due_date BETWEEN ${day}::date AND ${day}::date+7) AS charges,
-   (SELECT count(*)::int FROM rental_contracts WHERE status='vigente' AND end_date BETWEEN ${day}::date AND ${day}::date+30) AS expiring,
-   (SELECT count(*)::int FROM rental_contracts WHERE status='vigente' AND end_date BETWEEN ${day}::date AND ${day}::date+90 AND NOT EXISTS(SELECT FROM rental_contracts n WHERE n.renewed_from_id=rental_contracts.id)) AS renewal,
-   (SELECT count(*)::int FROM (${propertySummary(auth, day)}) p WHERE occupancy='libre') AS free`) as Record<
-        string,
-        number
-      >[];
-      return data;
-    }),
-  );
-});
-portfolioRoutes.get("/rental-attention", async (req, res) => {
-  const page = pagination.parse(req.query.page),
-    day = rentalDay();
-  const sql = Prisma.sql`SELECT 1 AS rank,'cobro_vencido' AS type,b.id,c.id AS contract_id,p.titulo AS property,t.nombre AS person,b.balance AS amount,b.currency,b.due_date AS since
- FROM rental_charge_balances b JOIN rental_contracts c ON c.id=b.contract_id JOIN properties p ON p.id=c.property_id LEFT JOIN rental_people t ON t.id=c.tenant_person_id WHERE b.balance>0 AND b.due_date<${day}::date
- UNION ALL SELECT CASE WHEN r.priority='urgente' THEN 2 ELSE 3 END,CASE WHEN r.priority='urgente' THEN 'solicitud_urgente' ELSE 'solicitud_sin_responder' END,r.id,r.contract_id,p.titulo,r.title,NULL,NULL,r.last_message_at::date
- FROM rental_requests r JOIN properties p ON p.id=r.property_id WHERE r.status NOT IN ('resuelta','cancelada') AND (r.priority='urgente' OR r.awaiting_team)
- UNION ALL SELECT 4,'ajuste_pendiente',c.id,c.id,p.titulo,NULL,NULL,c.currency,next.period::date
- FROM rental_contracts c JOIN properties p ON p.id=c.property_id JOIN LATERAL(SELECT * FROM rental_terms WHERE contract_id=c.id AND effective_period<=${day}::date ORDER BY effective_period DESC,created_at DESC,id DESC LIMIT 1) t ON TRUE
- LEFT JOIN LATERAL(SELECT max(effective_period) AS last_period FROM rental_adjustments WHERE contract_id=c.id) a ON TRUE
- JOIN LATERAL(SELECT min(d) AS period FROM generate_series(t.first_adjustment_period::timestamp,least(c.end_date,${day}::date)::timestamp, make_interval(months=>greatest(t.frequency_months,1))) d WHERE a.last_period IS NULL OR d>a.last_period) next ON next.period IS NOT NULL
- WHERE c.status='vigente' AND t.frequency_months>0
- UNION ALL SELECT 5,'pago_propietario_pendiente',b.id,c.id,p.titulo,o.nombre,b.paid,b.currency,b.period FROM rental_charge_balances b JOIN rental_contracts c ON c.id=b.contract_id JOIN properties p ON p.id=c.property_id LEFT JOIN rental_people o ON o.id=c.owner_person_id WHERE b.balance=0 AND NOT EXISTS(SELECT FROM rental_settlements s WHERE s.charge_id=b.id AND s.status='pagada')
- UNION ALL SELECT 6,'contrato_sin_activar',c.id,c.id,p.titulo,NULL,c.monthly_rent,c.currency,c.start_date FROM rental_contracts c JOIN properties p ON p.id=c.property_id WHERE c.status='borrador' AND c.deleted_at IS NULL`;
-  res.json(
-    await runWithRentalContext(req.auth!, (tx) =>
-      paged(tx, sql, page, Prisma.sql`rank,since,id`),
     ),
   );
 });

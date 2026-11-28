@@ -7,10 +7,8 @@ import { rentalDay } from "./billing.worker.js";
 import { runWithRentalContext } from "./management-context.js";
 
 /**
- * B-4: Resumen de alquileres (plan §6.1). Reemplaza a rental-overview,
- * rental-attention y rental-upcoming, que se retiran en la Etapa 5.
+ * B-4: Resumen de alquileres (plan §6.1).
  * El Vendedor ve lo mismo limitado a sus inmuebles (RLS del módulo).
-
  */
 export const rentalSummaryRoutes = Router();
 rentalSummaryRoutes.use("/rental-summary", requireAuth, requireRole("admin", "agente"));

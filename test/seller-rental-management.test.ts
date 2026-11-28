@@ -109,11 +109,11 @@ describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
       const other = tenants[1 - index].seller;
       const path = "rental-contracts/" + contract.id;
       expect(
-        (await peer.get("rental-overview").expect(200)).body.contracts,
-      ).toEqual({});
+        (await peer.get("rental-summary").expect(200)).body.indicators.contracts,
+      ).toMatchObject({ vigentes: 0, borradores: 0 });
       expect(
-        (await seller.get("rental-overview").expect(200)).body.contracts,
-      ).toEqual({ borrador: 1 });
+        (await seller.get("rental-summary").expect(200)).body.indicators.contracts,
+      ).toMatchObject({ vigentes: 0, borradores: 1 });
       const dates = {
         start_date: year + 2 + "-01-01",
         end_date: year + 3 + "-12-31",
@@ -329,34 +329,33 @@ describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
       ).body.payment;
       expect(payment.payerPersonId).toBeTruthy();
       expect(payment.payerPersonId).not.toBe(contract.tenantPersonId);
-      const propertyPath = "rental-properties/" + property.id + "/rental";
-      const ficha = (await seller.get(propertyPath).expect(200)).body;
+      const ficha = (await seller.get(path).expect(200)).body.contract;
       expect(ficha.owners[0].person_id).toBe(owner.id);
       expect(ficha.guarantors.map((g: { id: string }) => g.id)).toContain(
         owner.id,
       );
-      expect(ficha.payer).toBe("Pagador");
-      const overview = (await operator.get("rental-overview").expect(200)).body;
+      expect(ficha.payer.nombre).toBe("Pagador");
+      const overview = (await operator.get("rental-summary").expect(200)).body.indicators;
       const balances = (
         await operator
           .get("rental-charges?periodo=" + today.slice(0, 7))
           .expect(200)
       ).body.data;
-      expect(Number(overview.month_collections[0].paid)).toBe(
+      expect(Number(overview.collected[0].paid)).toBe(
         balances.reduce(
           (n: number, c: { paid: string }) => n + Number(c.paid),
           0,
         ),
       );
-      expect(Number(overview.month_collections[0].expected)).toBe(
+      expect(Number(overview.collected[0].expected)).toBe(
         balances.reduce(
           (n: number, c: { amount: string }) => n + Number(c.amount),
           0,
         ),
       );
-      expect(overview.occupancy.rented).toBe(1);
-      await other.get(propertyPath).expect(404);
-      await peer.get(propertyPath).expect(404);
+      expect(overview.contracts.rented).toBe(1);
+      await other.get(path).expect(404);
+      await peer.get(path).expect(404);
       const closed = await operator
         .post(path + "/rescind", {
           effective_date: today,
