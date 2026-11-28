@@ -40,7 +40,7 @@ export async function recordActivity(tx: Tx, entry: { contractId?: string; prope
 /** Tipos de la vista (filtro por tipo de operación) → prefijos de acción. */
 export const activityTypes = {
   contrato: ["contrato", "condiciones", "ajuste", "garante", "pagador", "titularidad", "responsable", "servicio", "propiedad"],
-  pagos: ["cobro", "cargo", "pago_propietario", "honorarios"],
+  pagos: ["cobro", "cargo", "pago_propietario", "honorarios", "comprobante"],
   personas: ["persona", "ficha_fiscal", "ficha_bancaria", "vinculo", "portal", "documento_persona"],
   documentos: ["documento"],
   solicitudes: ["solicitud"]

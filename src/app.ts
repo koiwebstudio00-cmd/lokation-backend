@@ -42,6 +42,7 @@ import { rentalDocumentRoutes } from "./modules/rentals/documents.js";
 import { rentalOverviewRoutes } from "./modules/rentals/overview.js";
 import { rentalActivityRoutes } from "./modules/rentals/activity.js";
 import { rentalSummaryRoutes } from "./modules/rentals/summary.js";
+import { rentalPaymentRoutes } from "./modules/rentals/payments.js";
 import { publicSiteRoutes } from "./modules/public-site/routes.js";
 import { tenantRoutes } from "./modules/tenants/routes.js";
 import { userRoutes } from "./modules/users/routes.js";
@@ -96,6 +97,8 @@ export function buildApp() {
   v1.use(rentalServiceRoutes);
   v1.use(maintenanceRoutes);
   v1.use(rentalChargeRoutes);
+  // Antes de rentalDocumentRoutes, que exige Admin para todo /rental-contracts/*.
+  v1.use(rentalPaymentRoutes);
   v1.use(rentalFinancialRoutes);
   v1.use(rentalPortalRoutes);
   v1.use(requestRoutes);

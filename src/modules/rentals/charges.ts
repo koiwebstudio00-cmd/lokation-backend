@@ -1,9 +1,9 @@
 import { commissionProposal, termsAt, termsOrder } from "./terms.js";
+import { normalizeMethod, recordBatch, voidBatch } from "./payments.js";
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
-import type { Tx } from "../../lib/prisma.js";
 import { runWithRentalContext } from "./management-context.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -34,11 +34,6 @@ const voidSchema = z.object({ reason: z.string().trim().min(5).max(1000) }).stri
 function context(auth: AccessClaims) {
   if (!auth.tenantId) throw new ApiError("FORBIDDEN", "Se requiere una inmobiliaria.");
   return { tenantId: auth.tenantId, userId: auth.userId, rol: auth.rol };
-}
-async function lockCharge(tx: Tx, id: string) {
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))::text`;
-  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_charges WHERE id = ${id}::uuid`;
-  if (!rows.length) throw new ApiError("NOT_FOUND", "El cargo no existe.");
 }
 function summary<T extends { amount: Prisma.Decimal; payments: { amount: Prisma.Decimal; voidedAt: Date | null }[] }>(charge: T) {
   const paid = charge.payments.reduce((sum, payment) => payment.voidedAt ? sum : sum.plus(payment.amount), new Prisma.Decimal(0));
@@ -99,62 +94,36 @@ rentalChargeRoutes.post("/rental-contracts/:id/charges", async (req, res) => {
   res.status(result.created ? 201 : 200).json(result);
 });
 
+// Formularios anteriores: un cobro sobre un cargo. Queda como un lote de un
+// solo período (B-5) y el medio en texto libre se lleva a la lista (B-10).
 rentalChargeRoutes.post("/rental-charges/:id/payments", async (req, res) => {
   const id = uuid.parse(req.params.id);
   const body = paymentSchema.parse(req.body);
   const auth = req.auth!;
+  const method = normalizeMethod(body.method);
+  const reference = method === "otro" && body.method.trim().toLowerCase() !== "otro"
+    ? [body.method.trim(), body.reference].filter(Boolean).join(" · ").slice(0, 160) : body.reference;
   const result = await runWithRentalContext(context(auth), async (tx) => {
-    await lockCharge(tx, id);
-    const existing = await tx.rentalPayment.findUnique({ where: {
-      tenantId_idempotencyKey: { tenantId: auth.tenantId!, idempotencyKey: body.idempotency_key }
-    } });
-    if (existing) {
-      if ((body.payer_person_id && existing.payerPersonId !== body.payer_person_id) || existing.chargeId !== id || !existing.amount.equals(body.amount)
-        || existing.paidAt.toISOString().slice(0, 10) !== body.paid_at || existing.method !== body.method
-        || (existing.reference ?? "") !== (body.reference ?? "")
-        || (existing.note ?? "") !== (body.note ?? "")) {
-        throw new ApiError("CONFLICT", "La clave de operación ya se usó con otros datos.");
-      }
-      return { payment: existing, created: false };
-    }
-    const charge = await tx.rentalCharge.findUniqueOrThrow({ where: { id },
-      include: { payments: { where: { voidedAt: null }, select: { amount: true } } } });
-    const paid = charge.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-    if (new Prisma.Decimal(body.amount).plus(paid).greaterThan(charge.amount)) {
-      throw new ApiError("CONFLICT", "El cobro supera el saldo del cargo.");
-    }
-    const contract = await tx.rentalContract.findUniqueOrThrow({where:{id:charge.contractId}});
-    if (body.payer_person_id && body.payer_person_id !== contract.tenantPersonId && !await tx.rentalPerson.findUnique({
-      where:{id:body.payer_person_id,...(auth.rol === "agente" ? {createdById:auth.userId} : {})}, select:{id:true}
-    })) throw new ApiError("NOT_FOUND","La persona no está disponible.");
-    const [usual] = await tx.$queryRaw<{ person_id: string }[]>`SELECT person_id FROM rental_contract_payers(${charge.contractId}::uuid) WHERE ended_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1`;
-    const payerPersonId = body.payer_person_id ?? usual?.person_id ?? contract.tenantPersonId;
-    const payment = await tx.rentalPayment.create({ data: {
-      tenantId: auth.tenantId!, chargeId: id, createdById: auth.userId,
-      payerPersonId, idempotencyKey: body.idempotency_key, amount: body.amount,
-      paidAt: new Date(`${body.paid_at}T00:00:00Z`), method: body.method,
-      reference: body.reference || null, note: body.note || null
-    } });
-    return { payment, created: true };
+    const charge = await tx.rentalCharge.findUnique({ where: { id }, select: { contractId: true } });
+    if (!charge) throw new ApiError("NOT_FOUND", "El cargo no existe.");
+    const { batch, created } = await recordBatch(tx, auth, charge.contractId, {
+      charge_ids: [id], amount: body.amount, paid_at: body.paid_at, method, payer_person_id: body.payer_person_id,
+      reference, note: body.note, idempotency_key: body.idempotency_key });
+    const payment = await tx.rentalPayment.findFirstOrThrow({ where: { batchId: batch.id } });
+    return { payment, created };
   });
   res.status(result.created ? 201 : 200).json(result);
 });
 
+// Revertir un cobro revierte su lote completo (B-5).
 rentalChargeRoutes.post("/rental-payments/:id/void", async (req, res) => {
   const id = uuid.parse(req.params.id);
   const { reason } = voidSchema.parse(req.body);
   const auth = req.auth!;
   const payment = await runWithRentalContext(context(auth), async (tx) => {
-    const existing = await tx.rentalPayment.findUnique({ where: { id } });
+    const existing = await tx.rentalPayment.findUnique({ where: { id }, select: { batchId: true } });
     if (!existing) throw new ApiError("NOT_FOUND", "El cobro no existe.");
-    await lockCharge(tx, existing.chargeId);
-    const settlement = await tx.rentalSettlement.findFirst({ where: {
-      chargeId: existing.chargeId, status: { not: "cancelada" }
-    }, select: { id: true } });
-    if (settlement) throw new ApiError("CONFLICT", "Cancelá la liquidación preparada antes de revertir el cobro. Una liquidación pagada no admite reversión.");
-    const { count } = await tx.rentalPayment.updateMany({ where: { id, voidedAt: null },
-      data: { voidedAt: new Date(), voidReason: reason, voidedById: auth.userId } });
-    if (!count) throw new ApiError("CONFLICT", "El cobro ya fue revertido.");
+    await voidBatch(tx, auth, existing.batchId, reason);
     return tx.rentalPayment.findUniqueOrThrow({ where: { id } });
   });
   res.json({ payment });

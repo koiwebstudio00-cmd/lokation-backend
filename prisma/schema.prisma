@@ -718,6 +718,8 @@ model RentalCharge {
 /// Cobro manual. Un error se revierte con motivo; el registro original persiste.
 model RentalPayment {
   payerPersonId  String?   @map("payer_person_id") @db.Uuid
+  /// Lote del cobro (plan de Alquileres B-5).
+  batchId        String    @map("batch_id") @db.Uuid
   id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId       String    @map("tenant_id") @db.Uuid
   idempotencyKey String    @map("idempotency_key") @db.Uuid
@@ -1710,4 +1712,44 @@ model RentalPersonHistory {
 
   @@index([tenantId, personId, createdAt(sort: Desc)], map: "rental_person_history_person_idx")
   @@map("rental_person_history")
+}
+
+/// Cobro registrado de una vez sobre uno o más cargos (plan de Alquileres B-5).
+model RentalPaymentBatch {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  contractId     String    @map("contract_id") @db.Uuid
+  createdById    String    @map("created_by_id") @db.Uuid
+  idempotencyKey String    @map("idempotency_key") @db.Uuid
+  amount         Decimal   @db.Decimal(14, 2)
+  currency       Moneda
+  paidAt         DateTime  @map("paid_at") @db.Date
+  method         String
+  payerPersonId  String?   @map("payer_person_id") @db.Uuid
+  reference      String?
+  note           String?
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  voidedAt       DateTime? @map("voided_at") @db.Timestamptz(6)
+  voidReason     String?   @map("void_reason")
+  voidedById     String?   @map("voided_by_id") @db.Uuid
+
+  @@unique([tenantId, idempotencyKey])
+  @@map("rental_payment_batches")
+}
+
+/// Comprobante de un cobro o comprobante/factura de un pago al propietario (B-6).
+model RentalPaymentAttachment {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  batchId      String?  @map("batch_id") @db.Uuid
+  settlementId String?  @map("settlement_id") @db.Uuid
+  kind         String   @default("comprobante")
+  storageKey   String   @unique @map("storage_key")
+  mime         String
+  name         String
+  size         Int
+  createdById  String   @map("created_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("rental_payment_attachments")
 }

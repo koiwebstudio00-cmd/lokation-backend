@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { ApiError } from "./errors.js";
 import { config } from "../config.js";
 
-const keyPattern = /^[0-9a-f-]{36}\/(?:rental-documents|solicitudes)\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(pdf|jpg|png|webp|mp4)$/;
+const keyPattern = /^[0-9a-f-]{36}\/(?:rental-documents|solicitudes|comprobantes)\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(pdf|jpg|png|webp|mp4)$/;
 // Documentos privados en el disco persistente del VPS, bajo LOCAL_STORAGE_DIR/private.
 // No se exponen en /media: se leen solo a través de rutas autenticadas.
 function localPath(key: string) {

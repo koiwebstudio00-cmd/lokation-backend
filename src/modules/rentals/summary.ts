@@ -1,6 +1,5 @@
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
-import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -11,12 +10,10 @@ import { runWithRentalContext } from "./management-context.js";
  * B-4: Resumen de alquileres (plan §6.1). Reemplaza a rental-overview,
  * rental-attention y rental-upcoming, que se retiran en la Etapa 5.
  * El Vendedor ve lo mismo limitado a sus inmuebles (RLS del módulo).
- *
- * También expone una primera versión del listado de pagos recibidos
- * (B-7, filtros por mes), para que «Cobrado en el mes» abra lo correcto.
+
  */
 export const rentalSummaryRoutes = Router();
-rentalSummaryRoutes.use(["/rental-summary", "/rental-payments"], requireAuth, requireRole("admin", "agente"));
+rentalSummaryRoutes.use("/rental-summary", requireAuth, requireRole("admin", "agente"));
 
 function context(auth: AccessClaims) {
   if (!auth.tenantId) throw new ApiError("FORBIDDEN", "Se requiere una inmobiliaria.");
@@ -117,49 +114,5 @@ rentalSummaryRoutes.get("/rental-summary", async (req, res) => {
     series: r.series.map((s) => ({ month: s.month, currency: s.currency, expected: s.expected, collected: s.collected })),
     methods: r.methods,
     upcoming: { ...r.upcoming, endingContracts: r.ending.map((c) => ({ id: c.id, property: c.property, tenant: c.tenant, endDate: c.end_date })) }
-  });
-});
-
-// Primera versión de B-7: pagos recibidos de un mes. La Etapa 3 suma filtros,
-// comprobantes y lotes.
-const paymentsQuery = z.object({
-  mes: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
-  page: z.coerce.number().int().min(1).max(100000).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(24),
-  revertidos: z.literal("true").optional()
-});
-
-rentalSummaryRoutes.get("/rental-payments", async (req, res) => {
-  const q = paymentsQuery.parse(req.query);
-  const auth = req.auth!;
-  const month = `${q.mes ?? rentalDay().slice(0, 7)}-01`;
-  const where = Prisma.sql`pm.paid_at >= ${month}::date AND pm.paid_at < ${month}::date + interval '1 month'
-    ${q.revertidos ? Prisma.empty : Prisma.sql`AND pm.voided_at IS NULL`}`;
-  const result = await runWithRentalContext(context(auth), async (tx) => {
-    const [rows, [count], totals] = await Promise.all([
-      tx.$queryRaw<{ id: string; paid_at: Date; amount: string; currency: string; method: string; reference: string | null;
-          voided_at: Date | null; contract_id: string; property: string; tenant: string | null; payer: string | null;
-          payer_is_tenant: boolean; period: Date; concept: string; created_by: string | null }[]>`SELECT pm.id, pm.paid_at,
-          pm.amount::text, ch.currency::text, pm.method, pm.reference, pm.voided_at, c.id AS contract_id, p.titulo AS property,
-          t.nombre AS tenant, py.nombre AS payer, (pm.payer_person_id IS NULL OR pm.payer_person_id = c.tenant_person_id) AS payer_is_tenant,
-          ch.period, ch.concept, u.nombre AS created_by
-        FROM rental_payments pm JOIN rental_charges ch ON ch.id = pm.charge_id JOIN rental_contracts c ON c.id = ch.contract_id
-        JOIN properties p ON p.id = c.property_id LEFT JOIN rental_people t ON t.id = c.tenant_person_id
-        LEFT JOIN rental_people py ON py.id = pm.payer_person_id LEFT JOIN users u ON u.id = pm.created_by_id
-        WHERE ${where} ORDER BY pm.paid_at DESC, pm.created_at DESC, pm.id LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`,
-      tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM rental_payments pm WHERE ${where}`,
-      tx.$queryRaw<{ currency: string; amount: string }[]>`SELECT ch.currency::text, sum(pm.amount)::text AS amount
-        FROM rental_payments pm JOIN rental_charges ch ON ch.id = pm.charge_id
-        WHERE pm.paid_at >= ${month}::date AND pm.paid_at < ${month}::date + interval '1 month' AND pm.voided_at IS NULL
-        GROUP BY ch.currency ORDER BY ch.currency`
-    ]);
-    return { rows, total: count!.n, totals };
-  });
-  res.json({
-    data: result.rows.map((r) => ({ id: r.id, paidAt: r.paid_at, amount: r.amount, currency: r.currency, method: r.method,
-      reference: r.reference, voidedAt: r.voided_at, contractId: r.contract_id, property: r.property, tenant: r.tenant,
-      payer: r.payer_is_tenant ? null : r.payer, period: r.period, concept: r.concept, createdBy: r.created_by })),
-    totals: result.totals,
-    meta: { page: q.page, limit: q.limit, total: result.total, mes: month.slice(0, 7) }
   });
 });

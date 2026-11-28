@@ -35,6 +35,12 @@ export function errorHandler(
     return;
   }
 
+  // Cuerpo más grande que el límite de la ruta (por ejemplo, un comprobante de más de 10 MB).
+  if (typeof err === "object" && err !== null && (err as { type?: string }).type === "entity.too.large") {
+    res.status(413).json({ error: { code: "PAYLOAD_TOO_LARGE", message: "El archivo supera el tamaño permitido (10 MB)." } });
+    return;
+  }
+
   // Nunca filtrar detalles internos.
   console.error(err);
   res.status(500).json({
