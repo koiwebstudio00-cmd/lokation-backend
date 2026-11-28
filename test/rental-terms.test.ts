@@ -33,7 +33,7 @@ describe.runIf(DB_AVAILABLE)("Condiciones económicas", () => {
     const overview=(await admin.get(`/v1/rental-contracts/${contractId}/terms`)).body;
     expect(overview.nextAdjustmentPeriod).toBe("2026-04-01T00:00:00.000Z"); expect(overview.suggestedAmount).toBe("1100.28");
     expect(await adminDb().rentalCharge.count({where:{contractId}})).toBe(0);
-    expect(await adminDb().rentalContractEvent.count({where:{contractId,action:"terms_changed"}})).toBe(1);
+    expect(await adminDb().rentalActivity.count({where:{contractId,action:"condiciones.editadas"}})).toBe(1);
     const terms=await adminDb().rentalTerms.findUniqueOrThrow({where:{id:termId}});
     expect(nextAdjustment(terms,new Date("2026-04-01"),new Date("2030-12-31"))?.toISOString()).toBe("2026-07-01T00:00:00.000Z");
     expect(nextAdjustment(terms,new Date("2030-10-01"),new Date("2030-12-31"))).toBeNull();

@@ -1,3 +1,4 @@
+import { withActivity } from "./activity.js";
 import { Router } from "express";
 import { Prisma, type RentalTerms } from "@prisma/client";
 import { z } from "zod";
@@ -78,18 +79,18 @@ rentalTermsRoutes.post("/rental-contracts/:id/terms", async (req, res) => {
     const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_contracts WHERE id = ${id}::uuid FOR UPDATE`;
     if (!locked.length) throw new ApiError("NOT_FOUND", "El contrato no existe.");
     const contract = await tx.rentalContract.findUniqueOrThrow({ where: { id } });
-    if (contract.status === "finalizado") throw new ApiError("CONFLICT", "El contrato está finalizado.");
+    if (contract.status === "finalizado" || contract.status === "rescindido") throw new ApiError("CONFLICT", "El contrato está cerrado.");
     const effective = periodDate(body.effective_period);
     const first = body.first_adjustment_period ? periodDate(body.first_adjustment_period) : null;
     if (body.effective_period < contract.startDate.toISOString().slice(0,7) || effective > contract.endDate || (first && first > contract.endDate)) throw new ApiError("VALIDATION_ERROR", "Las fechas deben estar dentro de la vigencia del contrato.");
     const settled = await tx.rentalSettlement.findFirst({ where: { contractId: id, status: { not: "cancelada" }, charge: { period: { gte: effective } } } });
     if (settled) throw new ApiError("CONFLICT", "Hay liquidaciones activas desde ese período. Elegí una vigencia posterior; sus condiciones se conservan.");
+    await withActivity(tx, { table: "rental_terms", action: "condiciones.editadas",
+      summary: `Cambió las condiciones desde ${body.effective_period.slice(5)}/${body.effective_period.slice(0, 4)}`, reason: body.note || undefined });
     const terms = await tx.rentalTerms.create({ data: { tenantId: auth.tenantId!, contractId: id, createdById: auth.userId,
       effectivePeriod: effective, commissionRate: body.commission_rate, commissionBasis: body.commission_basis,
       adjustmentMethod: body.adjustment_method, frequencyMonths: body.frequency_months,
       firstAdjustmentPeriod: first, fixedPercent: body.fixed_percent, note: body.note } });
-    await tx.rentalContractEvent.create({ data: { tenantId: auth.tenantId!, contractId: id, actorId: auth.userId,
-      action: "terms_changed", details: { termsId: terms.id, ...body } } });
     return terms;
   });
   res.status(201).json({ terms });

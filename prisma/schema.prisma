@@ -48,6 +48,7 @@ enum RentalContractStatus {
   borrador
   vigente
   finalizado
+  rescindido
 
   @@map("rental_contract_status")
 }
@@ -336,169 +337,171 @@ model Tenant {
   zernioProfileId       String?      @map("zernio_profile_id")
   createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  notifications       Notification[]
-  users               User[]
-  invitations         Invitation[]
-  properties          Property[]
-  images              PropertyImage[]
-  leads               Lead[]
-  leadNotes           LeadNote[]
-  webhookEndpoints    WebhookEndpoint[]
-  apiKeys             ApiKey[]
-  conversations       Conversation[]
-  conversationMsgs    ConversationMessage[]
-  vendedoresAgente    VendedorAgente[]
-  handoffs            Handoff[]
-  channelAccounts     ChannelAccount[]
-  feedbackItems       FeedbackItem[]
-  feedbackAdjuntos    FeedbackAdjunto[]
-  feedbackComentarios FeedbackComentario[]
-  propertyCopyUsage   PropertyCopyUsage[]
-  leadStatusHistory   LeadStatusHistory[]
-  rentalPeople        RentalPerson[]
-  rentalContracts     RentalContract[]
-  rentalContractEvents RentalContractEvent[]
+  notifications         Notification[]
+  users                 User[]
+  invitations           Invitation[]
+  properties            Property[]
+  images                PropertyImage[]
+  leads                 Lead[]
+  leadNotes             LeadNote[]
+  webhookEndpoints      WebhookEndpoint[]
+  apiKeys               ApiKey[]
+  conversations         Conversation[]
+  conversationMsgs      ConversationMessage[]
+  vendedoresAgente      VendedorAgente[]
+  handoffs              Handoff[]
+  channelAccounts       ChannelAccount[]
+  feedbackItems         FeedbackItem[]
+  feedbackAdjuntos      FeedbackAdjunto[]
+  feedbackComentarios   FeedbackComentario[]
+  propertyCopyUsage     PropertyCopyUsage[]
+  leadStatusHistory     LeadStatusHistory[]
+  rentalPeople          RentalPerson[]
+  rentalContracts       RentalContract[]
+  rentalContractEvents  RentalContractEvent[]
   rentalServiceAccounts RentalServiceAccount[]
-  maintenanceRequests MaintenanceRequest[]
-  maintenanceEvents MaintenanceEvent[]
-  rentalCharges RentalCharge[]
-  rentalPayments RentalPayment[]
-  rentalAdjustments RentalAdjustment[]
-  rentalSettlements RentalSettlement[]
-  portalAccesses RentalPortalAccess[]
-  portalInvitations RentalPortalInvitation[]
-  portalSessions RentalPortalSession[]
-  portalPasswordResets RentalPortalPasswordReset[]
-  rentalInquiries RentalInquiry[]
-  rentalDocuments RentalDocument[]
+  maintenanceRequests   MaintenanceRequest[]
+  maintenanceEvents     MaintenanceEvent[]
+  rentalCharges         RentalCharge[]
+  rentalPayments        RentalPayment[]
+  rentalAdjustments     RentalAdjustment[]
+  rentalSettlements     RentalSettlement[]
+  portalAccesses        RentalPortalAccess[]
+  portalInvitations     RentalPortalInvitation[]
+  portalSessions        RentalPortalSession[]
+  portalPasswordResets  RentalPortalPasswordReset[]
+  rentalInquiries       RentalInquiry[]
+  rentalDocuments       RentalDocument[]
 
   rentalTerms RentalTerms[]
-  teamTasks TeamTask[]
+  teamTasks   TeamTask[]
+
   @@map("tenants")
 }
 
 model User {
-  fic_payers_fic_payers_created_by_tenant_idTousers fic_payers[]             @relation("fic_payers_created_by_tenant_idTousers")
-  fic_payers_fic_payers_ended_by_tenant_idTousers   fic_payers[]             @relation("fic_payers_ended_by_tenant_idTousers")
-  assignedCaptations Captation[] @relation("captationAssignee")
-  createdCaptations Captation[] @relation("captationCreator")
+  fic_payers_fic_payers_created_by_tenant_idTousers fic_payers[] @relation("fic_payers_created_by_tenant_idTousers")
+  fic_payers_fic_payers_ended_by_tenant_idTousers   fic_payers[] @relation("fic_payers_ended_by_tenant_idTousers")
+  assignedCaptations                                Captation[]  @relation("captationAssignee")
+  createdCaptations                                 Captation[]  @relation("captationCreator")
 
-  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId     String?    @map("tenant_id") @db.Uuid // null solo para super_admin
-  nombre       String
-  email        String     @unique @db.Citext
-  passwordHash String     @map("password_hash")
-  authVersion  Int        @default(0) @map("auth_version")
-  googleSubject String? @unique @map("google_subject")
-  deletedAt    DateTime?  @map("deleted_at") @db.Timestamptz(6)
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String?        @map("tenant_id") @db.Uuid // null solo para super_admin
+  nombre        String
+  email         String         @unique @db.Citext
+  passwordHash  String         @map("password_hash")
+  authVersion   Int            @default(0) @map("auth_version")
+  googleSubject String?        @unique @map("google_subject")
+  deletedAt     DateTime?      @map("deleted_at") @db.Timestamptz(6)
   notifications Notification[]
-  security     UserSecurity?
-  passkeys     Passkey[]
-  rol          UserRol
-  estado       UserEstado @default(activo)
-  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  security      UserSecurity?
+  passkeys      Passkey[]
+  rol           UserRol
+  estado        UserEstado     @default(activo)
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  tenant                    Tenant?              @relation(fields: [tenantId], references: [id])
-  invitationsSent           Invitation[]         @relation("inviter")
-  refreshTokens             RefreshToken[]
-  passwordResets            PasswordReset[]
-  properties                Property[]
-  leadsAssigned             Lead[]               @relation("leadAssignee")
-  leadsTaken                Lead[]               @relation("leadTakenBy")
-  leadNotes                 LeadNote[]
-  apiKeysCreated            ApiKey[]             @relation("apiKeyCreator")
-  conversations             Conversation[]       @relation("conversationVendedor")
-  handoffs                  Handoff[]
-  vendedorAgente            VendedorAgente?
-  channelAccountsConectadas ChannelAccount[]     @relation("channelAccountConector")
-  feedbackItems             FeedbackItem[]       @relation("feedbackAutor")
-  feedbackComentarios       FeedbackComentario[] @relation("feedbackComentarioAutor")
-  propertyCopyUsage         PropertyCopyUsage[]
-  leadStatusHistory         LeadStatusHistory[]
-  rentalPeopleCreated       RentalPerson[] @relation("rentalPersonCreator")
-  rentalContractsCreated    RentalContract[] @relation("rentalContractCreator")
-  rentalContractEvents      RentalContractEvent[] @relation("rentalContractEventActor")
+  tenant                       Tenant?                  @relation(fields: [tenantId], references: [id])
+  invitationsSent              Invitation[]             @relation("inviter")
+  refreshTokens                RefreshToken[]
+  passwordResets               PasswordReset[]
+  properties                   Property[]
+  leadsAssigned                Lead[]                   @relation("leadAssignee")
+  leadsTaken                   Lead[]                   @relation("leadTakenBy")
+  leadNotes                    LeadNote[]
+  apiKeysCreated               ApiKey[]                 @relation("apiKeyCreator")
+  conversations                Conversation[]           @relation("conversationVendedor")
+  handoffs                     Handoff[]
+  vendedorAgente               VendedorAgente?
+  channelAccountsConectadas    ChannelAccount[]         @relation("channelAccountConector")
+  feedbackItems                FeedbackItem[]           @relation("feedbackAutor")
+  feedbackComentarios          FeedbackComentario[]     @relation("feedbackComentarioAutor")
+  propertyCopyUsage            PropertyCopyUsage[]
+  leadStatusHistory            LeadStatusHistory[]
+  rentalPeopleCreated          RentalPerson[]           @relation("rentalPersonCreator")
+  rentalContractsCreated       RentalContract[]         @relation("rentalContractCreator")
+  rentalContractEvents         RentalContractEvent[]    @relation("rentalContractEventActor")
   rentalServiceAccountsCreated RentalServiceAccount[]
-  maintenanceRequestsCreated MaintenanceRequest[] @relation("maintenanceRequestCreator")
-  maintenanceEventsCreated MaintenanceEvent[] @relation("maintenanceEventActor")
-  rentalChargesCreated RentalCharge[] @relation("rentalChargeCreator")
-  rentalPaymentsCreated RentalPayment[] @relation("rentalPaymentCreator")
-  rentalPaymentsVoided RentalPayment[] @relation("rentalPaymentVoidActor")
-  rentalAdjustmentsCreated RentalAdjustment[] @relation("rentalAdjustmentCreator")
-  rentalSettlementsCreated RentalSettlement[] @relation("rentalSettlementCreator")
-  rentalSettlementsPaid RentalSettlement[] @relation("rentalSettlementPaidActor")
-  rentalSettlementsCancelled RentalSettlement[] @relation("rentalSettlementCancelledActor")
-  portalInvitationsCreated RentalPortalInvitation[]
-  rentalDocumentsUploaded RentalDocument[]
-  rentalInquiriesAnswered RentalInquiry[]
+  maintenanceRequestsCreated   MaintenanceRequest[]     @relation("maintenanceRequestCreator")
+  maintenanceEventsCreated     MaintenanceEvent[]       @relation("maintenanceEventActor")
+  rentalChargesCreated         RentalCharge[]           @relation("rentalChargeCreator")
+  rentalPaymentsCreated        RentalPayment[]          @relation("rentalPaymentCreator")
+  rentalPaymentsVoided         RentalPayment[]          @relation("rentalPaymentVoidActor")
+  rentalAdjustmentsCreated     RentalAdjustment[]       @relation("rentalAdjustmentCreator")
+  rentalSettlementsCreated     RentalSettlement[]       @relation("rentalSettlementCreator")
+  rentalSettlementsPaid        RentalSettlement[]       @relation("rentalSettlementPaidActor")
+  rentalSettlementsCancelled   RentalSettlement[]       @relation("rentalSettlementCancelledActor")
+  portalInvitationsCreated     RentalPortalInvitation[]
+  rentalDocumentsUploaded      RentalDocument[]
+  rentalInquiriesAnswered      RentalInquiry[]
 
   rentalTermsCreated RentalTerms[]
-  tasksAssigned TeamTask[] @relation("taskAssignee")
-  tasksCreated TeamTask[] @relation("taskCreator")
+  tasksAssigned      TeamTask[]    @relation("taskAssignee")
+  tasksCreated       TeamTask[]    @relation("taskCreator")
+
   @@unique([id, tenantId])
   @@index([tenantId, email])
   @@map("users")
 }
 
 model Property {
-  fic_relations         fic_relations[]
-  captations Captation[]
+  fic_relations fic_relations[]
+  captations    Captation[]
 
-  managed Boolean @default(false)
-  administrationOnly Boolean @default(false) @map("administration_only")
-  id             String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId       String            @map("tenant_id") @db.Uuid
-  userId         String            @map("user_id") @db.Uuid
-  titulo         String
-  operacion      Operacion
-  tipo           TipoPropiedad
-  precio         Decimal           @db.Decimal(14, 2)
-  moneda         Moneda            @default(ARS)
+  managed            Boolean           @default(false)
+  administrationOnly Boolean           @default(false) @map("administration_only")
+  id                 String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId           String            @map("tenant_id") @db.Uuid
+  userId             String            @map("user_id") @db.Uuid
+  titulo             String
+  operacion          Operacion
+  tipo               TipoPropiedad
+  precio             Decimal           @db.Decimal(14, 2)
+  moneda             Moneda            @default(ARS)
   // operacion=ambos: `precio`/`moneda` = venta; estos dos = alquiler.
-  precioAlquiler Decimal?          @map("precio_alquiler") @db.Decimal(14, 2)
-  monedaAlquiler Moneda?           @map("moneda_alquiler")
-  descripcion    String?
-  direccion      String?
-  puntoReferencia String? @map("punto_referencia")
-  zona           String?
-  ciudad         String?
-  ambientes      Int?              @db.SmallInt
-  dormitorios    Int?              @db.SmallInt
-  banios         Int?              @db.SmallInt
-  supCubierta    Decimal?          @map("sup_cubierta") @db.Decimal(10, 2)
-  supTotal       Decimal?          @map("sup_total") @db.Decimal(10, 2)
-  estado         EstadoComercial   @default(disponible)
+  precioAlquiler     Decimal?          @map("precio_alquiler") @db.Decimal(14, 2)
+  monedaAlquiler     Moneda?           @map("moneda_alquiler")
+  descripcion        String?
+  direccion          String?
+  puntoReferencia    String?           @map("punto_referencia")
+  zona               String?
+  ciudad             String?
+  ambientes          Int?              @db.SmallInt
+  dormitorios        Int?              @db.SmallInt
+  banios             Int?              @db.SmallInt
+  supCubierta        Decimal?          @map("sup_cubierta") @db.Decimal(10, 2)
+  supTotal           Decimal?          @map("sup_total") @db.Decimal(10, 2)
+  estado             EstadoComercial   @default(disponible)
   // Destacada: la sube al tope del listado web y del agente. Tope por vendedor.
-  destacada      Boolean           @default(false)
-  notas          String?
-  requisitos     String?
-  linkMaps       String?           @map("link_maps")
+  destacada          Boolean           @default(false)
+  notas              String?
+  requisitos         String?
+  linkMaps           String?           @map("link_maps")
   // Campos de alquiler (nullable): no aplican a venta y se cargan opcionalmente.
-  destino        DestinoAlquiler?
-  plazoContrato  PlazoContrato?    @map("plazo_contrato")
-  plazoOtro      String?           @map("plazo_otro")
-  ajuste         AjusteAlquiler?
-  ajusteOtro     String?           @map("ajuste_otro")
-  indiceAjuste   IndiceAjuste?     @map("indice_ajuste")
-  indiceFijoPct  Decimal?          @map("indice_fijo_pct") @db.Decimal(5, 2)
-  expensas       String?
-  mascotas       MascotasAlquiler?
-  amoblado       AmobladoAlquiler?
+  destino            DestinoAlquiler?
+  plazoContrato      PlazoContrato?    @map("plazo_contrato")
+  plazoOtro          String?           @map("plazo_otro")
+  ajuste             AjusteAlquiler?
+  ajusteOtro         String?           @map("ajuste_otro")
+  indiceAjuste       IndiceAjuste?     @map("indice_ajuste")
+  indiceFijoPct      Decimal?          @map("indice_fijo_pct") @db.Decimal(5, 2)
+  expensas           String?
+  mascotas           MascotasAlquiler?
+  amoblado           AmobladoAlquiler?
   // Ubicación en el mapa (pin de Leaflet).
-  lat            Decimal?          @db.Decimal(9, 6)
-  lng            Decimal?          @db.Decimal(9, 6)
-  slug           String            @unique @default("")
-  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  lat                Decimal?          @db.Decimal(9, 6)
+  lng                Decimal?          @db.Decimal(9, 6)
+  slug               String            @unique @default("")
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant        Tenant          @relation(fields: [tenantId], references: [id])
-  user          User            @relation(fields: [userId], references: [id])
-  images        PropertyImage[]
-  leads         Lead[]
-  conversations Conversation[]
-  rentalContracts RentalContract[]
+  tenant                Tenant                 @relation(fields: [tenantId], references: [id])
+  user                  User                   @relation(fields: [userId], references: [id])
+  images                PropertyImage[]
+  leads                 Lead[]
+  conversations         Conversation[]
+  rentalContracts       RentalContract[]
   rentalServiceAccounts RentalServiceAccount[]
-  maintenanceRequests MaintenanceRequest[]
+  maintenanceRequests   MaintenanceRequest[]
 
   @@unique([id, tenantId])
   @@index([tenantId, managed])
@@ -511,11 +514,11 @@ model Property {
 /// Contacto comercial interno. Los roles son una clasificación preliminar;
 /// los permisos de portales se derivarán del contrato y sus vínculos vigentes.
 model RentalPerson {
-  fic_documents     fic_documents[]
-  fic_payers        fic_payers[]
-  fic_profiles      fic_profiles[]
-  fic_relations     fic_relations[]
-  captations Captation[]
+  fic_documents fic_documents[]
+  fic_payers    fic_payers[]
+  fic_profiles  fic_profiles[]
+  fic_relations fic_relations[]
+  captations    Captation[]
 
   id          String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId    String             @map("tenant_id") @db.Uuid
@@ -527,14 +530,14 @@ model RentalPerson {
   createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt   DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  createdBy User   @relation("rentalPersonCreator", fields: [createdById], references: [id])
-  dossierDocuments RentalDocument[]
-  guarantees RentalGuarantor[]
-  commercialLinks ClientOperation[]
-  ownedContracts RentalContract[] @relation("rentalContractOwner")
-  occupiedContracts RentalContract[] @relation("rentalContractTenant")
-  portalAccesses RentalPortalAccess[]
+  tenant            Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy         User                     @relation("rentalPersonCreator", fields: [createdById], references: [id])
+  dossierDocuments  RentalDocument[]
+  guarantees        RentalGuarantor[]
+  commercialLinks   ClientOperation[]
+  ownedContracts    RentalContract[]         @relation("rentalContractOwner")
+  occupiedContracts RentalContract[]         @relation("rentalContractTenant")
+  portalAccesses    RentalPortalAccess[]
   portalInvitations RentalPortalInvitation[]
 
   @@unique([id, tenantId])
@@ -545,40 +548,48 @@ model RentalPerson {
 /// Registro administrativo de un contrato. Un borrador no acredita firma ni
 /// genera automáticamente cargos o cambios de publicación.
 model RentalContract {
-  renewedFromId String? @unique(map: "rental_renewal_once") @map("renewed_from_id") @db.Uuid
-  source RentalContract? @relation("Renewal", fields: [renewedFromId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction, map: "rental_renewal_source_fk")
-  renewals RentalContract[] @relation("Renewal")
-  fic_payers          fic_payers[]
-  id             String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId       String               @map("tenant_id") @db.Uuid
-  propertyId     String               @map("property_id") @db.Uuid
-  ownerPersonId  String               @map("owner_person_id") @db.Uuid
-  tenantPersonId String               @map("tenant_person_id") @db.Uuid
-  createdById    String               @map("created_by_id") @db.Uuid
-  startDate      DateTime             @map("start_date") @db.Date
-  endDate        DateTime             @map("end_date") @db.Date
-  monthlyRent    Decimal              @map("monthly_rent") @db.Decimal(14, 2)
-  currency       Moneda               @default(ARS)
-  dueDay         Int                  @map("due_day") @db.SmallInt
-  status         RentalContractStatus @default(borrador)
-  closedAt       DateTime?            @map("closed_at") @db.Timestamptz(6)
-  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  renewedFromId     String?              @unique(map: "rental_renewal_once") @map("renewed_from_id") @db.Uuid
+  source            RentalContract?      @relation("Renewal", fields: [renewedFromId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction, map: "rental_renewal_source_fk")
+  renewals          RentalContract[]     @relation("Renewal")
+  fic_payers        fic_payers[]
+  id                String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String               @map("tenant_id") @db.Uuid
+  propertyId        String               @map("property_id") @db.Uuid
+  ownerPersonId     String               @map("owner_person_id") @db.Uuid
+  tenantPersonId    String               @map("tenant_person_id") @db.Uuid
+  createdById       String               @map("created_by_id") @db.Uuid
+  startDate         DateTime             @map("start_date") @db.Date
+  endDate           DateTime             @map("end_date") @db.Date
+  monthlyRent       Decimal              @map("monthly_rent") @db.Decimal(14, 2)
+  currency          Moneda               @default(ARS)
+  dueDay            Int                  @map("due_day") @db.SmallInt
+  status            RentalContractStatus @default(borrador)
+  closedAt          DateTime?            @map("closed_at") @db.Timestamptz(6)
+  /// Rescisión (antes de la fecha de fin). Plan de Alquileres B-1.
+  terminationDate   DateTime?            @map("termination_date") @db.Date
+  terminatedBy      String?              @map("terminated_by")
+  terminationReason String?              @map("termination_reason")
+  /// Borrador eliminado (se puede restaurar). Plan de Alquileres B-2.
+  deletedAt         DateTime?            @map("deleted_at") @db.Timestamptz(6)
+  deletedById       String?              @map("deleted_by_id") @db.Uuid
+  deleteReason      String?              @map("delete_reason")
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  property     Property     @relation(fields: [propertyId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  owner        RentalPerson @relation("rentalContractOwner", fields: [ownerPersonId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  tenantPerson RentalPerson @relation("rentalContractTenant", fields: [tenantPersonId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  createdBy    User         @relation("rentalContractCreator", fields: [createdById], references: [id])
-  events       RentalContractEvent[]
+  tenant              Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  property            Property              @relation(fields: [propertyId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  owner               RentalPerson          @relation("rentalContractOwner", fields: [ownerPersonId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  tenantPerson        RentalPerson          @relation("rentalContractTenant", fields: [tenantPersonId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  createdBy           User                  @relation("rentalContractCreator", fields: [createdById], references: [id])
+  events              RentalContractEvent[]
   maintenanceRequests MaintenanceRequest[]
-  rentalCharges RentalCharge[]
-  guarantors RentalGuarantor[]
-  terms RentalTerms[]
-  adjustments RentalAdjustment[]
-  settlements RentalSettlement[]
-  inquiries RentalInquiry[]
-  documents RentalDocument[]
+  rentalCharges       RentalCharge[]
+  guarantors          RentalGuarantor[]
+  terms               RentalTerms[]
+  adjustments         RentalAdjustment[]
+  settlements         RentalSettlement[]
+  inquiries           RentalInquiry[]
+  documents           RentalDocument[]
 
   @@unique([id, tenantId])
   @@unique([id, propertyId, tenantId])
@@ -590,13 +601,13 @@ model RentalContract {
 }
 
 model RentalContractEvent {
-  id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId   String     @map("tenant_id") @db.Uuid
-  contractId String     @map("contract_id") @db.Uuid
-  actorId    String     @map("actor_id") @db.Uuid
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  contractId String   @map("contract_id") @db.Uuid
+  actorId    String   @map("actor_id") @db.Uuid
   action     String
   details    Json
-  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant   Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   contract RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Cascade)
@@ -645,10 +656,10 @@ model MaintenanceRequest {
   updatedAt   DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   resolvedAt  DateTime?           @map("resolved_at") @db.Timestamptz(6)
 
-  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  property  Property @relation(fields: [propertyId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  contract  RentalContract? @relation(fields: [contractId, propertyId, tenantId], references: [id, propertyId, tenantId], onDelete: Restrict)
-  createdBy User @relation("maintenanceRequestCreator", fields: [createdById], references: [id])
+  tenant    Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  property  Property           @relation(fields: [propertyId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  contract  RentalContract?    @relation(fields: [contractId, propertyId, tenantId], references: [id, propertyId, tenantId], onDelete: Restrict)
+  createdBy User               @relation("maintenanceRequestCreator", fields: [createdById], references: [id])
   events    MaintenanceEvent[]
 
   @@unique([id, tenantId])
@@ -658,18 +669,18 @@ model MaintenanceRequest {
 }
 
 model MaintenanceEvent {
-  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  requestId String   @map("request_id") @db.Uuid
-  actorId   String   @map("actor_id") @db.Uuid
+  id        String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String             @map("tenant_id") @db.Uuid
+  requestId String             @map("request_id") @db.Uuid
+  actorId   String             @map("actor_id") @db.Uuid
   fromState MaintenanceStatus? @map("from_state")
-  toState   MaintenanceStatus @map("to_state")
+  toState   MaintenanceStatus  @map("to_state")
   note      String
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant  Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   request MaintenanceRequest @relation(fields: [requestId, tenantId], references: [id, tenantId], onDelete: Cascade)
-  actor User @relation("maintenanceEventActor", fields: [actorId], references: [id])
+  actor   User               @relation("maintenanceEventActor", fields: [actorId], references: [id])
 
   @@index([requestId, createdAt(sort: Desc)])
   @@index([tenantId, createdAt(sort: Desc)])
@@ -682,19 +693,19 @@ model RentalCharge {
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
   contractId  String   @map("contract_id") @db.Uuid
-  createdById String?   @map("created_by_id") @db.Uuid
+  createdById String?  @map("created_by_id") @db.Uuid
   period      DateTime @db.Date
   dueDate     DateTime @map("due_date") @db.Date
   amount      Decimal  @db.Decimal(14, 2)
   currency    Moneda
-  origin String @default("manual")
+  origin      String   @default("manual")
   concept     String   @default("alquiler")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  contract RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  createdBy User? @relation("rentalChargeCreator", fields: [createdById], references: [id])
-  payments RentalPayment[]
+  tenant      Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contract    RentalContract     @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  createdBy   User?              @relation("rentalChargeCreator", fields: [createdById], references: [id])
+  payments    RentalPayment[]
   settlements RentalSettlement[]
 
   @@unique([id, tenantId])
@@ -706,47 +717,47 @@ model RentalCharge {
 
 /// Cobro manual. Un error se revierte con motivo; el registro original persiste.
 model RentalPayment {
-  payerPersonId String? @map("payer_person_id") @db.Uuid
-  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  idempotencyKey String @map("idempotency_key") @db.Uuid
-  chargeId    String   @map("charge_id") @db.Uuid
-  createdById String   @map("created_by_id") @db.Uuid
-  amount      Decimal  @db.Decimal(14, 2)
-  paidAt      DateTime @map("paid_at") @db.Date
-  method      String
-  reference   String?
-  note        String?
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  voidedAt    DateTime? @map("voided_at") @db.Timestamptz(6)
-  voidReason  String?   @map("void_reason")
-  voidedById  String?   @map("voided_by_id") @db.Uuid
+  payerPersonId  String?   @map("payer_person_id") @db.Uuid
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  idempotencyKey String    @map("idempotency_key") @db.Uuid
+  chargeId       String    @map("charge_id") @db.Uuid
+  createdById    String    @map("created_by_id") @db.Uuid
+  amount         Decimal   @db.Decimal(14, 2)
+  paidAt         DateTime  @map("paid_at") @db.Date
+  method         String
+  reference      String?
+  note           String?
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  voidedAt       DateTime? @map("voided_at") @db.Timestamptz(6)
+  voidReason     String?   @map("void_reason")
+  voidedById     String?   @map("voided_by_id") @db.Uuid
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  charge RentalCharge @relation(fields: [chargeId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  createdBy User @relation("rentalPaymentCreator", fields: [createdById], references: [id])
-  voidedBy User? @relation("rentalPaymentVoidActor", fields: [voidedById], references: [id])
+  tenant    Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  charge    RentalCharge @relation(fields: [chargeId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  createdBy User         @relation("rentalPaymentCreator", fields: [createdById], references: [id])
+  voidedBy  User?        @relation("rentalPaymentVoidActor", fields: [voidedById], references: [id])
 
+  @@unique([tenantId, idempotencyKey])
   @@index([tenantId, paidAt])
   @@index([chargeId, voidedAt])
-  @@unique([tenantId, idempotencyKey])
   @@map("rental_payments")
 }
 
 /// Nuevo importe mensual a partir de un período; los cargos ya emitidos no se reescriben.
 model RentalAdjustment {
-  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  contractId  String   @map("contract_id") @db.Uuid
-  createdById String   @map("created_by_id") @db.Uuid
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  contractId      String   @map("contract_id") @db.Uuid
+  createdById     String   @map("created_by_id") @db.Uuid
   effectivePeriod DateTime @map("effective_period") @db.Date
-  amount      Decimal  @db.Decimal(14, 2)
-  reason      String
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  amount          Decimal  @db.Decimal(14, 2)
+  reason          String
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  contract RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  createdBy User @relation("rentalAdjustmentCreator", fields: [createdById], references: [id])
+  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contract  RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  createdBy User           @relation("rentalAdjustmentCreator", fields: [createdById], references: [id])
 
   @@unique([contractId, effectivePeriod])
   @@index([tenantId, contractId, effectivePeriod(sort: Desc)])
@@ -756,34 +767,34 @@ model RentalAdjustment {
 /// Liquidación administrativa de un cargo cobrado por completo. Registrar el
 /// pago al propietario no inicia una transferencia bancaria.
 model RentalSettlement {
-  commissionDetails Json? @map("commission_details")
-  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  contractId  String   @map("contract_id") @db.Uuid
-  chargeId    String   @map("charge_id") @db.Uuid
-  createdById String   @map("created_by_id") @db.Uuid
-  gross       Decimal  @db.Decimal(14, 2)
-  commission  Decimal  @db.Decimal(14, 2)
-  expenses    Decimal  @db.Decimal(14, 2)
-  net         Decimal  @db.Decimal(14, 2)
-  currency    Moneda
-  status      String   @default("preparada")
-  note        String?
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  paidAt      DateTime? @map("paid_at") @db.Date
-  paymentMethod String? @map("payment_method")
-  paymentReference String? @map("payment_reference")
-  paidById    String?  @map("paid_by_id") @db.Uuid
-  cancelledAt DateTime? @map("cancelled_at") @db.Timestamptz(6)
-  cancelReason String? @map("cancel_reason")
-  cancelledById String? @map("cancelled_by_id") @db.Uuid
+  commissionDetails Json?     @map("commission_details")
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  contractId        String    @map("contract_id") @db.Uuid
+  chargeId          String    @map("charge_id") @db.Uuid
+  createdById       String    @map("created_by_id") @db.Uuid
+  gross             Decimal   @db.Decimal(14, 2)
+  commission        Decimal   @db.Decimal(14, 2)
+  expenses          Decimal   @db.Decimal(14, 2)
+  net               Decimal   @db.Decimal(14, 2)
+  currency          Moneda
+  status            String    @default("preparada")
+  note              String?
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  paidAt            DateTime? @map("paid_at") @db.Date
+  paymentMethod     String?   @map("payment_method")
+  paymentReference  String?   @map("payment_reference")
+  paidById          String?   @map("paid_by_id") @db.Uuid
+  cancelledAt       DateTime? @map("cancelled_at") @db.Timestamptz(6)
+  cancelReason      String?   @map("cancel_reason")
+  cancelledById     String?   @map("cancelled_by_id") @db.Uuid
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  contract RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  charge RentalCharge @relation(fields: [chargeId, contractId, tenantId], references: [id, contractId, tenantId], onDelete: Restrict)
-  createdBy User @relation("rentalSettlementCreator", fields: [createdById], references: [id])
-  paidBy User? @relation("rentalSettlementPaidActor", fields: [paidById], references: [id])
-  cancelledBy User? @relation("rentalSettlementCancelledActor", fields: [cancelledById], references: [id])
+  tenant      Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contract    RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  charge      RentalCharge   @relation(fields: [chargeId, contractId, tenantId], references: [id, contractId, tenantId], onDelete: Restrict)
+  createdBy   User           @relation("rentalSettlementCreator", fields: [createdById], references: [id])
+  paidBy      User?          @relation("rentalSettlementPaidActor", fields: [paidById], references: [id])
+  cancelledBy User?          @relation("rentalSettlementCancelledActor", fields: [cancelledById], references: [id])
 
   @@unique([id, tenantId])
   @@index([tenantId, status, createdAt(sort: Desc)])
@@ -794,29 +805,29 @@ model RentalSettlement {
 
 /// Identidad externa compartida entre inmobiliarias; nunca es un usuario interno.
 model RentalPortalAccount {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  email String @unique @db.Citext
-  passwordHash String @map("password_hash")
-  active Boolean @default(true)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  accesses RentalPortalAccess[]
-  sessions RentalPortalSession[]
+  id             String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email          String                      @unique @db.Citext
+  passwordHash   String                      @map("password_hash")
+  active         Boolean                     @default(true)
+  createdAt      DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  accesses       RentalPortalAccess[]
+  sessions       RentalPortalSession[]
   passwordResets RentalPortalPasswordReset[]
-  inquiries RentalInquiry[]
+  inquiries      RentalInquiry[]
 
   @@map("rental_portal_accounts")
 }
 
 model RentalPortalAccess {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  accountId String @map("account_id") @db.Uuid
-  personId String @map("person_id") @db.Uuid
-  active Boolean @default(true)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  account RentalPortalAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  person RentalPerson @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  id        String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String              @map("tenant_id") @db.Uuid
+  accountId String              @map("account_id") @db.Uuid
+  personId  String              @map("person_id") @db.Uuid
+  active    Boolean             @default(true)
+  createdAt DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant    Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  account   RentalPortalAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  person    RentalPerson        @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Restrict)
 
   @@unique([tenantId, personId])
   @@index([accountId, tenantId, active])
@@ -824,70 +835,70 @@ model RentalPortalAccess {
 }
 
 model RentalPortalInvitation {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  personId String @map("person_id") @db.Uuid
-  createdById String @map("created_by_id") @db.Uuid
-  email String @db.Citext
-  tokenHash String @unique @map("token_hash")
-  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
-  acceptedAt DateTime? @map("accepted_at") @db.Timestamptz(6)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  person RentalPerson @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  createdBy User @relation(fields: [createdById], references: [id])
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String       @map("tenant_id") @db.Uuid
+  personId    String       @map("person_id") @db.Uuid
+  createdById String       @map("created_by_id") @db.Uuid
+  email       String       @db.Citext
+  tokenHash   String       @unique @map("token_hash")
+  expiresAt   DateTime     @map("expires_at") @db.Timestamptz(6)
+  acceptedAt  DateTime?    @map("accepted_at") @db.Timestamptz(6)
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  person      RentalPerson @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  createdBy   User         @relation(fields: [createdById], references: [id])
 
   @@index([tenantId, personId, createdAt(sort: Desc)])
   @@map("rental_portal_invitations")
 }
 
 model RentalPortalSession {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  accountId String @map("account_id") @db.Uuid
-  tokenHash String @unique @map("token_hash")
-  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
-  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  account RentalPortalAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  id        String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String              @map("tenant_id") @db.Uuid
+  accountId String              @map("account_id") @db.Uuid
+  tokenHash String              @unique @map("token_hash")
+  expiresAt DateTime            @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime?           @map("revoked_at") @db.Timestamptz(6)
+  createdAt DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant    Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  account   RentalPortalAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
   @@index([accountId, tenantId, expiresAt])
   @@map("rental_portal_sessions")
 }
 
 model RentalPortalPasswordReset {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  accountId String @map("account_id") @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  tokenHash String @unique @map("token_hash")
-  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
-  consumedAt DateTime? @map("consumed_at") @db.Timestamptz(6)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  account RentalPortalAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  id         String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId  String              @map("account_id") @db.Uuid
+  tenantId   String              @map("tenant_id") @db.Uuid
+  tokenHash  String              @unique @map("token_hash")
+  expiresAt  DateTime            @map("expires_at") @db.Timestamptz(6)
+  consumedAt DateTime?           @map("consumed_at") @db.Timestamptz(6)
+  createdAt  DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  account    RentalPortalAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([accountId, expiresAt])
   @@map("rental_portal_password_resets")
 }
 
 model RentalInquiry {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  contractId String @map("contract_id") @db.Uuid
-  accountId String @map("account_id") @db.Uuid
-  category String
-  title String
-  description String
-  status String @default("abierta")
-  response String?
-  answeredById String? @map("answered_by_id") @db.Uuid
-  answeredAt DateTime? @map("answered_at") @db.Timestamptz(6)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  contract RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  account RentalPortalAccount @relation(fields: [accountId], references: [id])
-  answeredBy User? @relation(fields: [answeredById], references: [id])
+  id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String              @map("tenant_id") @db.Uuid
+  contractId   String              @map("contract_id") @db.Uuid
+  accountId    String              @map("account_id") @db.Uuid
+  category     String
+  title        String
+  description  String
+  status       String              @default("abierta")
+  response     String?
+  answeredById String?             @map("answered_by_id") @db.Uuid
+  answeredAt   DateTime?           @map("answered_at") @db.Timestamptz(6)
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant       Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contract     RentalContract      @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  account      RentalPortalAccount @relation(fields: [accountId], references: [id])
+  answeredBy   User?               @relation(fields: [answeredById], references: [id])
 
   @@index([tenantId, status, createdAt(sort: Desc)])
   @@index([contractId, createdAt(sort: Desc)])
@@ -895,32 +906,33 @@ model RentalInquiry {
 }
 
 model RentalDocument {
-  trashBatchId String? @map("trash_batch_id") @db.Uuid
-  purgeClaimedAt DateTime? @map("purge_claimed_at") @db.Timestamptz
-  deletedAt DateTime? @map("deleted_at") @db.Timestamptz
-  deletedById String? @map("deleted_by_id") @db.Uuid
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  folderId String? @map("folder_id") @db.Uuid
-  accessMode String @default("admin") @map("access_mode")
-  teamPermission String @default("read") @map("team_permission")
-  grants Json @default("[]")
-  contractId String? @map("contract_id") @db.Uuid
-  personId String? @map("person_id") @db.Uuid
-  dossierKind String? @map("dossier_kind")
-  person RentalPerson? @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  uploadedById String @map("uploaded_by_id") @db.Uuid
-  title String
-  kind String
-  visibility String
-  storageKey String @unique @map("storage_key")
-  mimeType String @default("application/pdf") @map("mime_type")
-  originalName String? @map("original_name")
-  size Int
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  contract RentalContract? @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  uploadedBy User @relation(fields: [uploadedById], references: [id])
+  trashBatchId   String?         @map("trash_batch_id") @db.Uuid
+  purgeClaimedAt DateTime?       @map("purge_claimed_at") @db.Timestamptz
+  deletedAt      DateTime?       @map("deleted_at") @db.Timestamptz
+  deletedById    String?         @map("deleted_by_id") @db.Uuid
+  id             String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String          @map("tenant_id") @db.Uuid
+  folderId       String?         @map("folder_id") @db.Uuid
+  accessMode     String          @default("admin") @map("access_mode")
+  teamPermission String          @default("read") @map("team_permission")
+  grants         Json            @default("[]")
+  contractId     String?         @map("contract_id") @db.Uuid
+  personId       String?         @map("person_id") @db.Uuid
+  dossierKind    String?         @map("dossier_kind")
+  person         RentalPerson?   @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  uploadedById   String          @map("uploaded_by_id") @db.Uuid
+  title          String
+  kind           String
+  visibility     String
+  storageKey     String          @unique @map("storage_key")
+  mimeType       String          @default("application/pdf") @map("mime_type")
+  originalName   String?         @map("original_name")
+  size           Int
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contract       RentalContract? @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  uploadedBy     User            @relation(fields: [uploadedById], references: [id])
+  updatedAt      DateTime        @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   @@index([tenantId, folderId])
   @@index([tenantId, createdAt(sort: Desc)])
@@ -928,8 +940,6 @@ model RentalDocument {
   @@index([personId, tenantId])
   @@index([contractId, createdAt(sort: Desc)])
   @@map("rental_documents")
-  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
-
 }
 
 model Lead {
@@ -953,19 +963,19 @@ model Lead {
   createdAt     DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant        Tenant         @relation(fields: [tenantId], references: [id])
-  property      Property?      @relation(fields: [propertyId], references: [id], onDelete: SetNull)
-  assignee      User?          @relation("leadAssignee", fields: [assignedTo], references: [id])
-  takenBy       User?          @relation("leadTakenBy", fields: [tomadoPor], references: [id], onDelete: SetNull)
+  tenant        Tenant              @relation(fields: [tenantId], references: [id])
+  property      Property?           @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  assignee      User?               @relation("leadAssignee", fields: [assignedTo], references: [id])
+  takenBy       User?               @relation("leadTakenBy", fields: [tomadoPor], references: [id], onDelete: SetNull)
   clientLinks   ClientOperation[]
   notes         LeadNote[]
   statusHistory LeadStatusHistory[]
   conversations Conversation[]
 
+  @@unique([id, tenantId])
   @@index([tenantId, estado])
   @@index([tenantId, canal])
   @@index([assignedTo])
-  @@unique([id, tenantId])
   @@map("leads")
 }
 
@@ -989,16 +999,16 @@ model LeadNote {
 }
 
 model LeadStatusHistory {
-  id          String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId    String     @map("tenant_id") @db.Uuid
-  leadId      String     @map("lead_id") @db.Uuid
-  actorId     String     @map("actor_id") @db.Uuid
-  fromState   LeadEstado @map("from_state")
-  toState     LeadEstado @map("to_state")
-  operation   String?
-  reason      String?
-  note        String?
-  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  id        String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String     @map("tenant_id") @db.Uuid
+  leadId    String     @map("lead_id") @db.Uuid
+  actorId   String     @map("actor_id") @db.Uuid
+  fromState LeadEstado @map("from_state")
+  toState   LeadEstado @map("to_state")
+  operation String?
+  reason    String?
+  note      String?
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
@@ -1258,8 +1268,8 @@ model Handoff {
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   vendedor     User         @relation(fields: [vendedorId], references: [id])
 
-  @@index([conversationId, asignadoAt(sort: Desc)])
   @@unique([tenantId, operationKey])
+  @@index([conversationId, asignadoAt(sort: Desc)])
   @@map("handoffs")
 }
 
@@ -1320,7 +1330,7 @@ model ChannelWebhookEvent {
 // propio. Solo los reportes ('error') tienen adjuntos.
 
 model FeedbackItem {
-  autorNombre String @default("") @map("autor_nombre")
+  autorNombre String         @default("") @map("autor_nombre")
   id          String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId    String         @map("tenant_id") @db.Uuid
   autorId     String         @map("autor_id") @db.Uuid
@@ -1361,13 +1371,13 @@ model FeedbackAdjunto {
 }
 
 model FeedbackComentario {
-  autorNombre String @default("") @map("autor_nombre")
-  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId   String   @map("tenant_id") @db.Uuid
-  feedbackId String   @map("feedback_id") @db.Uuid
-  autorId    String   @map("autor_id") @db.Uuid
-  cuerpo     String
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  autorNombre String   @default("") @map("autor_nombre")
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  feedbackId  String   @map("feedback_id") @db.Uuid
+  autorId     String   @map("autor_id") @db.Uuid
+  cuerpo      String
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant   Tenant       @relation(fields: [tenantId], references: [id])
   feedback FeedbackItem @relation(fields: [feedbackId], references: [id], onDelete: Cascade)
@@ -1378,59 +1388,67 @@ model FeedbackComentario {
 }
 
 model UserSecurity {
-  userId String @id @map("user_id") @db.Uuid
-  secret String?
-  pendingSecret String? @map("pending_secret")
+  userId           String    @id @map("user_id") @db.Uuid
+  secret           String?
+  pendingSecret    String?   @map("pending_secret")
   pendingExpiresAt DateTime? @map("pending_expires_at") @db.Timestamptz(6)
-  enabled Boolean @default(false)
-  lastStep Int @default(0) @map("last_step")
-  recoveryHashes String[] @default([]) @map("recovery_hashes")
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  enabled          Boolean   @default(false)
+  lastStep         Int       @default(0) @map("last_step")
+  recoveryHashes   String[]  @default([]) @map("recovery_hashes")
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@map("user_security")
 }
+
 model Passkey {
-  id String @id
-  userId String @map("user_id") @db.Uuid
-  publicKey Bytes @map("public_key")
-  counter BigInt @default(0)
+  id         String   @id
+  userId     String   @map("user_id") @db.Uuid
+  publicKey  Bytes    @map("public_key")
+  counter    BigInt   @default(0)
   transports String[] @default([])
-  nombre String
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nombre     String
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@index([userId])
   @@map("passkeys")
 }
+
 model AuthChallenge {
-  id String @id
-  attempts Int @default(0)
-  userId String? @map("user_id") @db.Uuid
-  kind String
+  id        String   @id
+  attempts  Int      @default(0)
+  userId    String?  @map("user_id") @db.Uuid
+  kind      String
   challenge String
   expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+
   @@index([expiresAt])
   @@map("auth_challenges")
 }
+
 model PlatformAudit {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  actorId String @map("actor_id") @db.Uuid
-  action String
-  targetId String @map("target_id") @db.Uuid
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorId   String   @map("actor_id") @db.Uuid
+  action    String
+  targetId  String   @map("target_id") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
   @@index([targetId, createdAt])
   @@map("platform_audit")
 }
 
 model Notification {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId String? @map("tenant_id") @db.Uuid
-  userId String @map("user_id") @db.Uuid
-  title String
-  body String
-  href String
-  readAt DateTime? @map("read_at") @db.Timestamptz(6)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String?   @map("tenant_id") @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  title     String
+  body      String
+  href      String
+  readAt    DateTime? @map("read_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant    Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([userId, createdAt(sort: Desc), id])
   @@map("notifications")
 }
@@ -1453,12 +1471,12 @@ model PropertyCopyUsage {
 
 /// Vínculo comercial explícito. No fusiona personas ni modifica consultas existentes.
 model ClientOperation {
-  personId String @map("person_id") @db.Uuid
-  leadId String @map("lead_id") @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  person RentalPerson @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Cascade)
-  lead Lead @relation(fields: [leadId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  personId  String       @map("person_id") @db.Uuid
+  leadId    String       @map("lead_id") @db.Uuid
+  tenantId  String       @map("tenant_id") @db.Uuid
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  person    RentalPerson @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  lead      Lead         @relation(fields: [leadId, tenantId], references: [id, tenantId], onDelete: Cascade)
 
   @@id([personId, leadId])
   @@index([tenantId, leadId])
@@ -1466,20 +1484,21 @@ model ClientOperation {
 }
 
 model TeamTask {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  createdById String @map("created_by_id") @db.Uuid
-  assignedToId String @map("assigned_to_id") @db.Uuid
-  title String
-  description String @default("")
-  status String @default("pendiente")
-  priority String @default("normal")
-  dueDate DateTime? @map("due_date") @db.Date
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  assignedTo User @relation("taskAssignee", fields: [assignedToId, tenantId], references: [id, tenantId])
-  createdBy User @relation("taskCreator", fields: [createdById, tenantId], references: [id, tenantId])
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  createdById  String    @map("created_by_id") @db.Uuid
+  assignedToId String    @map("assigned_to_id") @db.Uuid
+  title        String
+  description  String    @default("")
+  status       String    @default("pendiente")
+  priority     String    @default("normal")
+  dueDate      DateTime? @map("due_date") @db.Date
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignedTo   User      @relation("taskAssignee", fields: [assignedToId, tenantId], references: [id, tenantId])
+  createdBy    User      @relation("taskCreator", fields: [createdById, tenantId], references: [id, tenantId])
+
   @@index([tenantId, status, dueDate])
   @@index([tenantId, assignedToId, createdAt(sort: Desc)])
   @@map("team_tasks")
@@ -1487,34 +1506,36 @@ model TeamTask {
 
 /// Append-only conditions; same-period corrections retain earlier versions.
 model RentalTerms {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  contractId String @map("contract_id") @db.Uuid
-  createdById String @map("created_by_id") @db.Uuid
-  effectivePeriod DateTime @map("effective_period") @db.Date
-  commissionRate Decimal @map("commission_rate") @db.Decimal(5,2)
-  commissionBasis String @map("commission_basis")
-  adjustmentMethod String @map("adjustment_method")
-  frequencyMonths Int? @map("frequency_months")
-  firstAdjustmentPeriod DateTime? @map("first_adjustment_period") @db.Date
-  fixedPercent Decimal? @map("fixed_percent") @db.Decimal(7,2)
-  note String
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  contract RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  createdBy User @relation(fields: [createdById], references: [id])
+  id                    String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String         @map("tenant_id") @db.Uuid
+  contractId            String         @map("contract_id") @db.Uuid
+  createdById           String         @map("created_by_id") @db.Uuid
+  effectivePeriod       DateTime       @map("effective_period") @db.Date
+  commissionRate        Decimal        @map("commission_rate") @db.Decimal(5, 2)
+  commissionBasis       String         @map("commission_basis")
+  adjustmentMethod      String         @map("adjustment_method")
+  frequencyMonths       Int?           @map("frequency_months")
+  firstAdjustmentPeriod DateTime?      @map("first_adjustment_period") @db.Date
+  fixedPercent          Decimal?       @map("fixed_percent") @db.Decimal(7, 2)
+  note                  String
+  createdAt             DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contract              RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  createdBy             User           @relation(fields: [createdById], references: [id])
+
   @@index([contractId, effectivePeriod(sort: Desc), createdAt(sort: Desc)])
   @@index([tenantId, contractId])
   @@map("rental_terms")
 }
 
 model RentalGuarantor {
-  contractId String @map("contract_id") @db.Uuid
-  personId String @map("person_id") @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  contract RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  person RentalPerson @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  contractId String         @map("contract_id") @db.Uuid
+  personId   String         @map("person_id") @db.Uuid
+  tenantId   String         @map("tenant_id") @db.Uuid
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  contract   RentalContract @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  person     RentalPerson   @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Restrict)
+
   @@id([contractId, personId])
   @@index([personId, tenantId])
   @@index([tenantId])
@@ -1522,69 +1543,72 @@ model RentalGuarantor {
 }
 
 model FileUploadUse {
- id String @id @db.Uuid
- expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
- @@index([expiresAt])
- @@map("file_upload_uses")
+  id        String   @id @db.Uuid
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+
+  @@index([expiresAt])
+  @@map("file_upload_uses")
 }
 
 model VaultFolder {
-  deletedAt DateTime? @map("deleted_at") @db.Timestamptz
-  deletedById String? @map("deleted_by_id") @db.Uuid
-  trashBatchId String? @map("trash_batch_id") @db.Uuid
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz
+  deletedById    String?   @map("deleted_by_id") @db.Uuid
+  trashBatchId   String?   @map("trash_batch_id") @db.Uuid
   purgeStartedAt DateTime? @map("purge_started_at") @db.Timestamptz
- id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
- tenantId String @map("tenant_id") @db.Uuid
- parentId String? @map("parent_id") @db.Uuid
- name String
- accessMode String @default("admin") @map("access_mode")
- teamPermission String @default("read") @map("team_permission")
- grants Json @default("[]")
- createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
- @@unique([id,tenantId])
- @@index([tenantId,parentId])
- @@map("vault_folders")
-  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  parentId       String?   @map("parent_id") @db.Uuid
+  name           String
+  accessMode     String    @default("admin") @map("access_mode")
+  teamPermission String    @default("read") @map("team_permission")
+  grants         Json      @default("[]")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
 
+  @@unique([id, tenantId])
+  @@index([tenantId, parentId])
+  @@map("vault_folders")
 }
 
 model VaultActivity {
- id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
- tenantId String @map("tenant_id") @db.Uuid
- actorId String? @map("actor_id") @db.Uuid
- actorName String @map("actor_name")
- entityId String @map("entity_id") @db.Uuid
- entityType String @map("entity_type")
- entityName String @map("entity_name")
- action String
- details Json @default("{}")
- createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
- @@map("vault_activity")
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  actorName  String   @map("actor_name")
+  entityId   String   @map("entity_id") @db.Uuid
+  entityType String   @map("entity_type")
+  entityName String   @map("entity_name")
+  action     String
+  details    Json     @default("{}")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("vault_activity")
 }
 
 model Captation {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId String @map("tenant_id") @db.Uuid
-  createdById String @map("created_by_id") @db.Uuid
-  assignedToId String @map("assigned_to_id") @db.Uuid
-  title String
-  address String
-  city String
-  zone String @default("")
-  type String
-  operation String
-  status String @default("nueva")
-  details Json @default("{}")
-  ownerPersonId String? @map("owner_person_id") @db.Uuid
-  propertyId String? @map("property_id") @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String        @map("tenant_id") @db.Uuid
+  createdById   String        @map("created_by_id") @db.Uuid
+  assignedToId  String        @map("assigned_to_id") @db.Uuid
+  title         String
+  address       String
+  city          String
+  zone          String        @default("")
+  type          String
+  operation     String
+  status        String        @default("nueva")
+  details       Json          @default("{}")
+  ownerPersonId String?       @map("owner_person_id") @db.Uuid
+  propertyId    String?       @map("property_id") @db.Uuid
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignedTo    User          @relation("captationAssignee", fields: [assignedToId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+  createdBy     User          @relation("captationCreator", fields: [createdById, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+  ownerPerson   RentalPerson? @relation(fields: [ownerPersonId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+  property      Property?     @relation(fields: [propertyId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+
   @@index([tenantId, assignedToId, createdAt])
-  tenant Tenant @relation(fields:[tenantId],references:[id],onDelete:Cascade)
-  assignedTo User @relation("captationAssignee",fields:[assignedToId,tenantId],references:[id,tenantId],onDelete:NoAction,onUpdate:NoAction)
-  createdBy User @relation("captationCreator",fields:[createdById,tenantId],references:[id,tenantId],onDelete:NoAction,onUpdate:NoAction)
-  ownerPerson RentalPerson? @relation(fields:[ownerPersonId,tenantId],references:[id,tenantId],onDelete:NoAction,onUpdate:NoAction)
-  property Property? @relation(fields:[propertyId,tenantId],references:[id,tenantId],onDelete:NoAction,onUpdate:NoAction)
   @@map("captations")
 }
 
@@ -1646,4 +1670,44 @@ model fic_relations {
 
   @@unique([id, person_id, tenant_id])
   @@unique([person_id, property_id, caracter])
+}
+
+/// Registro de actividad del módulo de Alquileres (append-only). Lo escribe
+/// solo el trigger rental_activity_log(); la app solo lee. Plan §8.
+model RentalActivity {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  actorType  String   @map("actor_type")
+  actorId    String?  @map("actor_id") @db.Uuid
+  actorName  String   @map("actor_name")
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  contractId String?  @map("contract_id") @db.Uuid
+  propertyId String?  @map("property_id") @db.Uuid
+  personId   String?  @map("person_id") @db.Uuid
+  summary    String
+  changes    Json     @default("{}")
+  reason     String?
+
+  @@index([tenantId, createdAt(sort: Desc), id(sort: Desc)], map: "rental_activity_tenant_created_idx")
+  @@map("rental_activity")
+}
+
+/// Valores anteriores completos de los datos de una persona. Solo Admin.
+model RentalPersonHistory {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  personId  String   @map("person_id") @db.Uuid
+  source    String
+  field     String
+  oldValue  String?  @map("old_value")
+  actorType String   @map("actor_type")
+  actorId   String?  @map("actor_id") @db.Uuid
+  actorName String   @map("actor_name")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([tenantId, personId, createdAt(sort: Desc)], map: "rental_person_history_person_idx")
+  @@map("rental_person_history")
 }

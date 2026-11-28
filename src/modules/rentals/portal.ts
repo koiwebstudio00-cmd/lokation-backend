@@ -82,6 +82,7 @@ rentalPortalRoutes.post("/rental-people/:id/portal-invite", requireAuth, require
   const token = randomToken();
   const tenant = await runWithContext(authCtx, async (tx) => {
     const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId! }, select: { slug: true, nombre: true } });
+    await tx.$executeRaw`SELECT set_config('rental.actor_user', ${auth.userId}, true)`;
     await tx.rentalPortalInvitation.create({ data: {
       tenantId: auth.tenantId!, personId, createdById: auth.userId,
       email: person.email!, tokenHash: sha256(token), expiresAt: addDays(7)
@@ -299,8 +300,10 @@ rentalPortalRoutes.delete("/rental-people/:id/portal-access", requireAuth, requi
   const person = await runWithContext({ tenantId: auth.tenantId!, userId: auth.userId, rol: "admin" },
     (tx) => tx.rentalPerson.findUnique({ where: { id }, select: { id: true } }));
   if (!person) throw new ApiError("NOT_FOUND", "La persona no existe.");
-  await runWithContext(authCtx, (tx) => tx.rentalPortalAccess.updateMany({
-    where: { tenantId: auth.tenantId!, personId: id }, data: { active: false }
-  }));
+  await runWithContext(authCtx, async (tx) => {
+    // Corre como `auth` (único con permiso), pero el registro lleva al Admin como autor.
+    await tx.$executeRaw`SELECT set_config('rental.actor_user', ${auth.userId}, true)`;
+    await tx.rentalPortalAccess.updateMany({ where: { tenantId: auth.tenantId!, personId: id, active: true }, data: { active: false } });
+  });
   res.json({ ok: true });
 });
