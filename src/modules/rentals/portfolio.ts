@@ -26,7 +26,7 @@ const period = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const pagination = z.coerce.number().int().min(1).max(100000).default(1);
 export const displayStatus = (
   day: string,
-) => Prisma.sql`CASE WHEN c.status='borrador' THEN 'sin_activar' WHEN c.status='finalizado' THEN 'finalizado'
+) => Prisma.sql`CASE WHEN c.deleted_at IS NOT NULL THEN 'eliminado' WHEN c.status='borrador' THEN 'sin_activar' WHEN c.status='finalizado' THEN 'finalizado' WHEN c.status='rescindido' THEN 'rescindido'
  WHEN c.start_date>${day}::date THEN 'por_comenzar' WHEN c.end_date<=${day}::date+60 THEN 'por_vencer' ELSE 'vigente' END`;
 const propertyScope = (auth: AccessClaims) =>
   Prisma.sql`p.tenant_id=${auth.tenantId}::uuid AND (${auth.rol}='admin' OR p.user_id=${auth.userId}::uuid)`;
@@ -182,7 +182,7 @@ portfolioRoutes.get("/rental-properties/:id/rental", async (req, res) => {
       const contracts =
         await tx.$queryRaw`SELECT c.id,c.start_date,c.end_date,c.monthly_rent,c.currency,${displayStatus(day)} AS status,
     o.nombre AS owner,t.nombre AS renter FROM rental_contracts c LEFT JOIN rental_people o ON o.id=c.owner_person_id LEFT JOIN rental_people t ON t.id=c.tenant_person_id
-    WHERE c.property_id=${id}::uuid ORDER BY c.start_date DESC`;
+    WHERE c.property_id=${id}::uuid AND c.deleted_at IS NULL ORDER BY c.start_date DESC`;
       const periods =
         await tx.$queryRaw`SELECT b.id,b.contract_id,b.period,b.concept,b.currency,b.amount,b.balance,${balanceState(day)} AS status
    FROM rental_charge_balances b JOIN rental_contracts c ON c.id=b.contract_id WHERE c.property_id=${id}::uuid ORDER BY b.period DESC,b.id`;
@@ -370,7 +370,7 @@ portfolioRoutes.get("/rental-attention", async (req, res) => {
  JOIN LATERAL(SELECT min(d) AS period FROM generate_series(t.first_adjustment_period::timestamp,least(c.end_date,${day}::date)::timestamp, make_interval(months=>greatest(t.frequency_months,1))) d WHERE a.last_period IS NULL OR d>a.last_period) next ON next.period IS NOT NULL
  WHERE c.status='vigente' AND t.frequency_months>0
  UNION ALL SELECT 5,'pago_propietario_pendiente',b.id,c.id,p.titulo,o.nombre,b.paid,b.currency,b.period FROM rental_charge_balances b JOIN rental_contracts c ON c.id=b.contract_id JOIN properties p ON p.id=c.property_id LEFT JOIN rental_people o ON o.id=c.owner_person_id WHERE b.balance=0 AND NOT EXISTS(SELECT FROM rental_settlements s WHERE s.charge_id=b.id AND s.status='pagada')
- UNION ALL SELECT 6,'contrato_sin_activar',c.id,c.id,p.titulo,NULL,c.monthly_rent,c.currency,c.start_date FROM rental_contracts c JOIN properties p ON p.id=c.property_id WHERE c.status='borrador'`;
+ UNION ALL SELECT 6,'contrato_sin_activar',c.id,c.id,p.titulo,NULL,c.monthly_rent,c.currency,c.start_date FROM rental_contracts c JOIN properties p ON p.id=c.property_id WHERE c.status='borrador' AND c.deleted_at IS NULL`;
   res.json(
     await runWithRentalContext(req.auth!, (tx) =>
       paged(tx, sql, page, Prisma.sql`rank,since,id`),

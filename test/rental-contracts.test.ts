@@ -97,8 +97,10 @@ describe.runIf(DB_AVAILABLE)("Borradores de contrato de alquiler", () => {
   });
 
   it("edita, activa y finaliza con historial sin permitir dos vigentes en la misma propiedad", async () => {
+    // Termina en 20 días: finalizar solo se admite desde 30 días antes del fin (B-1).
+    const endSoon = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
     const edited = await adminA.patch(`/v1/rental-contracts/${contractId}`).set("x-csrf-token", csrfA)
-      .send({ start_date: "2026-01-01", end_date: "2027-12-31", monthly_rent: "450000.25" });
+      .send({ start_date: "2026-01-01", end_date: endSoon, monthly_rent: "450000.25" });
     expect(edited.status).toBe(200);
     expect(edited.body.contract.monthlyRent).toBe("450000.25");
     const second = await adminA.post("/v1/rental-contracts").set("x-csrf-token", csrfA)
@@ -128,10 +130,12 @@ describe.runIf(DB_AVAILABLE)("Borradores de contrato de alquiler", () => {
     expect((await adminA.post(`/v1/rental-contracts/${contractId}/finish`).set("x-csrf-token", csrfA)
       .send({ note: "Intento duplicado", effective_date: new Date().toISOString().slice(0,10) })).status).toBe(409);
 
-    const detail = await adminA.get(`/v1/rental-contracts/${contractId}`);
-    expect(detail.body.contract.events.map((event: { action: string }) => event.action)).toEqual([
-      "finished", "activated", "edited"
+    const activity = await adminA.get("/v1/rental-activity").query({ contract_id: contractId, tipo: "contrato" });
+    expect(activity.body.data.map((entry: { action: string }) => entry.action)).toEqual([
+      "contrato.finalizado", "contrato.activado", "contrato.editado", "contrato.creado"
     ]);
+    expect(activity.body.data[2].changes.monthly_rent).toEqual({ antes: 420000, despues: 450000.25 });
+    expect(activity.body.data.every((entry: { actorName: string }) => entry.actorName === a.admin.nombre)).toBe(true);
     expect((await adminB.get(`/v1/rental-contracts/${contractId}`)).status).toBe(404);
     expect((await adminA.post(`/v1/rental-contracts/${secondId}/activate`).set("x-csrf-token", csrfA)
       .send({ note: "Contrato reemplazante" })).status).toBe(200);

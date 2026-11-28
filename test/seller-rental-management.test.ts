@@ -211,23 +211,17 @@ describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
         (await seller.post(path + "/renovar", dates).expect(200)).body.contract
           .id,
       ).toBe(renewed.id);
+      // Termina antes de su fecha de fin: se rescinde (B-1); finalizar se rechaza.
+      await seller
+        .post(path + "/finish", { note: "Fin anticipado", effective_date: today })
+        .expect(400);
+      const rescission = { effective_date: today, terminated_by: "mutuo", reason: "Fin del contrato anterior" };
       for (const outsider of [peer, other])
-        await outsider
-          .post(path + "/finish", {
-            note: "Intento ajeno",
-            effective_date: today,
-          })
-          .expect(404);
+        await outsider.post(path + "/rescind", rescission).expect(404);
       expect(
-        (
-          await seller
-            .post(path + "/finish", {
-              note: "Fin del contrato anterior",
-              effective_date: today,
-            })
-            .expect(200)
-        ).body.contract.status,
-      ).toBe("finalizado");
+        (await seller.post(path + "/rescind", rescission).expect(200)).body
+          .contract.status,
+      ).toBe("rescindido");
       const draft = (
         await manager.get("rental-contracts/" + renewed.id).expect(200)
       ).body.contract;
@@ -364,9 +358,10 @@ describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
       await other.get(propertyPath).expect(404);
       await peer.get(propertyPath).expect(404);
       const closed = await operator
-        .post(path + "/finish", {
+        .post(path + "/rescind", {
           effective_date: today,
-          note: "Fin anticipado con saldo",
+          terminated_by: "inquilino",
+          reason: "Fin anticipado con saldo",
         })
         .expect(200);
       expect(Number(closed.body.balance)).toBe(80);

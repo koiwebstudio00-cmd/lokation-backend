@@ -8,6 +8,7 @@ import { config } from "../../config.js";
 import { ApiError } from "../../lib/errors.js";
 import type { Tx } from "../../lib/prisma.js";
 import { runWithRentalContext } from "./management-context.js";
+import { recordActivity, withActivity } from "./activity.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
@@ -90,30 +91,119 @@ function snapshot(contract: {
   };
 }
 
+// B-3: listado de contratos con filtro de estado, conteos y propietarios.
+const statusFilter = z.enum(["vigente", "borrador", "finalizado", "rescindido", "eliminado", "todos",
+  // Valores anteriores, aceptados por compatibilidad.
+  "sin_activar", "por_comenzar", "por_vencer"]);
+const contractListQuery = listQuery.extend({
+  status: statusFilter.optional(),
+  pago_del_mes: z.enum(["al_dia", "pendiente", "vencido"]).optional(),
+  vence_en_dias: z.coerce.number().int().min(0).max(365).optional(),
+  responsable: z.string().uuid().optional(),
+  property_id: z.string().uuid().optional(),
+  deuda: z.literal("true").optional(),
+  renovar: z.literal("true").optional()
+});
+
+type ContractRow = {
+  id: string; status: string; display_status: string; start_date: Date; end_date: Date; days_to_end: number;
+  monthly_rent: string; current_rent: string; currency: string; due_day: number; deposit: string | null;
+  property_id: string; property_title: string; property_address: string | null; property_user_id: string | null;
+  tenant_person_id: string; tenant_name: string | null; owner_person_id: string; owner_name: string | null;
+  owners: string[] | null; payment_status: string | null; created_by_id: string; created_at: Date;
+  termination_date: Date | null; terminated_by: string | null; deleted_at: Date | null; delete_reason: string | null;
+  closed_at: Date | null;
+};
+
+function statusClause(status: z.infer<typeof statusFilter> | undefined, day: string) {
+  switch (status) {
+    case "vigente": return Prisma.sql`c.deleted_at IS NULL AND c.status = 'vigente'`;
+    case "borrador": case "sin_activar": return Prisma.sql`c.deleted_at IS NULL AND c.status = 'borrador'`;
+    case "finalizado": return Prisma.sql`c.status = 'finalizado'`;
+    case "rescindido": return Prisma.sql`c.status = 'rescindido'`;
+    case "eliminado": return Prisma.sql`c.deleted_at IS NOT NULL`;
+    case "por_comenzar": case "por_vencer": return Prisma.sql`c.deleted_at IS NULL AND ${displayStatus(day)} = ${status}`;
+    default: return Prisma.sql`c.deleted_at IS NULL`;
+  }
+}
+
+const paymentStatus = (day: string) => Prisma.sql`(SELECT CASE WHEN sum(balance) = 0 THEN 'pagado'
+    WHEN bool_or(balance > 0 AND due_date < ${day}::date) THEN 'vencido' WHEN sum(paid) > 0 THEN 'parcial' ELSE 'pendiente' END
+  FROM rental_charge_balances WHERE contract_id = c.id AND period = date_trunc('month', ${day}::date)::date HAVING count(*) > 0)`;
+
 rentalContractRoutes.get("/rental-contracts", async (req, res) => {
-  const { page, limit, q } = listQuery.parse(req.query);
-  const day=todayLocal(),extra=z.object({status:z.enum(["sin_activar","vigente","por_comenzar","por_vencer","finalizado"]).optional(),vence_en_dias:z.coerce.number().int().min(0).max(365).optional(),deuda:z.literal("true").optional(),property_id:z.string().uuid().optional(),renovar:z.literal("true").optional()}).parse(req.query);
-  const result = await runWithRentalContext(context(req.auth!), async (tx) => {
-    const clauses=[Prisma.sql`true`];
-    if(q)clauses.push(Prisma.sql`concat_ws(' ',p.titulo,o.nombre,t.nombre) ILIKE ${"%"+q+"%"}`);
-    if(extra.status)clauses.push(Prisma.sql`${displayStatus(day)}=${extra.status}`);
-    if(extra.property_id)clauses.push(Prisma.sql`c.property_id=${extra.property_id}::uuid`);
-    if(extra.vence_en_dias!==undefined)clauses.push(Prisma.sql`c.status='vigente' AND c.end_date BETWEEN ${day}::date AND ${day}::date+${extra.vence_en_dias}::int`);
-    if(extra.renovar)clauses.push(Prisma.sql`NOT EXISTS(SELECT FROM rental_contracts next WHERE next.renewed_from_id=c.id)`);
-    if(extra.deuda)clauses.push(Prisma.sql`EXISTS(SELECT FROM rental_charge_balances b WHERE b.contract_id=c.id AND b.due_date<${day}::date AND b.balance>0)`);
-    const from=Prisma.sql`FROM rental_contracts c JOIN properties p ON p.id=c.property_id LEFT JOIN rental_people o ON o.id=c.owner_person_id LEFT JOIN rental_people t ON t.id=c.tenant_person_id WHERE ${Prisma.join(clauses," AND ")}`;
-    const selected=await tx.$queryRaw<{id:string;display_status:string;days_to_end:number;payment_status:string|null}[]>`SELECT c.id,${displayStatus(day)} AS display_status,c.end_date-${day}::date AS days_to_end,
-    (SELECT CASE WHEN sum(balance)=0 THEN 'pagado' WHEN bool_or(balance>0 AND due_date<${day}::date) THEN 'vencido' WHEN sum(paid)>0 THEN 'parcial' ELSE 'pendiente' END
-     FROM rental_charge_balances WHERE contract_id=c.id AND period=date_trunc('month',${day}::date)::date HAVING count(*)>0) AS payment_status ${from}
-     ORDER BY c.end_date,c.id LIMIT ${limit} OFFSET ${(page-1)*limit}`;
-    const where={id:{in:selected.map(r=>r.id)}};
-    const [data, total] = await Promise.all([
-      tx.rentalContract.findMany({ where, include: { ...details, terms: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: [{ effectivePeriod: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 1 }, adjustments: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: { effectivePeriod: "desc" }, take: 1 } }, orderBy: [{ endDate: "asc" }, { id: "asc" }] }),
-      tx.$queryRaw<{n:number}[]>`SELECT count(*)::int AS n ${from}`.then(r=>r[0]!.n)
+  const q = contractListQuery.parse(req.query);
+  const auth = req.auth!;
+  if (q.status === "eliminado" && auth.rol !== "admin") throw new ApiError("FORBIDDEN", "Solo el administrador ve los borradores eliminados.");
+  const day = todayLocal();
+  const month = `${day.slice(0, 7)}-01`;
+  const secondary = [Prisma.sql`true`];
+  if (q.q) secondary.push(Prisma.sql`concat_ws(' ', p.titulo, p.direccion, o.nombre, t.nombre, (
+      SELECT string_agg(rp.nombre, ' ') FROM rental_owner_shares s JOIN rental_people rp ON rp.id = s.person_id
+      WHERE s.version_id = cv.id)) ILIKE ${"%" + q.q + "%"}`);
+  if (q.property_id) secondary.push(Prisma.sql`c.property_id = ${q.property_id}::uuid`);
+  if (q.vence_en_dias !== undefined) secondary.push(Prisma.sql`c.status = 'vigente' AND c.end_date BETWEEN ${day}::date AND ${day}::date + ${q.vence_en_dias}::int`);
+  if (q.renovar) secondary.push(Prisma.sql`NOT EXISTS (SELECT FROM rental_contracts next WHERE next.renewed_from_id = c.id AND next.deleted_at IS NULL)`);
+  if (q.deuda) secondary.push(Prisma.sql`EXISTS (SELECT FROM rental_charge_balances b WHERE b.contract_id = c.id AND b.due_date < ${day}::date AND b.balance > 0)`);
+  if (q.pago_del_mes) secondary.push(q.pago_del_mes === "al_dia" ? Prisma.sql`${paymentStatus(day)} = 'pagado'`
+    : q.pago_del_mes === "vencido" ? Prisma.sql`${paymentStatus(day)} = 'vencido'`
+    : Prisma.sql`${paymentStatus(day)} IN ('pendiente', 'parcial')`);
+  if (q.responsable && auth.rol === "admin") secondary.push(Prisma.sql`p.user_id = ${q.responsable}::uuid`);
+  const from = Prisma.sql`FROM rental_contracts c
+    JOIN properties p ON p.id = c.property_id
+    LEFT JOIN rental_people o ON o.id = c.owner_person_id
+    LEFT JOIN rental_people t ON t.id = c.tenant_person_id
+    LEFT JOIN LATERAL (SELECT v.id FROM rental_ownership_versions v WHERE v.property_id = c.property_id
+      AND v.effective_date <= ${day}::date ORDER BY v.effective_date DESC, v.created_at DESC LIMIT 1) cv ON true`;
+  const where = Prisma.join([...secondary, statusClause(q.status, day)], " AND ");
+  const order = q.status === "eliminado" ? Prisma.sql`c.deleted_at DESC, c.id`
+    : q.status === "finalizado" || q.status === "rescindido" ? Prisma.sql`coalesce(c.termination_date, c.end_date) DESC, c.id`
+    : Prisma.sql`c.end_date, c.id`;
+  const result = await runWithRentalContext(context(auth), async (tx) => {
+    const [rows, counts] = await Promise.all([
+      tx.$queryRaw<ContractRow[]>`SELECT c.id, c.status::text, CASE WHEN c.deleted_at IS NOT NULL THEN 'eliminado'
+          WHEN c.status = 'vigente' AND c.start_date > ${day}::date THEN 'por_comenzar' ELSE c.status::text END AS display_status,
+        c.start_date, c.end_date, (c.end_date - ${day}::date)::int AS days_to_end, c.monthly_rent::text,
+        coalesce((SELECT a.amount FROM rental_adjustments a WHERE a.contract_id = c.id AND a.effective_period <= ${month}::date
+          ORDER BY a.effective_period DESC LIMIT 1), c.monthly_rent)::text AS current_rent,
+        c.currency::text, c.due_day, c.deposit::text, c.property_id, p.titulo AS property_title, p.direccion AS property_address,
+        p.user_id AS property_user_id, c.tenant_person_id, t.nombre AS tenant_name, c.owner_person_id, o.nombre AS owner_name,
+        (SELECT array_agg(rp.nombre ORDER BY s.percentage DESC, rp.nombre) FROM rental_owner_shares s
+          JOIN rental_people rp ON rp.id = s.person_id WHERE s.version_id = cv.id) AS owners,
+        ${paymentStatus(day)} AS payment_status, c.created_by_id, c.created_at, c.termination_date, c.terminated_by,
+        c.deleted_at, c.delete_reason, c.closed_at
+        ${from} WHERE ${where} ORDER BY ${order} LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`,
+      tx.$queryRaw<{ vigente: number; borrador: number; finalizado: number; rescindido: number; eliminado: number; todos: number; filtered: number }[]>`SELECT
+        count(*) FILTER (WHERE c.deleted_at IS NULL AND c.status = 'vigente')::int AS vigente,
+        count(*) FILTER (WHERE c.deleted_at IS NULL AND c.status = 'borrador')::int AS borrador,
+        count(*) FILTER (WHERE c.status = 'finalizado')::int AS finalizado,
+        count(*) FILTER (WHERE c.status = 'rescindido')::int AS rescindido,
+        count(*) FILTER (WHERE c.deleted_at IS NOT NULL)::int AS eliminado,
+        count(*) FILTER (WHERE c.deleted_at IS NULL)::int AS todos,
+        count(*) FILTER (WHERE ${statusClause(q.status, day)})::int AS filtered
+        ${from} WHERE ${Prisma.join(secondary, " AND ")}`
     ]);
-    return { data: data.map(({ adjustments, ...contract }) => ({ ...contract, ...selected.find(r=>r.id===contract.id), currentRent: adjustments[0]?.amount ?? contract.monthlyRent, currentRentSince: adjustments[0]?.effectivePeriod ?? contract.startDate })), meta: { page, limit, total } };
+    return { rows, counts: counts[0]! };
   });
-  res.json(result);
+  const { filtered, ...counts } = result.counts;
+  res.json({
+    data: result.rows.map((r) => ({
+      id: r.id, status: r.status, display_status: r.display_status,
+      startDate: r.start_date, endDate: r.end_date, days_to_end: r.days_to_end,
+      monthlyRent: new Prisma.Decimal(r.monthly_rent).toString(), currentRent: new Prisma.Decimal(r.current_rent).toString(),
+      currency: r.currency, dueDay: r.due_day, deposit: r.deposit === null ? null : new Prisma.Decimal(r.deposit).toString(),
+      property: { id: r.property_id, titulo: r.property_title, direccion: r.property_address },
+      tenantPerson: { id: r.tenant_person_id, nombre: r.tenant_name ?? "—" },
+      owner: { id: r.owner_person_id, nombre: r.owner_name ?? "—" },
+      owners: r.owners?.length ? r.owners : r.owner_name ? [r.owner_name] : [],
+      payment_status: r.payment_status, createdById: r.created_by_id, createdAt: r.created_at,
+      terminationDate: r.termination_date, terminatedBy: r.terminated_by, closedAt: r.closed_at,
+      deletedAt: r.deleted_at, deleteReason: r.delete_reason,
+      responsableId: r.property_user_id
+    })),
+    counts: auth.rol === "admin" ? counts : { ...counts, eliminado: undefined },
+    meta: { page: q.page, limit: q.limit, total: filtered }
+  });
 });
 
 rentalContractRoutes.post("/rental-contracts", async (req, res) => {
@@ -152,8 +242,7 @@ rentalContractRoutes.post("/rental-contracts", async (req, res) => {
 rentalContractRoutes.get("/rental-contracts/:id", async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const contract = await runWithRentalContext(context(req.auth!), (tx) => tx.rentalContract.findUnique({
-    where: { id }, include: { ...details, owner: { select: { id: true, nombre: true, createdById: true } }, tenantPerson: { select: { id: true, nombre: true, createdById: true } }, terms: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: [{ effectivePeriod: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 1 }, adjustments: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: { effectivePeriod: "desc" }, take: 1 }, events: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 30,
-      select: { id: true, action: true, details: true, actorId: true, createdAt: true } } }
+    where: { id }, include: { ...details, owner: { select: { id: true, nombre: true, createdById: true } }, tenantPerson: { select: { id: true, nombre: true, createdById: true } }, terms: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: [{ effectivePeriod: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 1 }, adjustments: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: { effectivePeriod: "desc" }, take: 1 } }
   }));
   if (!contract) throw new ApiError("NOT_FOUND", "El contrato no existe.");
   const [account] = await runWithRentalContext(context(req.auth!), tx => tx.$queryRaw<{outstanding:string;nextDue:string|null}[]>`SELECT coalesce(sum(balance),0)::text AS outstanding,min(due_date) FILTER(WHERE balance>0)::text AS "nextDue" FROM rental_charge_balances WHERE contract_id=${id}::uuid`);
@@ -169,12 +258,12 @@ rentalContractRoutes.patch("/rental-contracts/:id", async (req, res) => {
   const contract = await runWithRentalContext(context(auth), async (tx) => {
     const current = await tx.rentalContract.findUnique({ where: { id } });
     if (!current) throw new ApiError("NOT_FOUND", "El contrato no existe.");
-    if (current.status !== "borrador") throw new ApiError("CONFLICT", "Sólo se puede editar un borrador.");
-    const before = snapshot(current);
-    const merged = createContractSchema.parse({ ...before, ...changes });
+    if (current.status !== "borrador" || current.deletedAt) throw new ApiError("CONFLICT", "Sólo se puede editar un borrador.");
+    const merged = createContractSchema.parse({ ...snapshot(current), ...changes });
     await validateParties(tx, merged, auth, current);
     await tx.property.update({ where: { id: merged.property_id }, data: { managed: true } });
-    const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador" }, data: {
+    await withActivity(tx, { table: "rental_contracts", action: "contrato.editado", summary: "Editó el borrador" });
+    const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador", deletedAt: null }, data: {
       propertyId: merged.property_id, ownerPersonId: merged.owner_person_id,
       tenantPersonId: merged.tenant_person_id,
       startDate: new Date(`${merged.start_date}T00:00:00Z`),
@@ -182,12 +271,7 @@ rentalContractRoutes.patch("/rental-contracts/:id", async (req, res) => {
       monthlyRent: merged.monthly_rent, currency: merged.currency, dueDay: merged.due_day
     } });
     if (!count) throw new ApiError("CONFLICT", "El borrador cambió mientras lo editabas.");
-    const updated = await tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
-    await tx.rentalContractEvent.create({ data: {
-      tenantId: auth.tenantId!, contractId: id, actorId: auth.userId,
-      action: "edited", details: { before, after: snapshot(updated) }
-    } });
-    return updated;
+    return tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
   });
   res.json({ contract });
 });
@@ -202,6 +286,7 @@ rentalContractRoutes.post("/rental-contracts/:id/activate", async (req, res) => 
       const current = await tx.rentalContract.findUnique({ where: { id } });
       if (!current) throw new ApiError("NOT_FOUND", "El contrato no existe.");
       if (current.status !== "borrador") throw new ApiError("CONFLICT", "El contrato ya no es un borrador.");
+      if (current.deletedAt) throw new ApiError("CONFLICT", "Restaurá el borrador antes de activarlo.");
       const currentDate = todayLocal();
       if (dateOnly(current.endDate) < currentDate) {
         throw new ApiError("VALIDATION_ERROR", "La fecha de fin del contrato ya pasó.");
@@ -213,12 +298,9 @@ rentalContractRoutes.post("/rental-contracts/:id/activate", async (req, res) => 
       } });
       if (overlap) throw new ApiError("CONFLICT", "La propiedad tiene otro contrato vigente en esas fechas.");
       await tx.property.update({where:{id:current.propertyId},data:{estado:"alquilada"}});
-      const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador" }, data: { status: "vigente" } });
+      await withActivity(tx, { table: "rental_contracts", action: "contrato.activado", summary: "Activó el contrato", reason: note });
+      const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador", deletedAt: null }, data: { status: "vigente" } });
       if (!count) throw new ApiError("CONFLICT", "El contrato cambió mientras lo activabas.");
-      await tx.rentalContractEvent.create({ data: {
-        tenantId: auth.tenantId!, contractId: id, actorId: auth.userId,
-        action: "activated", details: { note }
-      } });
       return tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
     });
   } catch (error) {
@@ -239,13 +321,17 @@ rentalContractRoutes.post("/rental-contracts/:id/finish", async (req, res) => {
     const current = await tx.rentalContract.findUnique({ where: { id } });
     if (!current) throw new ApiError("NOT_FOUND", "El contrato no existe.");
     if (current.status !== "vigente") throw new ApiError("CONFLICT", "Sólo se puede finalizar un contrato vigente.");
+    // B-1: finalizar es para un contrato que llegó a su fecha (con 30 días de margen).
+    // Si termina antes, se rescinde.
+    const earliest = new Date(current.endDate.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
+    if (effective_date < earliest) {
+      throw new ApiError("VALIDATION_ERROR", "El contrato todavía no llegó a su fecha de fin. Si termina antes, rescindilo.");
+    }
+    await withActivity(tx, { table: "rental_contracts", action: "contrato.finalizado",
+      summary: `Finalizó el contrato con fecha ${effective_date.split("-").reverse().join("/")}`, reason: note });
     const { count } = await tx.rentalContract.updateMany({ where: { id, status: "vigente" },
       data: { status: "finalizado", closedAt: new Date(effective_date) } });
     if (!count) throw new ApiError("CONFLICT", "El contrato cambió mientras lo finalizabas.");
-    await tx.rentalContractEvent.create({ data: {
-      tenantId: auth.tenantId!, contractId: id, actorId: auth.userId,
-      action: "finished", details: { note,effective_date }
-    } });
     const [balance]=await tx.$queryRaw<{amount:string}[]>`SELECT coalesce(sum(balance),0)::text AS amount FROM rental_charge_balances WHERE contract_id=${id}::uuid`;
     return {contract:await tx.rentalContract.findUniqueOrThrow({where:{id},include:details}),balance:balance!.amount};
   });
@@ -271,10 +357,13 @@ rentalContractRoutes.post("/rental-contracts/:id/renovar", async (req, res) => {
       terms: { where: { effectivePeriod: { lte: start } }, orderBy: [...termsOrder], take: 1 },
       adjustments: { where: { effectivePeriod: { lte: start } }, orderBy: { effectivePeriod: "desc" }, take: 1 }
     } });
-    if (previous.status === "borrador" || start <= previous.endDate) {
+    const previousEnd = previous.status === "rescindido" && previous.terminationDate ? previous.terminationDate : previous.endDate;
+    if (previous.status === "borrador" || start <= previousEnd) {
       throw new ApiError("VALIDATION_ERROR", "La renovación debe comenzar después del fin del contrato vigente o finalizado.");
     }
     const tenantId = auth.tenantId!;
+    await withActivity(tx, { table: "rental_contracts", action: "contrato.renovado",
+      summary: `Creó la renovación del ${body.start_date.split("-").reverse().join("/")} al ${body.end_date.split("-").reverse().join("/")}` });
     const contract = await tx.rentalContract.create({ data: {
       renewedFromId: id, tenantId, createdById: auth.userId, propertyId: previous.propertyId,
       ownerPersonId: previous.ownerPersonId, tenantPersonId: previous.tenantPersonId,
@@ -315,10 +404,108 @@ rentalContractRoutes.post("/rental-contracts/:id/republicar",async(req,res)=>{
  const auth=req.auth!,id=z.string().uuid().parse(req.params.id);
  await runWithRentalContext(auth,async tx=>{
   const c=await tx.rentalContract.findUnique({where:{id},select:{status:true,propertyId:true}});if(!c)throw new ApiError("NOT_FOUND","Contrato no disponible.");
-  if(c.status!=="finalizado")throw new ApiError("CONFLICT","Finalizá el contrato antes de publicar.");
+  if(c.status!=="finalizado"&&c.status!=="rescindido")throw new ApiError("CONFLICT","Finalizá o rescindí el contrato antes de publicar.");
   await tx.$queryRaw`SELECT id FROM properties WHERE id=${c.propertyId}::uuid FOR UPDATE`;
   if(await tx.rentalContract.count({where:{propertyId:c.propertyId,status:"vigente"}}))throw new ApiError("CONFLICT","Hay otro contrato activo para este inmueble.");
   const updated=await tx.property.updateMany({where:{id:c.propertyId,administrationOnly:false},data:{estado:"disponible"}});
   if(!updated.count)throw new ApiError("CONFLICT","La propiedad es de administración privada.");
+  // La propiedad no es una tabla del módulo: la republicación se registra a mano.
+  await recordActivity(tx,{contractId:id,propertyId:c.propertyId,action:"propiedad.republicada",summary:"Volvió a publicar la propiedad"});
  });res.sendStatus(204);
+});
+
+// B-1: rescisión (el contrato termina antes de su fecha de fin). La penalidad
+// opcional queda como concepto extra del período de la rescisión.
+const terminatedByLabel = { inquilino: "por el inquilino", propietario: "por el propietario", mutuo: "de común acuerdo" } as const;
+const rescindSchema = z.object({
+  effective_date: dateField,
+  terminated_by: z.enum(["inquilino", "propietario", "mutuo"]),
+  reason: z.string().trim().min(5, "Contá el motivo en al menos 5 caracteres.").max(1000),
+  penalty_amount: money.optional()
+}).strict();
+
+rentalContractRoutes.post("/rental-contracts/:id/rescind", async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const body = rescindSchema.parse(req.body);
+  if (body.effective_date > todayLocal()) throw new ApiError("VALIDATION_ERROR", "La fecha efectiva no puede ser futura.");
+  const auth = req.auth!;
+  const result = await runWithRentalContext(context(auth), async (tx) => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_contracts WHERE id = ${id}::uuid FOR UPDATE`;
+    if (!locked.length) throw new ApiError("NOT_FOUND", "El contrato no existe.");
+    const current = await tx.rentalContract.findUniqueOrThrow({ where: { id } });
+    if (current.status !== "vigente") throw new ApiError("CONFLICT", "Sólo se puede rescindir un contrato vigente.");
+    // Un contrato que todavía no empezó se puede rescindir con fecha anterior a su inicio.
+    const notStarted = dateOnly(current.startDate) > todayLocal();
+    if ((!notStarted && body.effective_date < dateOnly(current.startDate)) || body.effective_date >= dateOnly(current.endDate)) {
+      throw new ApiError("VALIDATION_ERROR", "La fecha de rescisión tiene que estar dentro de la vigencia y antes de la fecha de fin.");
+    }
+    if (body.penalty_amount) {
+      const period = new Date(`${body.effective_date.slice(0, 7)}-01T00:00:00Z`);
+      const existing = await tx.rentalCharge.findUnique({ where: { contractId_period_concept: { contractId: id, period, concept: "Penalidad por rescisión" } } });
+      if (existing) throw new ApiError("CONFLICT", "Ya hay una penalidad por rescisión en ese período.");
+      await tx.rentalCharge.create({ data: {
+        tenantId: auth.tenantId!, contractId: id, createdById: auth.userId, period,
+        dueDate: new Date(`${body.effective_date}T00:00:00Z`), amount: body.penalty_amount,
+        currency: current.currency, concept: "Penalidad por rescisión"
+      } });
+    }
+    const date = body.effective_date.split("-").reverse().join("/");
+    await withActivity(tx, { table: "rental_contracts", action: "contrato.rescindido",
+      summary: `Rescindió el contrato ${terminatedByLabel[body.terminated_by]} con fecha ${date}`, reason: body.reason });
+    const { count } = await tx.rentalContract.updateMany({ where: { id, status: "vigente" }, data: {
+      status: "rescindido", terminationDate: new Date(`${body.effective_date}T00:00:00Z`),
+      terminatedBy: body.terminated_by, terminationReason: body.reason, closedAt: new Date(`${body.effective_date}T00:00:00Z`)
+    } });
+    if (!count) throw new ApiError("CONFLICT", "El contrato cambió mientras lo rescindías.");
+    const [balance] = await tx.$queryRaw<{ amount: string }[]>`SELECT coalesce(sum(balance), 0)::text AS amount FROM rental_charge_balances WHERE contract_id = ${id}::uuid`;
+    return { contract: await tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details }), balance: balance!.amount };
+  });
+  res.json(result);
+});
+
+// B-2: eliminar y restaurar borradores. Solo borradores sin cargos; Admin o el
+// vendedor que lo cargó (A-2).
+const deleteSchema = z.object({ reason: z.string().trim().min(5, "Contá el motivo en al menos 5 caracteres.").max(1000) }).strict();
+
+async function draftForRemoval(tx: Tx, id: string, auth: AccessClaims) {
+  const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_contracts WHERE id = ${id}::uuid FOR UPDATE`;
+  if (!locked.length) throw new ApiError("NOT_FOUND", "El contrato no existe.");
+  const current = await tx.rentalContract.findUniqueOrThrow({ where: { id } });
+  if (auth.rol !== "admin" && current.createdById !== auth.userId) {
+    throw new ApiError("FORBIDDEN", "Solo el administrador o quien cargó el borrador puede eliminarlo o restaurarlo.");
+  }
+  return current;
+}
+
+rentalContractRoutes.delete("/rental-contracts/:id", async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const { reason } = deleteSchema.parse(req.body ?? {});
+  const auth = req.auth!;
+  const contract = await runWithRentalContext(context(auth), async (tx) => {
+    const current = await draftForRemoval(tx, id, auth);
+    if (current.deletedAt) throw new ApiError("CONFLICT", "El borrador ya está eliminado.");
+    if (current.status !== "borrador") throw new ApiError("CONFLICT", "Un contrato activado no se elimina: se rescinde o se finaliza.");
+    if (await tx.rentalCharge.count({ where: { contractId: id } })) {
+      throw new ApiError("CONFLICT", "El borrador tiene cargos o cobros: no se puede eliminar.");
+    }
+    await withActivity(tx, { table: "rental_contracts", action: "contrato.eliminado", summary: "Eliminó el borrador", reason });
+    const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador", deletedAt: null },
+      data: { deletedAt: new Date(), deletedById: auth.userId, deleteReason: reason } });
+    if (!count) throw new ApiError("CONFLICT", "El borrador cambió mientras lo eliminabas.");
+    return tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
+  });
+  res.json({ contract });
+});
+
+rentalContractRoutes.post("/rental-contracts/:id/restore", async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const auth = req.auth!;
+  const contract = await runWithRentalContext(context(auth), async (tx) => {
+    const current = await draftForRemoval(tx, id, auth);
+    if (!current.deletedAt) throw new ApiError("CONFLICT", "El borrador no está eliminado.");
+    await withActivity(tx, { table: "rental_contracts", action: "contrato.restaurado", summary: "Restauró el borrador" });
+    await tx.rentalContract.update({ where: { id }, data: { deletedAt: null, deletedById: null, deleteReason: null } });
+    return tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
+  });
+  res.json({ contract });
 });
