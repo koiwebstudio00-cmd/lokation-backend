@@ -242,6 +242,7 @@ const listQuery = z.object({
   q: z.string().trim().max(120).optional(),
   revertidos: z.literal("true").optional(),
   contract_id: uuid.optional(),
+  person_id: uuid.optional(),
   page: z.coerce.number().int().min(1).max(100000).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(24),
   formato: z.enum(["json", "csv"]).default("json"),
@@ -278,10 +279,12 @@ rentalPaymentRoutes.get("/rental-payments", async (req, res) => {
   const q = listQuery.parse(req.query);
   const auth = req.auth!;
   // Por defecto, el mes actual. Desde la ficha de un contrato, sin mes, todos los cobros del contrato.
-  const allMonths = Boolean(q.contract_id && !q.mes);
+  const allMonths = Boolean((q.contract_id || q.person_id) && !q.mes);
   const mes = `${q.mes ?? rentalDay().slice(0, 7)}-01`;
   const base = allMonths ? [Prisma.sql`true`] : [Prisma.sql`b.paid_at >= ${mes}::date`, Prisma.sql`b.paid_at < ${mes}::date + interval '1 month'`];
   if (q.contract_id) base.push(Prisma.sql`b.contract_id = ${q.contract_id}::uuid`);
+  // Ficha de persona → Pagos: cobros donde es el inquilino o quien pagó.
+  if (q.person_id) base.push(Prisma.sql`(c.tenant_person_id = ${q.person_id}::uuid OR b.payer_person_id = ${q.person_id}::uuid)`);
   if (q.medio) base.push(Prisma.sql`b.method = ${q.medio}`);
   if (q.comprobante) base.push(q.comprobante === "con"
     ? Prisma.sql`EXISTS (SELECT FROM rental_payment_attachments a WHERE a.batch_id = b.id)`
@@ -329,6 +332,7 @@ rentalPaymentRoutes.get("/rental-payment-batches/:id", async (req, res) => {
 const settlementQuery = z.object({
   mes: month.optional(),
   estado: z.enum(["preparada", "pagada", "cancelada"]).optional(),
+  person_id: uuid.optional(),
   page: z.coerce.number().int().min(1).max(100000).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(24),
 });
@@ -338,6 +342,9 @@ rentalPaymentRoutes.get("/rental-settlements", async (req, res) => {
   const filters = [Prisma.sql`true`];
   if (q.mes) filters.push(Prisma.sql`ch.period = ${`${q.mes}-01`}::date`);
   if (q.estado) filters.push(Prisma.sql`s.status = ${q.estado}`);
+  // Ficha de persona → Pagos: liquidaciones del propietario del contrato o de un titular del inmueble.
+  if (q.person_id) filters.push(Prisma.sql`(c.owner_person_id = ${q.person_id}::uuid OR EXISTS (SELECT FROM rental_owner_shares os
+    JOIN rental_ownership_versions ov ON ov.id = os.version_id WHERE os.person_id = ${q.person_id}::uuid AND ov.property_id = c.property_id))`);
   const where = Prisma.join(filters, " AND ");
   const result = await runWithRentalContext(context(req.auth!), async (tx) => {
     const [rows, [count]] = await Promise.all([
@@ -349,7 +356,8 @@ rentalPaymentRoutes.get("/rental-settlements", async (req, res) => {
         FROM rental_settlements s JOIN rental_charges ch ON ch.id = s.charge_id JOIN rental_contracts c ON c.id = s.contract_id
         JOIN properties p ON p.id = c.property_id LEFT JOIN rental_people o ON o.id = c.owner_person_id
         WHERE ${where} ORDER BY ch.period DESC, s.created_at DESC, s.id LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`,
-      tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM rental_settlements s JOIN rental_charges ch ON ch.id = s.charge_id WHERE ${where}`,
+      tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM rental_settlements s JOIN rental_charges ch ON ch.id = s.charge_id
+        JOIN rental_contracts c ON c.id = s.contract_id WHERE ${where}`,
     ]);
     return { rows, total: count!.n };
   });
