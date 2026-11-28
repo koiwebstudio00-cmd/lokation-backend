@@ -11,6 +11,7 @@ import { ApiError } from "../../lib/errors.js";
 import type { Tx } from "../../lib/prisma.js";
 import { runWithRentalContext } from "./management-context.js";
 import { recordActivity, withActivity } from "./activity.js";
+import { deleteRentalPdf } from "../../lib/rental-documents-storage.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
@@ -610,4 +611,29 @@ rentalContractRoutes.post("/rental-contracts/:id/restore", async (req, res) => {
     return tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
   });
   res.json({ contract });
+});
+
+// Plan 2 §2.2: borrado definitivo. Solo Admin y sobre un borrador ya eliminado
+// y sin movimientos. La base lo vuelve a validar en rental_contract_purge().
+rentalContractRoutes.delete("/rental-contracts/:id/permanent", requireRole("admin"), async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const { reason } = deleteSchema.parse(req.body ?? {});
+  const auth = req.auth!;
+  let keys: string[];
+  try {
+    keys = await runWithRentalContext(context(auth), async (tx) =>
+      (await tx.$queryRaw<{ key: string }[]>`SELECT rental_contract_purge(${id}::uuid, ${reason}) AS key`).map((r) => r.key));
+  } catch (error) {
+    const code = error instanceof Prisma.PrismaClientKnownRequestError
+      ? String((error.meta as { code?: string } | undefined)?.code ?? "") : "";
+    const message = error instanceof Error ? error.message : "";
+    if (code === "P0002" || message.includes("Contrato no disponible")) throw new ApiError("NOT_FOUND", "El contrato no existe.");
+    if (code === "42501" || message.includes("Solo el administrador")) throw new ApiError("FORBIDDEN", "Solo el administrador puede borrar definitivamente.");
+    if (message.includes("Primero hay que eliminar")) throw new ApiError("CONFLICT", "Primero eliminá el borrador; después se puede borrar definitivamente.");
+    if (message.includes("Solo se borran")) throw new ApiError("CONFLICT", "Solo se borran definitivamente los borradores.");
+    if (message.includes("movimientos")) throw new ApiError("CONFLICT", "El contrato tiene cargos, cobros o solicitudes: no se puede borrar definitivamente.");
+    throw error;
+  }
+  for (const key of keys) await deleteRentalPdf(key).catch(() => undefined);
+  res.sendStatus(204);
 });
