@@ -40,6 +40,8 @@ import { rentalInquiryRoutes } from "./modules/rentals/inquiries.js";
 import { vaultRoutes } from "./modules/rentals/vault.js";
 import { rentalDocumentRoutes } from "./modules/rentals/documents.js";
 import { rentalOverviewRoutes } from "./modules/rentals/overview.js";
+import { rentalActivityRoutes } from "./modules/rentals/activity.js";
+import { rentalSummaryRoutes } from "./modules/rentals/summary.js";
 import { publicSiteRoutes } from "./modules/public-site/routes.js";
 import { tenantRoutes } from "./modules/tenants/routes.js";
 import { userRoutes } from "./modules/users/routes.js";
@@ -102,6 +104,8 @@ export function buildApp() {
   v1.use(rentalDocumentRoutes);
   v1.use(rentalDossierRoutes);
   v1.use(rentalOverviewRoutes);
+  v1.use(rentalActivityRoutes);
+  v1.use(rentalSummaryRoutes);
   v1.use(publicSiteRoutes);
   v1.use(imageRoutes);
   v1.use(crmRoutes);
