@@ -78,13 +78,17 @@ describe.runIf(DB_AVAILABLE)("Alquileres · Etapa 1", () => {
     await adminA.post(`rental-payments/${payment}/void`, { reason: "Transferencia rechazada" }).expect(200);
 
     const entries = await activity(adminA, { contract_id: id });
-    expect(entries.map((e) => e.action)).toEqual(["cobro.revertido", "cobro.registrado", "cargo.generado", "contrato.activado", "contrato.creado"]);
+    // Un cobro es un lote (B-5) que se aplica a cada período; revertir revierte el lote.
+    expect(entries.map((e) => e.action)).toEqual(["cobro.aplicacion_revertida", "cobro.revertido", "cobro.aplicado", "cobro.registrado",
+      "cargo.generado", "contrato.activado", "contrato.creado"]);
     expect(entries.every((e) => e.actorType === "usuario" && e.actorName === a.admin.nombre)).toBe(true);
-    expect(entries[0]!.reason).toBe("Transferencia rechazada");
-    expect(entries[1]!.summary).toBe("Registró un cobro de ARS 100.000,00 por transferencia");
-    expect(entries[1]!.changes.amount).toEqual({ antes: null, despues: 100000 });
-    expect(entries[3]!.reason).toBe("Firmado en la oficina");
-    expect(entries[3]!.changes.status).toEqual({ antes: "borrador", despues: "vigente" });
+    expect(entries[1]!.reason).toBe("Transferencia rechazada");
+    const [month, year] = [today.slice(5, 7), today.slice(0, 4)];
+    expect(entries[3]!.summary).toBe(`Registró un cobro de ARS 100.000,00 por transferencia (${month}/${year})`);
+    expect(entries[3]!.changes.amount).toEqual({ antes: null, despues: 100000 });
+    expect(entries[2]!.summary).toBe(`Aplicó ARS 100.000,00 a alquiler de ${month}/${year}`);
+    expect(entries[5]!.reason).toBe("Firmado en la oficina");
+    expect(entries[5]!.changes.status).toEqual({ antes: "borrador", despues: "vigente" });
   });
 
   it("rescinde con y sin penalidad, rechaza finalizar antes de término y lista Rescindidos", async () => {

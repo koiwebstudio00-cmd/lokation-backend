@@ -79,3 +79,18 @@ export async function uploadPresigned(app: Express, uploads: { upload_url: strin
     if (res.status !== 201) throw new Error(`Subida de prueba falló: ${res.status}`);
   }
 }
+
+/** Cobro de prueba con su lote (plan de Alquileres B-5): todo cobro pertenece a un lote. */
+export async function createPaymentFixture(input: {
+  tenantId: string; chargeId: string; createdById: string; amount: string; paidAt: Date; method: string;
+  idempotencyKey?: string; reference?: string;
+}) {
+  const db = adminDb();
+  const charge = await db.rentalCharge.findUniqueOrThrow({ where: { id: input.chargeId } });
+  const key = input.idempotencyKey ?? crypto.randomUUID();
+  const batch = await db.rentalPaymentBatch.create({ data: { tenantId: input.tenantId, contractId: charge.contractId,
+    createdById: input.createdById, idempotencyKey: key, amount: input.amount, currency: charge.currency, paidAt: input.paidAt,
+    method: input.method, reference: input.reference ?? null } });
+  return db.rentalPayment.create({ data: { tenantId: input.tenantId, chargeId: input.chargeId, createdById: input.createdById,
+    batchId: batch.id, idempotencyKey: key, amount: input.amount, paidAt: input.paidAt, method: input.method, reference: input.reference ?? null } });
+}

@@ -2,7 +2,7 @@ import { sha256 } from "../src/lib/tokens.js";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
-import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
+import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll, createPaymentFixture } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
   const app = buildApp();
@@ -48,9 +48,9 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
     const charge = await db.rentalCharge.create({ data: { tenantId: a.tenant.id, contractId: contractA,
       createdById: a.admin.id, period: new Date("2026-09-01"), dueDate: new Date("2026-09-10"),
       amount: "400000", currency: "ARS" } });
-    await db.rentalPayment.create({ data: { tenantId: a.tenant.id, chargeId: charge.id,
+    await createPaymentFixture({ tenantId: a.tenant.id, chargeId: charge.id,
       createdById: a.admin.id, idempotencyKey: "00000000-0000-4000-8000-0000000000aa",
-      amount: "400000", paidAt: new Date("2026-09-10"), method: "transferencia", reference: "PRIVADA" } });
+      amount: "400000", paidAt: new Date("2026-09-10"), method: "transferencia", reference: "PRIVADA" });
     await db.rentalSettlement.create({ data: { tenantId: a.tenant.id, contractId: contractA,
       chargeId: charge.id, createdById: a.admin.id, gross: "400000", commission: "10000",
       expenses: "0", net: "390000", currency: "ARS" } });

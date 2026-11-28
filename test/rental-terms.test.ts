@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { nextAdjustment, termsSchema, commissionProposal } from "../src/modules/rentals/terms.js";
-import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
+import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll, createPaymentFixture } from "./helpers.js";
 const conditions = { effective_period: "2026-01", commission_rate: "8.00", commission_basis: "alquiler_cobrado", adjustment_method: "fijo", frequency_months: 3, first_adjustment_period: "2026-04", fixed_percent: "10.00", note: "Condiciones pactadas de prueba" };
 it("valida porcentajes y reglas coherentes", () => {
   expect(termsSchema.safeParse(conditions).success).toBe(true);
@@ -43,7 +43,7 @@ describe.runIf(DB_AVAILABLE)("Condiciones económicas", () => {
   });
   async function paidCharge(period: string, concept="alquiler") {
     const charge=await adminDb().rentalCharge.create({data:{tenantId:a.tenant.id,contractId,createdById:a.admin.id,period:new Date(period+"-01"),dueDate:new Date(period+"-10"),concept,amount:"1000.25",currency:"ARS"}});
-    await adminDb().rentalPayment.create({data:{tenantId:a.tenant.id,chargeId:charge.id,createdById:a.admin.id,idempotencyKey:randomUUID(),amount:"1000.25",paidAt:new Date(period+"-10"),method:"efectivo"}});
+    await createPaymentFixture({tenantId:a.tenant.id,chargeId:charge.id,createdById:a.admin.id,idempotencyKey:randomUUID(),amount:"1000.25",paidAt:new Date(period+"-10"),method:"efectivo"});
     return charge;
   }
   it("liquida con precisión, rechaza condiciones obsoletas y preserva el historial",async()=>{
