@@ -27,11 +27,13 @@ managedPropertyRoutes.get("/rental-properties", async (req, res) => {
   res.json(result);
 });
 managedPropertyRoutes.post("/rental-properties", async (req, res) => {
-  const body = z.object({ titulo: z.string().trim().min(3).max(160), direccion: z.string().trim().min(3).max(300), tipo: z.enum(TIPOS) }).strict().parse(req.body);
+  // B-9: alta mínima (título, dirección y tipo). Por defecto no se publica en el sitio.
+  const { publicar, ...body } = z.object({ titulo: z.string().trim().min(3).max(160), direccion: z.string().trim().min(3).max(300),
+    tipo: z.enum(TIPOS), publicar: z.boolean().default(false) }).strict().parse(req.body);
   const auth = req.auth!;
   const property = await runWithContext(auth, tx => tx.property.create({ data: { ...body,
     tenantId: auth.tenantId!, userId: auth.userId, slug: `administracion-${randomUUID()}`,
-    managed: true, administrationOnly: true, estado: "privado", operacion: "alquiler", precio: 0, moneda: "ARS"
+    managed: true, administrationOnly: !publicar, estado: publicar ? "pausado" : "privado", operacion: "alquiler", precio: 0, moneda: "ARS"
   }, select }));
   res.status(201).json({ property });
 });

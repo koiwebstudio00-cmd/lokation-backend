@@ -23,7 +23,7 @@ export async function createPerson(
   tx: Tx,
   auth: AccessClaims,
   input: z.infer<typeof newPerson>,
-  role: "inquilino" | "contacto",
+  role: "inquilino" | "contacto" | "propietario" | "garante",
 ) {
   const cuit = normalizeCuit(input.cuit || null);
   const person = await tx.rentalPerson.create({
