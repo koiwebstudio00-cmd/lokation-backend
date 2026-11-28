@@ -11,6 +11,9 @@ import { runWithRentalContext } from "./management-context.js";
  * El Vendedor ve lo mismo limitado a sus inmuebles (RLS del módulo).
  */
 export const rentalSummaryRoutes = Router();
+
+type TodoRow = { kind: "cobro" | "ajuste" | "vencimiento" | "pago_propietario" | "solicitud"; ref_id: string; contract_id: string | null;
+  title: string; subtitle: string | null; period: Date | null; date: Date; amount: string | null; currency: string | null };
 rentalSummaryRoutes.use("/rental-summary", requireAuth, requireRole("admin", "agente"));
 
 function context(auth: AccessClaims) {
@@ -92,7 +95,51 @@ rentalSummaryRoutes.get("/rental-summary", async (req, res) => {
           WHERE c.status = 'vigente' AND t.frequency_months > 0 AND nxt.period <= ${day}::date + 30) AS adjustments,
         (SELECT count(*)::int FROM rental_contracts c WHERE c.status = 'vigente' AND c.end_date BETWEEN ${day}::date AND ${day}::date + 90
           AND NOT EXISTS (SELECT FROM rental_contracts n WHERE n.renewed_from_id = c.id AND n.deleted_at IS NULL)) AS renewals`;
-    return { contracts: contracts!, occupancy: occupancy!, collected, receivable, requests: requests!, charges, activeRequests, series, methods, ending, upcoming: upcoming! };
+    // Plan 2 §3.1: composición de la cartera (grupos disjuntos).
+    const [portfolio] = await tx.$queryRaw<{ vigentes: number; por_vencer: number; borradores: number; rescindidos: number; finalizados: number }[]>`SELECT
+        count(*) FILTER (WHERE status = 'vigente' AND end_date > ${day}::date + 90)::int AS vigentes,
+        count(*) FILTER (WHERE status = 'vigente' AND end_date <= ${day}::date + 90)::int AS por_vencer,
+        count(*) FILTER (WHERE status = 'borrador')::int AS borradores,
+        count(*) FILTER (WHERE status = 'rescindido' AND date_trunc('year', coalesce(termination_date, closed_at::date)) = date_trunc('year', ${day}::date))::int AS rescindidos,
+        count(*) FILTER (WHERE status = 'finalizado' AND date_trunc('year', coalesce(closed_at::date, end_date)) = date_trunc('year', ${day}::date))::int AS finalizados
+      FROM rental_contracts WHERE deleted_at IS NULL`;
+    // Plan 2 §3.1: «Para hacer», una acción concreta por renglón.
+    const todo = await tx.$queryRaw<TodoRow[]>`SELECT * FROM (
+      (SELECT 'cobro' AS kind, b.id AS ref_id, b.contract_id, coalesce(t.nombre, 'Sin inquilino') AS title, p.titulo AS subtitle,
+          b.period AS period, b.due_date AS date, b.balance::text AS amount, b.currency::text AS currency
+        FROM rental_charge_balances b JOIN rental_contracts c ON c.id = b.contract_id JOIN properties p ON p.id = c.property_id
+        LEFT JOIN rental_people t ON t.id = c.tenant_person_id
+        WHERE b.balance > 0 AND b.due_date < ${day}::date ORDER BY b.due_date LIMIT 20)
+      UNION ALL
+      (SELECT 'ajuste', c.id, c.id, p.titulo, t.adjustment_method, nxt.period, nxt.period, NULL, NULL
+        FROM rental_contracts c JOIN properties p ON p.id = c.property_id
+        JOIN LATERAL (SELECT * FROM rental_terms WHERE contract_id = c.id AND effective_period <= ${day}::date
+          ORDER BY effective_period DESC, created_at DESC, id DESC LIMIT 1) t ON true
+        LEFT JOIN LATERAL (SELECT max(effective_period) AS last_period FROM rental_adjustments WHERE contract_id = c.id) a ON true
+        JOIN LATERAL (SELECT min(d)::date AS period FROM generate_series(t.first_adjustment_period::timestamp, c.end_date::timestamp,
+            make_interval(months => greatest(t.frequency_months, 1))) d
+          WHERE a.last_period IS NULL OR d > a.last_period) nxt ON nxt.period IS NOT NULL
+        WHERE c.status = 'vigente' AND c.deleted_at IS NULL AND t.frequency_months > 0 AND nxt.period <= ${day}::date + 30
+        ORDER BY nxt.period LIMIT 20)
+      UNION ALL
+      (SELECT 'vencimiento', c.id, c.id, p.titulo, t.nombre, NULL, c.end_date, NULL, NULL
+        FROM rental_contracts c JOIN properties p ON p.id = c.property_id LEFT JOIN rental_people t ON t.id = c.tenant_person_id
+        WHERE c.status = 'vigente' AND c.deleted_at IS NULL AND c.end_date BETWEEN ${day}::date AND ${day}::date + 60
+          AND NOT EXISTS (SELECT FROM rental_contracts n WHERE n.renewed_from_id = c.id AND n.deleted_at IS NULL)
+        ORDER BY c.end_date LIMIT 20)
+      UNION ALL
+      (SELECT 'pago_propietario', s.id, s.contract_id, coalesce(o.nombre, 'Propietario'), p.titulo, ch.period, s.created_at::date,
+          s.net::text, s.currency::text
+        FROM rental_settlements s JOIN rental_contracts c ON c.id = s.contract_id JOIN properties p ON p.id = c.property_id
+        LEFT JOIN rental_people o ON o.id = c.owner_person_id LEFT JOIN rental_charges ch ON ch.id = s.charge_id
+        WHERE s.status = 'preparada' ORDER BY s.created_at LIMIT 20)
+      UNION ALL
+      (SELECT 'solicitud', r.id, r.contract_id, r.title, r.type, NULL, coalesce(r.last_message_at, r.created_at)::date, NULL, NULL
+        FROM rental_requests r
+        WHERE r.awaiting_team AND r.status NOT IN ('resuelta', 'cancelada') AND coalesce(r.last_message_at, r.created_at) < now() - interval '24 hours'
+        ORDER BY coalesce(r.last_message_at, r.created_at) LIMIT 20)
+    ) x ORDER BY date, kind, ref_id`;
+    return { contracts: contracts!, occupancy: occupancy!, collected, receivable, requests: requests!, charges, activeRequests, series, methods, ending, upcoming: upcoming!, portfolio: portfolio!, todo };
   });
   const r = result;
   res.json({
@@ -111,6 +158,14 @@ rentalSummaryRoutes.get("/rental-summary", async (req, res) => {
       priority: q.priority, status: q.status, awaitingTeam: q.awaiting_team, createdAt: q.created_at })),
     series: r.series.map((s) => ({ month: s.month, currency: s.currency, expected: s.expected, collected: s.collected })),
     methods: r.methods,
+    portfolio: { vigentes: r.portfolio.vigentes, porVencer: r.portfolio.por_vencer, borradores: r.portfolio.borradores,
+      rescindidos: r.portfolio.rescindidos, finalizados: r.portfolio.finalizados },
+    todo: {
+      items: r.todo.slice(0, 12).map((t) => ({ kind: t.kind, id: t.ref_id, contractId: t.contract_id, title: t.title, subtitle: t.subtitle,
+        period: t.period, date: t.date, amount: t.amount, currency: t.currency })),
+      counts: r.todo.reduce<Record<string, number>>((acc, t) => ({ ...acc, [t.kind]: (acc[t.kind] ?? 0) + 1 }), {}),
+      total: r.todo.length
+    },
     upcoming: { ...r.upcoming, endingContracts: r.ending.map((c) => ({ id: c.id, property: c.property, tenant: c.tenant, endDate: c.end_date })) }
   });
 });
