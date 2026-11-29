@@ -109,6 +109,7 @@ enum TipoPropiedad {
   estacionamiento
   terreno
   otro
+  quinta
 
   @@map("tipo_enum")
 }
@@ -128,6 +129,8 @@ enum EstadoComercial {
   vendida
   alquilada
   privado
+  // Incompleta: solo la ven admin, vendedores y community (RLS).
+  borrador
 
   @@map("estado_enum")
 }
@@ -150,6 +153,7 @@ enum PlazoContrato {
   meses_24
   meses_36
   otro
+  a_convenir
 
   @@map("plazo_contrato_enum")
 }
@@ -158,6 +162,8 @@ enum AjusteAlquiler {
   trimestral
   cuatrimestral
   otro
+  semestral
+  anual
 
   @@map("ajuste_enum")
 }
@@ -166,6 +172,9 @@ enum IndiceAjuste {
   icl
   ipc
   fijo
+  casa_propia
+  otro
+  a_convenir
 
   @@map("indice_ajuste_enum")
 }
@@ -174,6 +183,7 @@ enum MascotasAlquiler {
   se_permiten
   no_se_permiten
   sin_especificar
+  a_convenir
 
   @@map("mascotas_enum")
 }
@@ -182,8 +192,63 @@ enum AmobladoAlquiler {
   amoblado
   sin_amoblar
   sin_especificar
+  semiamoblado
 
   @@map("amoblado_enum")
+}
+
+// ── Formulario único de propiedades ──────────────────────────────────────────
+enum Cochera {
+  no_tiene
+  un_auto
+  dos_autos
+  tres_o_mas
+
+  @@map("cochera_enum")
+}
+
+enum SiNoConvenir {
+  si
+  no
+  a_convenir
+
+  @@map("si_no_convenir_enum")
+}
+
+enum Garantia {
+  recibo_sueldo
+  especial
+
+  @@map("garantia_enum")
+}
+
+enum Deposito {
+  sin_deposito
+  un_mes
+  dos_meses
+  dolares
+  otro
+
+  @@map("deposito_enum")
+}
+
+enum Disponibilidad {
+  inmediata
+  mostrar_desde
+  se_desocupa
+  a_convenir
+
+  @@map("disponibilidad_enum")
+}
+
+enum Llaves {
+  oficina
+  propietario
+  inquilino
+  encargado
+  sin_llaves
+
+  @@map("llaves_enum")
 }
 
 enum LeadCanal {
@@ -355,6 +420,7 @@ model Tenant {
   feedbackAdjuntos      FeedbackAdjunto[]
   feedbackComentarios   FeedbackComentario[]
   propertyCopyUsage     PropertyCopyUsage[]
+  propertyDatosInternos PropertyDatosInternos[]
   leadStatusHistory     LeadStatusHistory[]
   rentalPeople          RentalPerson[]
   rentalContracts       RentalContract[]
@@ -487,6 +553,20 @@ model Property {
   expensas           String?
   mascotas           MascotasAlquiler?
   amoblado           AmobladoAlquiler?
+  // Formulario único: campos públicos (sitio, export y agente los pueden ver).
+  indiceOtro         String?           @map("indice_otro")
+  cochera            Cochera?
+  cocheraCubierta    Boolean?          @map("cochera_cubierta")
+  ambientesLista     String[]          @default([]) @map("ambientes_lista")
+  medidasLote        String?           @map("medidas_lote")
+  comodidades        String[]          @default([])
+  servicios          String[]          @default([])
+  aceptaNinos        SiNoConvenir?     @map("acepta_ninos")
+  garantia           Garantia?
+  deposito           Deposito?
+  depositoDetalle    String?           @map("deposito_detalle")
+  disponibilidad     Disponibilidad?
+  disponibleDesde    DateTime?         @map("disponible_desde") @db.Date
   // Ubicación en el mapa (pin de Leaflet).
   lat                Decimal?          @db.Decimal(9, 6)
   lng                Decimal?          @db.Decimal(9, 6)
@@ -502,6 +582,8 @@ model Property {
   rentalContracts       RentalContract[]
   rentalServiceAccounts RentalServiceAccount[]
   maintenanceRequests   MaintenanceRequest[]
+  // Interno: llaves, visitas y detalle de la garantía. RLS solo admin y vendedores.
+  datosInternos         PropertyDatosInternos?
 
   @@unique([id, tenantId])
   @@index([tenantId, managed])
@@ -520,15 +602,15 @@ model RentalPerson {
   fic_relations fic_relations[]
   captations    Captation[]
 
-  id          String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId    String             @map("tenant_id") @db.Uuid
-  createdById String             @map("created_by_id") @db.Uuid
-  nombre      String
-  email       String?
-  telefono    String?
-  roles       RentalPersonRole[] @default([])
-  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id           String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String             @map("tenant_id") @db.Uuid
+  createdById  String             @map("created_by_id") @db.Uuid
+  nombre       String
+  email        String?
+  telefono     String?
+  roles        RentalPersonRole[] @default([])
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   /// Plan 2 §2.2: eliminada (lógico). Sale de listas y buscadores.
   deletedAt    DateTime?          @map("deleted_at") @db.Timestamptz(6)
   deletedById  String?            @map("deleted_by_id") @db.Uuid
@@ -1474,6 +1556,25 @@ model Notification {
 
   @@index([userId, createdAt(sort: Desc), id])
   @@map("notifications")
+}
+
+// Datos internos de una propiedad (1 a 1). Nunca salen por el sitio, el export,
+// el agente, el portal ni a community: la RLS solo deja a admin y vendedores.
+model PropertyDatosInternos {
+  propertyId      String   @id @map("property_id") @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  llaves          Llaves?
+  visitas         String?
+  garantiaDetalle String?  @map("garantia_detalle")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property Property @relation(fields: [propertyId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  tenant   Tenant   @relation(fields: [tenantId], references: [id])
+
+  @@unique([propertyId, tenantId])
+  @@index([tenantId])
+  @@map("property_datos_internos")
 }
 
 model PropertyCopyUsage {

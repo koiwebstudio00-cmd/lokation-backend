@@ -82,16 +82,37 @@ create policy prop_select on properties for select using (
   or (tenant_id = ctx_tenant_id() and ctx_rol() in ('admin','agente','public'))
 );
 
+-- Responsable (20261206000100): el vendedor carga y edita solo a su nombre; el
+-- admin puede poner a otro usuario de su tenant. El trigger
+-- trg_properties_responsable exige además que el responsable nuevo sea un admin
+-- o vendedor activo (en contextos admin/agente; los internos no pasan por ahí).
 create policy prop_insert on properties for insert with check (
   tenant_id = ctx_tenant_id()
-  and user_id = ctx_user_id()
-  and ctx_rol() in ('admin','agente')
+  and (
+    (ctx_rol() = 'agente' and user_id = ctx_user_id())
+    or (ctx_rol() = 'admin'
+        and exists (select 1 from users u where u.id = user_id and u.tenant_id = ctx_tenant_id()))
+  )
 );
 
 create policy prop_update on properties for update using (
   tenant_id = ctx_tenant_id()
   and (ctx_rol() = 'admin' or (ctx_rol() = 'agente' and user_id = ctx_user_id()))
-) with check (tenant_id = ctx_tenant_id());
+) with check (
+  tenant_id = ctx_tenant_id()
+  and (
+    (ctx_rol() = 'agente' and user_id = ctx_user_id())
+    or (ctx_rol() = 'admin'
+        and exists (select 1 from users u where u.id = user_id and u.tenant_id = ctx_tenant_id()))
+  )
+);
+
+-- Borrador (20261206000100): restrictiva, se suma a las permisivas. Para
+-- public (sitio y export), auth, agent, portal y worker un borrador no existe.
+create policy property_draft_private on properties as restrictive for select using (
+  estado <> 'borrador' or is_super_admin()
+  or (select ctx_rol()) in ('admin','agente','community')
+);
 
 create policy prop_delete on properties for delete using (
   tenant_id = ctx_tenant_id()
@@ -107,6 +128,7 @@ Resumen del resto (mismo patrón; SQL completo en la migración inicial):
 | `users` | super_admin; miembros del mismo tenant | super_admin; admin (rol ≠ super_admin, mismo tenant) | propio perfil; admin sobre su tenant (no puede tocar super_admins) | nadie (se usa `estado = inactivo`) |
 | `invitations` | admin del tenant, super_admin | admin del tenant | admin del tenant (revocar) | admin del tenant |
 | `property_images` | igual que `prop_select` (join por property) | admin, o agente dueño de la property | idem | idem |
+| `property_datos_internos` | super_admin; admin y agente del tenant si ven la propiedad. **Nunca** community, portal, public, auth, agent, export ni worker | admin; agente dueño de la property | idem (solo `llaves`, `visitas`, `garantia_detalle`; propiedad y tenant fijos) | idem |
 | `leads` | admin del tenant; agente si está asignado, es de su property o está libre, excepto WhatsApp sin asignar mientras Sofía lo atiende; contextos internos `auth`/`agent` acotados al tenant | rol `public`/`auth` con `tenant_id = ctx_tenant_id()`; admin/agente (alta manual) | admin; agente asignado o sobre lead libre que no sea WhatsApp | admin |
 | `lead_notes` | quien puede ver el lead | quien puede ver el lead | autor | admin |
 | `api_keys` | admin del tenant, super_admin | admin del tenant | admin del tenant (desactivar) | admin del tenant |

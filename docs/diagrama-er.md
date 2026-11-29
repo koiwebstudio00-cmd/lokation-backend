@@ -23,6 +23,7 @@ erDiagram
     users ||--o{ password_resets : "solicita"
     users ||--o{ invitations : "emitida por"
     properties ||--o{ property_images : "fotos"
+    properties ||--o| property_datos_internos : "datos internos"
     properties o|--o{ leads : "consultas"
     users o|--o{ leads : "asignado a"
     leads ||--o{ lead_notes : "seguimiento"
@@ -101,7 +102,7 @@ erDiagram
         text titulo
         text descripcion "nullable"
         operacion_enum operacion "venta|alquiler"
-        tipo_enum tipo "monoambiente|departamento|casa|duplex|local_comercial|oficina|galpon|estacionamiento|terreno|otro"
+        tipo_enum tipo "departamento|casa|duplex|quinta|local_comercial|oficina|galpon|estacionamiento|terreno|otro (monoambiente: valor viejo, ya no se ofrece)"
         numeric precio
         moneda_enum moneda "ARS|USD"
         text direccion "nullable"
@@ -112,22 +113,45 @@ erDiagram
         int banios "nullable"
         numeric sup_cubierta "nullable"
         numeric sup_total "nullable"
-        estado_enum estado "disponible|reservado|proximamente|pausado|vendida|alquilada"
+        estado_enum estado "disponible|reservado|proximamente|pausado|vendida|alquilada|privado|borrador"
         text notas "nullable, interno"
         text requisitos "nullable: requisitos de alquiler, público"
         destino_enum destino "nullable: vivienda|comercial|profesional|otro"
-        plazo_contrato_enum plazo_contrato "nullable: meses_12|meses_18|meses_24|meses_36|otro"
+        plazo_contrato_enum plazo_contrato "nullable: meses_12|meses_18|meses_24|meses_36|otro|a_convenir"
         text plazo_otro "nullable: detalle si plazo=otro"
-        ajuste_enum ajuste "nullable: trimestral|cuatrimestral|otro"
+        ajuste_enum ajuste "nullable: trimestral|cuatrimestral|semestral|anual|otro"
         text ajuste_otro "nullable: detalle si ajuste=otro"
-        indice_ajuste_enum indice_ajuste "nullable: icl|ipc|fijo"
+        indice_ajuste_enum indice_ajuste "nullable: icl|ipc|fijo|casa_propia|otro|a_convenir"
+        text indice_otro "nullable: detalle si indice=otro"
         numeric indice_fijo_pct "nullable: % si indice=fijo"
         text expensas "nullable: texto libre"
-        mascotas_enum mascotas "nullable: se_permiten|no_se_permiten|sin_especificar"
-        amoblado_enum amoblado "nullable: amoblado|sin_amoblar|sin_especificar"
+        mascotas_enum mascotas "nullable: se_permiten|no_se_permiten|sin_especificar|a_convenir"
+        amoblado_enum amoblado "nullable: amoblado|sin_amoblar|semiamoblado|sin_especificar"
+        cochera_enum cochera "nullable: no_tiene|un_auto|dos_autos|tres_o_mas"
+        boolean cochera_cubierta "nullable"
+        text_array ambientes_lista "etiquetas: Cocina, Living..."
+        text medidas_lote "nullable"
+        text_array comodidades "etiquetas"
+        text_array servicios "etiquetas"
+        si_no_convenir_enum acepta_ninos "nullable: si|no|a_convenir"
+        garantia_enum garantia "nullable: recibo_sueldo|especial"
+        deposito_enum deposito "nullable: sin_deposito|un_mes|dos_meses|dolares|otro"
+        text deposito_detalle "nullable"
+        disponibilidad_enum disponibilidad "nullable: inmediata|mostrar_desde|se_desocupa|a_convenir"
+        date disponible_desde "nullable"
         numeric lat "nullable: pin del mapa"
         numeric lng "nullable: pin del mapa"
         text link_maps "nullable: link de Google Maps"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    property_datos_internos {
+        uuid property_id PK "FK (property_id, tenant_id) a properties"
+        uuid tenant_id FK
+        llaves_enum llaves "nullable: oficina|propietario|inquilino|encargado|sin_llaves"
+        text visitas "nullable"
+        text garantia_detalle "nullable: qué pide el propietario en una garantía especial"
         timestamptz created_at
         timestamptz updated_at
     }
