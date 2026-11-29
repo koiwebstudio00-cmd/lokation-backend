@@ -23,6 +23,11 @@ process.env.ZERNIO_API_KEY = "test-zernio-api-key";
 process.env.N8N_WHATSAPP_WEBHOOK_URL = "http://127.0.0.1:34599/n8n-hook";
 process.env.AGENT_SERVICE_URL = "http://127.0.0.1:34600";
 process.env.AGENT_SERVICE_SECRET = "test-agent-service-secret-32-characters-long";
+// Avisos push: claves de juguete para que el alta de dispositivos no rebote por
+// "push no configurado". Los tests nunca mandan push de verdad: el worker
+// recibe un `enviar` falso.
+process.env.VAPID_PUBLIC_KEY = "BTestPublicKeyNoSeUsaParaEnviar";
+process.env.VAPID_PRIVATE_KEY = "test-private-key";
 
 // Los tests nunca envían correos reales aun si el .env tiene credenciales.
 process.env.RESEND_API_KEY = "";

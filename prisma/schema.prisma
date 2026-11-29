@@ -421,6 +421,8 @@ model Tenant {
   feedbackComentarios   FeedbackComentario[]
   propertyCopyUsage     PropertyCopyUsage[]
   propertyDatosInternos PropertyDatosInternos[]
+  pushSubscriptions     PushSubscription[]
+  pushSalientes         PushSaliente[]
   leadStatusHistory     LeadStatusHistory[]
   rentalPeople          RentalPerson[]
   rentalContracts       RentalContract[]
@@ -451,20 +453,24 @@ model User {
   assignedCaptations                                Captation[]  @relation("captationAssignee")
   createdCaptations                                 Captation[]  @relation("captationCreator")
 
-  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId      String?        @map("tenant_id") @db.Uuid // null solo para super_admin
-  nombre        String
-  email         String         @unique @db.Citext
-  passwordHash  String         @map("password_hash")
-  authVersion   Int            @default(0) @map("auth_version")
-  googleSubject String?        @unique @map("google_subject")
-  deletedAt     DateTime?      @map("deleted_at") @db.Timestamptz(6)
-  notifications Notification[]
-  security      UserSecurity?
-  passkeys      Passkey[]
-  rol           UserRol
-  estado        UserEstado     @default(activo)
-  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String?            @map("tenant_id") @db.Uuid // null solo para super_admin
+  nombre            String
+  email             String             @unique @db.Citext
+  passwordHash      String             @map("password_hash")
+  authVersion       Int                @default(0) @map("auth_version")
+  googleSubject     String?            @unique @map("google_subject")
+  deletedAt         DateTime?          @map("deleted_at") @db.Timestamptz(6)
+  notifications     Notification[]
+  pushSubscriptions PushSubscription[]
+  pushSalientes     PushSaliente[]
+  security          UserSecurity?
+  passkeys          Passkey[]
+  rol               UserRol
+  estado            UserEstado         @default(activo)
+  // Avisos de la campana también al celular (PWA). Ver push_subscriptions.
+  notifPush         Boolean            @default(false) @map("notif_push")
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant                       Tenant?                  @relation(fields: [tenantId], references: [id])
   invitationsSent              Invitation[]             @relation("inviter")
@@ -1543,19 +1549,68 @@ model PlatformAudit {
 }
 
 model Notification {
-  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId  String?   @map("tenant_id") @db.Uuid
-  userId    String    @map("user_id") @db.Uuid
-  title     String
-  body      String
-  href      String
-  readAt    DateTime? @map("read_at") @db.Timestamptz(6)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tenant    Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String?        @map("tenant_id") @db.Uuid
+  userId        String         @map("user_id") @db.Uuid
+  title         String
+  body          String
+  href          String
+  readAt        DateTime?      @map("read_at") @db.Timestamptz(6)
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant        Tenant?        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  pushSalientes PushSaliente[]
 
   @@index([userId, createdAt(sort: Desc), id])
   @@map("notifications")
+}
+
+// Dispositivo con avisos push (una suscripción Web Push por navegador o app
+// instalada). RLS: cada persona los suyos; el worker para enviar.
+model PushSubscription {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  endpoint  String    @unique
+  p256dh    String
+  auth      String
+  etiqueta  String?
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  ultimoUso DateTime? @map("ultimo_uso") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tenantId])
+  @@map("push_subscriptions")
+}
+
+// Cola de envíos push. La llena el trigger de `notifications` (avisos de la
+// campana) y el aviso de prueba del perfil; la vacía modules/push/worker.ts.
+model PushSaliente {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  notificationId String?   @map("notification_id") @db.Uuid
+  tipo           String
+  titulo         String
+  cuerpo         String
+  link           String?
+  estado         String    @default("pendiente")
+  intentos       Int       @default(0)
+  proximoIntento DateTime  @default(now()) @map("proximo_intento") @db.Timestamptz(6)
+  reclamadoAt    DateTime? @map("reclamado_at") @db.Timestamptz(6)
+  error          String?
+  enviadoAt      DateTime? @map("enviado_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  notification Notification? @relation(fields: [notificationId], references: [id])
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@map("push_salientes")
 }
 
 // Datos internos de una propiedad (1 a 1). Nunca salen por el sitio, el export,

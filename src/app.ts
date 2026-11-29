@@ -7,6 +7,7 @@ import { managedPropertyRoutes } from "./modules/rentals/properties.js";
 import { taskRoutes } from "./modules/tasks/routes.js";
 import { localStorageRouter } from "./lib/local-storage.js";
 import { notificationRoutes } from "./modules/notifications/routes.js";
+import { pushRoutes } from "./modules/push/routes.js";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
@@ -86,6 +87,7 @@ export function buildApp() {
   v1.use(managedPropertyRoutes);
   v1.use(rentalTermsRoutes);
   v1.use(notificationRoutes);
+  v1.use(pushRoutes);
   v1.use(authRoutes);
   v1.use(platformRoutes);
   v1.use(tenantRoutes);

@@ -39,6 +39,13 @@ const envSchema = z.object({
   LOCAL_STORAGE_DIR: z.string().default("./storage"),
   LOCAL_STORAGE_URL: z.string().url().default("http://localhost:3001/media").transform((value) => value.replace(/\/$/, "")),
   // Borradores de fichas: credencial exclusiva del servidor, nunca del panel.
+  // Avisos push al celular (PWA). Generar una sola vez por ambiente con
+  // `npx web-push generate-vapid-keys`. La pública se le pasa al panel por
+  // GET /v1/push; la privada nunca sale del backend. Sin claves, el push no se
+  // envía (en desarrollo se loggea).
+  VAPID_PUBLIC_KEY: z.string().optional(),
+  VAPID_PRIVATE_KEY: z.string().optional(),
+  VAPID_SUBJECT: z.string().default("mailto:no-reply@localhost"),
   OPENAI_API_KEY: z.string().optional(),
   OPENAI_PROPERTY_MODEL: z.string().default("gpt-5-mini"),
   // ── Agente de IA ───────────────────────────────────────────────────────────
