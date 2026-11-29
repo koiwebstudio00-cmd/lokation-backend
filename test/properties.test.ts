@@ -7,7 +7,8 @@ import {
   seedTenantWithUsers,
   TEST_PASSWORD,
   truncateAll,
-  uploadPresigned
+  uploadPresigned,
+  completa
 } from "./helpers.js";
 
 type Agent = ReturnType<typeof request.agent>;
@@ -18,8 +19,17 @@ async function loginAgent(app: ReturnType<typeof buildApp>, email: string) {
   return { agent, csrf: res.body.csrf_token as string };
 }
 
+// Las altas de este archivo publican: se completan con lo que pide
+// completitud.ts. Los casos de borrador están en form-unico-api.test.ts.
 const post = (a: Agent, csrf: string, url: string, body: object = {}) =>
-  a.post(url).set("x-csrf-token", csrf).send(body);
+  a
+    .post(url)
+    .set("x-csrf-token", csrf)
+    .send(
+      url === "/v1/properties" && "tipo" in body && "operacion" in body
+        ? completa(body as { tipo: string; operacion: string })
+        : body
+    );
 const patch = (a: Agent, csrf: string, url: string, body: object) =>
   a.patch(url).set("x-csrf-token", csrf).send(body);
 
@@ -333,7 +343,8 @@ describe.runIf(DB_AVAILABLE)("Propiedades: CRUD sin fricción e imágenes", () =
   });
   it("guarda referencia y sugiere ubicaciones solo del tenant, combinando zona vacía y búsqueda", async () => {
     const created = await post(agenteA.agent, agenteA.csrf, "/v1/properties", {
-      titulo: "Referencia singular", operacion: "venta", tipo: "casa", precio: 100
+      // Borrador: una publicada no puede quedarse sin zona (completitud).
+      titulo: "Referencia singular", operacion: "venta", tipo: "casa", precio: 100, estado: "borrador"
     });
     const id = created.body.property.id;
     const updated = await patch(agenteA.agent, agenteA.csrf, `/v1/properties/${id}`, {

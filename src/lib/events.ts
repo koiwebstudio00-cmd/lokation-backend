@@ -58,6 +58,21 @@ export function publicPropertyPayload(p: {
   amoblado?: string | null;
   lat?: unknown;
   lng?: unknown;
+  // Formulario único: campos públicos. Los datos internos (llaves, visitas,
+  // detalle de garantía) viven en otra tabla y nunca llegan acá.
+  indiceOtro?: string | null;
+  cochera?: string | null;
+  cocheraCubierta?: boolean | null;
+  ambientesLista?: string[];
+  medidasLote?: string | null;
+  comodidades?: string[];
+  servicios?: string[];
+  aceptaNinos?: string | null;
+  garantia?: string | null;
+  deposito?: string | null;
+  depositoDetalle?: string | null;
+  disponibilidad?: string | null;
+  disponibleDesde?: Date | null;
 }): Record<string, unknown> {
   const numOrNull = (v: unknown) => (v === null || v === undefined ? null : String(v));
   return {
@@ -89,6 +104,19 @@ export function publicPropertyPayload(p: {
     mascotas: p.mascotas ?? null,
     amoblado: p.amoblado ?? null,
     lat: numOrNull(p.lat),
-    lng: numOrNull(p.lng)
+    lng: numOrNull(p.lng),
+    indice_otro: p.indiceOtro ?? null,
+    cochera: p.cochera ?? null,
+    cochera_cubierta: p.cocheraCubierta ?? null,
+    ambientes_lista: p.ambientesLista ?? [],
+    medidas_lote: p.medidasLote ?? null,
+    comodidades: p.comodidades ?? [],
+    servicios: p.servicios ?? [],
+    acepta_ninos: p.aceptaNinos ?? null,
+    garantia: p.garantia ?? null,
+    deposito: p.deposito ?? null,
+    deposito_detalle: p.depositoDetalle ?? null,
+    disponibilidad: p.disponibilidad ?? null,
+    disponible_desde: p.disponibleDesde ? p.disponibleDesde.toISOString().slice(0, 10) : null
   };
 }

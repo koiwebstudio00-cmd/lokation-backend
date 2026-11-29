@@ -3,7 +3,7 @@ import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { config } from "../../config.js";
 import { requireApiKey } from "../../middleware/apiKey.js";
-import { TIPOS, ESTADOS } from "../../lib/property-opciones.js";
+import { TIPOS_FILTRO, ESTADOS, normalizarTipoFiltro } from "../../lib/property-opciones.js";
 import * as exportSvc from "./service.js";
 
 // La gestión de API keys vive en modules/integrations desde 0011: acá quedó
@@ -37,11 +37,13 @@ const setCache: RequestHandler = (_req, res, next) => {
 
 exportRoutes.use("/export", requireApiKey("export:read"), exportLimiter, setCache);
 
+// Solo estados publicables: `borrador` no se puede pedir (nunca sale por acá).
 const estadoFilter = z.enum(ESTADOS);
 
 const exportFilters = z.object({
   operacion: z.enum(["venta", "alquiler"]).optional(),
-  tipo: z.enum(TIPOS).optional(),
+  // `monoambiente` se sigue aceptando (links viejos): departamento + 0 dormitorios.
+  tipo: z.enum(TIPOS_FILTRO).optional(),
   estado: estadoFilter.optional(),
   zona: z.string().trim().min(1).optional(),
   ciudad: z.string().trim().min(1).optional(),
@@ -61,10 +63,11 @@ const exportFilters = z.object({
 
 exportRoutes.get("/export/properties", async (req, res) => {
   const f = exportFilters.parse(req.query);
+  const { tipo, dormitorios } = normalizarTipoFiltro(f.tipo, f.dormitorios);
   res.json(
     await exportSvc.listExportProperties(req.integration!.tenantId, {
       operacion: f.operacion,
-      tipo: f.tipo,
+      tipo,
       estado: f.estado,
       zona: f.zona,
       ciudad: f.ciudad,
@@ -72,7 +75,7 @@ exportRoutes.get("/export/properties", async (req, res) => {
       precioMax: f.precio_max,
       ambientes: f.ambientes,
       dormitoriosMin: f.dormitorios_min,
-      dormitorios: f.dormitorios,
+      dormitorios,
       q: f.q,
       updatedSince: f.updated_since,
       sort: f.sort,

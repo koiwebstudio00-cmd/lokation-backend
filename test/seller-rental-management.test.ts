@@ -8,6 +8,7 @@ import {
   seedTenantWithUsers,
   TEST_PASSWORD,
   truncateAll,
+  completa
 } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
@@ -243,13 +244,13 @@ describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
       const other = tenants[1 - index].manager;
       const property = (
         await seller
-          .post("properties", {
+          .post("properties", completa({
             titulo: "Alquiler de prueba",
             tipo: "casa",
             operacion: "alquiler",
             precio: 100,
             moneda: "ARS",
-          })
+          }))
           .expect(201)
       ).body.property;
       const owner = (

@@ -6,7 +6,8 @@ import {
   adminDb,
   seedTenantWithUsers,
   TEST_PASSWORD,
-  truncateAll
+  truncateAll,
+  completa
 } from "./helpers.js";
 
 type Agent = ReturnType<typeof request.agent>;
@@ -52,7 +53,7 @@ describe.runIf(DB_AVAILABLE)("CRM de leads", () => {
     const prop = await agenteA.agent
       .post("/v1/properties")
       .set("x-csrf-token", agenteA.csrf)
-      .send({ titulo: "Casa consulta", operacion: "venta", tipo: "casa", precio: 100 });
+      .send(completa({ titulo: "Casa consulta", operacion: "venta", tipo: "casa", precio: 100 }));
     propAId = prop.body.property.id;
   });
 
@@ -183,7 +184,7 @@ describe.runIf(DB_AVAILABLE)("CRM de leads", () => {
     const propB = await adminB.agent
       .post("/v1/properties")
       .set("x-csrf-token", adminB.csrf)
-      .send({ titulo: "De B", operacion: "venta", tipo: "casa", precio: 1 });
+      .send(completa({ titulo: "De B", operacion: "venta", tipo: "casa", precio: 1 }));
     const res = await request(app).post("/v1/public/crma/leads").send({
       property_id: propB.body.property.id,
       nombre: "X",

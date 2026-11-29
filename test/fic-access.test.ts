@@ -1,7 +1,7 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
-import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
+import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll, completa } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("FIC: alcance del vendedor", () => {
   const app = buildApp();
@@ -52,7 +52,7 @@ describe.runIf(DB_AVAILABLE)("FIC: alcance del vendedor", () => {
     await owner.client.patch("/v1/properties/" + id).set("x-csrf-token", owner.csrf)
       .send({ titulo: "Casa actualizada" }).expect(200);
     const sale = await owner.client.post("/v1/properties").set("x-csrf-token", owner.csrf)
-      .send({ titulo: "Casa en venta", tipo: "casa", operacion: "venta", precio: 100, moneda: "USD" }).expect(201);
+      .send(completa({ titulo: "Casa en venta", tipo: "casa", operacion: "venta", precio: 100, moneda: "USD" })).expect(201);
     const saleId = sale.body.property.id;
     for (const session of [colleague, other]) {
       for (const scope of ["managed", "eligible", "all"]) {

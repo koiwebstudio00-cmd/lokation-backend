@@ -6,7 +6,9 @@ import { displayStatus, owners as ownersOf, ownershipSchema, saveOwners } from "
 import { termsOrder, termsSchema } from "./terms.js";
 import { randomUUID } from "node:crypto";
 import { config } from "../../config.js";
-import { TIPOS } from "../../lib/property-opciones.js";
+import { TIPOS_FILTRO, tipoDeAlta } from "../../lib/property-opciones.js";
+import { ETIQUETAS } from "../properties/completitud.js";
+import { faltantesParaEstado } from "../properties/service.js";
 import { ApiError } from "../../lib/errors.js";
 import type { Tx } from "../../lib/prisma.js";
 import { runWithRentalContext } from "./management-context.js";
@@ -216,7 +218,8 @@ rentalContractRoutes.get("/rental-contracts", async (req, res) => {
 const newProperty = z.object({
   titulo: z.string().trim().min(3, "El título necesita al menos 3 caracteres.").max(160),
   direccion: z.string().trim().min(3, "Ingresá la dirección.").max(300),
-  tipo: z.enum(TIPOS),
+  // `monoambiente` (pantallas viejas) se guarda como departamento.
+  tipo: z.enum(TIPOS_FILTRO).transform(tipoDeAlta),
   publicar: z.boolean().default(false)
 }).strict();
 const wizardShare = z.object({
@@ -388,7 +391,8 @@ async function activateDraft(tx: Tx, auth: AccessClaims, id: string, note: strin
     propertyId: current.propertyId, status: "vigente", startDate: { lte: current.endDate }, endDate: { gte: current.startDate }
   } });
   if (overlap) throw new ApiError("CONFLICT", "La propiedad tiene otro contrato vigente en esas fechas.");
-  await tx.property.update({ where: { id: current.propertyId }, data: { estado: "alquilada" } });
+  // Un borrador queda en borrador: marcarlo alquilado lo publicaría incompleto.
+  await tx.property.updateMany({ where: { id: current.propertyId, estado: { not: "borrador" } }, data: { estado: "alquilada" } });
   await withActivity(tx, { table: "rental_contracts", action: "contrato.activado", summary: "Activó el contrato", reason: note });
   const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador", deletedAt: null }, data: { status: "vigente" } });
   if (!count) throw new ApiError("CONFLICT", "El contrato cambió mientras lo activabas.");
@@ -510,6 +514,10 @@ rentalContractRoutes.post("/rental-contracts/:id/republicar",async(req,res)=>{
   if(c.status!=="finalizado"&&c.status!=="rescindido")throw new ApiError("CONFLICT","Finalizá o rescindí el contrato antes de publicar.");
   await tx.$queryRaw`SELECT id FROM properties WHERE id=${c.propertyId}::uuid FOR UPDATE`;
   if(await tx.rentalContract.count({where:{propertyId:c.propertyId,status:"vigente"}}))throw new ApiError("CONFLICT","Hay otro contrato activo para este inmueble.");
+  // Republicar un borrador exige que esté completo, como cualquier publicación.
+  const faltan=await faltantesParaEstado(tx,c.propertyId,"disponible");
+  if(faltan?.length)throw new ApiError("INCOMPLETE",`Completá la propiedad antes de publicarla: ${faltan.map(f=>ETIQUETAS[f]??f).join(", ")}.`,
+   faltan.map(field=>({field,message:`Falta: ${ETIQUETAS[field]??field}.`})));
   const updated=await tx.property.updateMany({where:{id:c.propertyId,administrationOnly:false},data:{estado:"disponible"}});
   if(!updated.count)throw new ApiError("CONFLICT","La propiedad es de administración privada.");
   // La propiedad no es una tabla del módulo: la republicación se registra a mano.

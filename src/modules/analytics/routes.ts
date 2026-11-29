@@ -12,10 +12,10 @@ const validDate = z.string().regex(DATE).refine(value => {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value && value >= "0100-01-01";
 }, "La fecha no es válida.");
 const tipos = [
-  "monoambiente",
   "departamento",
   "casa",
   "duplex",
+  "quinta",
   "local_comercial",
   "oficina",
   "galpon",
@@ -31,7 +31,8 @@ const querySchema = z.object({
   canal: z.enum(["web", "whatsapp", "instagram", "messenger", "manual"]).optional(),
   seller_id: z.string().uuid().optional(),
   operacion: z.enum(["venta", "alquiler", "ambos"]).optional(),
-  tipo: z.enum(tipos).optional(),
+  // `monoambiente` (links viejos) ya no es un tipo: se cuenta como departamento.
+  tipo: z.enum([...tipos, "monoambiente"]).transform((t) => (t === "monoambiente" ? "departamento" : t)).optional(),
   zona: z.string().trim().min(1).max(120).optional(),
   clasificacion: z.enum(["potencial", "fantasma"]).optional()
 });

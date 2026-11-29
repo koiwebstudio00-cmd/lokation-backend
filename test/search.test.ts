@@ -4,9 +4,10 @@ import { parseSearchQuery, palabrasWhere } from "../src/lib/search.js";
 // Parser del buscador natural (#8). Es una función pura: no necesita BD.
 describe("parseSearchQuery", () => {
   it("extrae el tipo por sinónimo y deja el resto como texto", () => {
+    // Monoambiente ya no es un tipo: es un departamento con 0 dormitorios.
     const r = parseSearchQuery("monoambiente en barrio sur");
-    expect(r.tipo).toBe("monoambiente");
-    expect(r.dormitorios).toBeUndefined();
+    expect(r.tipo).toBe("departamento");
+    expect(r.dormitorios).toBe(0);
     // "en" y "barrio" son stopwords; queda la palabra distintiva.
     expect(r.palabras).toEqual(["sur"]);
   });
@@ -32,6 +33,12 @@ describe("parseSearchQuery", () => {
     expect(r.tipo).toBe("casa");
     expect(r.dormitorios).toBeUndefined();
     expect(r.palabras).toEqual(["patio", "parrilla"]);
+  });
+
+  it("quinta y country son Quinta / Country; mono con dormitorios explícitos los respeta", () => {
+    expect(parseSearchQuery("quinta en las afueras").tipo).toBe("quinta");
+    expect(parseSearchQuery("country").tipo).toBe("quinta");
+    expect(parseSearchQuery("mono 1 dormitorio").dormitorios).toBe(1);
   });
 
   it("query vacía devuelve sin filtros", () => {

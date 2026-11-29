@@ -11,7 +11,8 @@ import {
   seedSuperAdmin,
   seedTenantWithUsers,
   TEST_PASSWORD,
-  truncateAll
+  truncateAll,
+  completa
 } from "./helpers.js";
 
 type Agent = ReturnType<typeof request.agent>;
@@ -84,7 +85,7 @@ describe.runIf(DB_AVAILABLE)("Webhooks: outbox, entrega firmada y reintentos", (
     await adminA.agent
       .post("/v1/properties")
       .set("x-csrf-token", adminA.csrf)
-      .send({ titulo: "Con webhook", operacion: "venta", tipo: "casa", precio: 9 });
+      .send(completa({ titulo: "Con webhook", operacion: "venta", tipo: "casa", precio: 9 }));
 
     const processed = await processDeliveriesOnce();
     expect(processed).toBeGreaterThanOrEqual(1);
@@ -294,7 +295,7 @@ describe.runIf(DB_AVAILABLE)("Webhooks: outbox, entrega firmada y reintentos", (
     const property = await adminA.agent
       .post("/v1/properties")
       .set("x-csrf-token", adminA.csrf)
-      .send({ titulo: "Sin hook", operacion: "venta", tipo: "casa", precio: 1 });
+      .send(completa({ titulo: "Sin hook", operacion: "venta", tipo: "casa", precio: 1 }));
     expect(property.status).toBe(201);
     await processDeliveriesOnce();
     expect(received.length).toBe(before);

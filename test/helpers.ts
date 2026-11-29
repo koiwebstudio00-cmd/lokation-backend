@@ -94,3 +94,42 @@ export async function createPaymentFixture(input: {
   return db.rentalPayment.create({ data: { tenantId: input.tenantId, chargeId: input.chargeId, createdById: input.createdById,
     batchId: batch.id, idempotencyKey: key, amount: input.amount, paidAt: input.paidAt, method: input.method, reference: input.reference ?? null } });
 }
+
+/**
+ * Completa el body de una propiedad con lo que pide completitud.ts para
+ * publicarse (formulario único), sin pisar lo que ya trae. Los valores son
+ * neutros a propósito (no matchean búsquedas por "centro", "norte", etc.).
+ */
+export function completa<T extends { tipo: string; operacion: string }>(body: T) {
+  const vivienda = ["casa", "departamento", "duplex", "quinta"].includes(body.tipo);
+  const alquiler = body.operacion === "alquiler" || body.operacion === "ambos";
+  const base: Record<string, unknown> = {
+    direccion: "Calle Test 100",
+    ciudad: "Ciudad Test",
+    zona: "Zona Test",
+    banios: 1,
+    sup_cubierta: 50,
+    sup_total: 200,
+    medidas_lote: "10x20",
+    cochera: "no_tiene",
+    ambientes_lista: ["Cocina"],
+    servicios: ["Agua corriente"],
+    disponibilidad: "inmediata",
+    datos_internos: { llaves: "oficina", visitas: "Coordinar con la oficina" },
+    ...(vivienda
+      ? { dormitorios: 1, amoblado: "sin_amoblar", mascotas: "no_se_permiten", acepta_ninos: "si" }
+      : {}),
+    ...(alquiler
+      ? {
+          expensas: "0",
+          plazo_contrato: "meses_24",
+          indice_ajuste: "icl",
+          ajuste: "trimestral",
+          garantia: "recibo_sueldo",
+          deposito: "un_mes"
+        }
+      : {}),
+    ...(body.operacion === "ambos" ? { precio_alquiler: 1000, moneda_alquiler: "ARS" } : {})
+  };
+  return { ...base, ...body };
+}

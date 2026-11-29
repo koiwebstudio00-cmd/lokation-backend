@@ -2,14 +2,14 @@ import { z } from "zod";
 import { config } from "../../config.js";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext } from "../../lib/prisma.js";
-import { TIPOS } from "../../lib/property-opciones.js";
+import { AMOBLADO, MASCOTAS, TIPOS_FILTRO } from "../../lib/property-opciones.js";
 
 const optionalText = z.string().trim().max(160).nullish();
 const optionalNumber = z.number().finite().nonnegative().nullish();
 
 export const copyDraftInput = z.object({
   operacion: z.enum(["venta", "alquiler", "ambos"]),
-  tipo: z.enum(TIPOS),
+  tipo: z.enum(TIPOS_FILTRO),
   zona: optionalText,
   ciudad: optionalText,
   ambientes: z.number().int().nonnegative().nullish(),
@@ -21,8 +21,8 @@ export const copyDraftInput = z.object({
   moneda: z.enum(["ARS", "USD"]).nullish(),
   precio_alquiler: optionalNumber,
   moneda_alquiler: z.enum(["ARS", "USD"]).nullish(),
-  mascotas: z.enum(["se_permiten", "no_se_permiten", "sin_especificar"]).nullish(),
-  amoblado: z.enum(["amoblado", "sin_amoblar", "sin_especificar"]).nullish()
+  mascotas: z.enum(MASCOTAS).nullish(),
+  amoblado: z.enum(AMOBLADO).nullish()
 }).strict();
 
 export type CopyDraftInput = z.infer<typeof copyDraftInput>;

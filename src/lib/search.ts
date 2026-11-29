@@ -10,14 +10,19 @@
 // Puerta abierta: ranking por `similarity()` + `unaccent` (acento-insensible) o
 // IA, si el catálogo crece y hace falta más tolerancia a tipeos.
 import { Prisma } from "@prisma/client";
-import type { Tipo } from "./property-opciones.js";
+import type { TipoAlta } from "./property-opciones.js";
 
 // Sinónimos → valor canónico de `tipo`. Se comparan ya normalizados (minúsculas
 // y sin acentos), así que "dúplex" y "duplex" caen en la misma clave. Se limita
 // a mapeos inequívocos para no clasificar mal.
-const TIPO_SINONIMOS: Record<string, Tipo> = {
-  monoambiente: "monoambiente",
-  mono: "monoambiente",
+const TIPO_SINONIMOS: Record<string, TipoAlta> = {
+  // Monoambiente ya no es un tipo: es un departamento con 0 dormitorios (ver
+  // MONOAMBIENTE abajo).
+  monoambiente: "departamento",
+  monoambientes: "departamento",
+  mono: "departamento",
+  quinta: "quinta",
+  country: "quinta",
   departamento: "departamento",
   depto: "departamento",
   depa: "departamento",
@@ -39,6 +44,9 @@ const TIPO_SINONIMOS: Record<string, Tipo> = {
 // Sinónimos de más de una palabra: se buscan primero, como frase.
 const TIPO_SINONIMOS_FRASE = Object.keys(TIPO_SINONIMOS).filter((s) => s.includes(" "));
 
+// Sinónimos que además fijan dormitorios = 0 (si el texto no dice otra cosa).
+const MONOAMBIENTE = new Set(["monoambiente", "monoambientes", "mono"]);
+
 // Palabras de relleno que no aportan a la búsqueda por texto.
 const STOPWORDS = new Set([
   "en", "de", "con", "un", "una", "unos", "unas", "para", "cerca", "el", "la",
@@ -57,7 +65,7 @@ export function normaliza(s: string): string {
 }
 
 export interface ParsedQuery {
-  tipo?: Tipo;
+  tipo?: TipoAlta;
   dormitorios?: number;
   /** Palabras sueltas para buscar por columnas (todas deben aparecer). */
   palabras: string[];
@@ -67,7 +75,8 @@ export function parseSearchQuery(q: string): ParsedQuery {
   const norm = normaliza(q);
   if (!norm) return { palabras: [] };
 
-  let tipo: Tipo | undefined;
+  let tipo: TipoAlta | undefined;
+  let esMonoambiente = false;
   let resto = norm;
 
   // 1) tipo por frase ("local comercial") y luego por palabra.
@@ -83,6 +92,7 @@ export function parseSearchQuery(q: string): ParsedQuery {
       const canon = TIPO_SINONIMOS[token];
       if (canon) {
         tipo = canon;
+        esMonoambiente = MONOAMBIENTE.has(token);
         resto = resto.replace(new RegExp(`\\b${token}\\b`), " ");
         break;
       }
@@ -98,6 +108,7 @@ export function parseSearchQuery(q: string): ParsedQuery {
     if (n >= 0 && n <= 20) dormitorios = n;
     resto = resto.replace(dorm?.[0] ?? "", " ");
   }
+  if (esMonoambiente && dormitorios === undefined) dormitorios = 0;
 
   // 3) resto: palabras significativas (sin stopwords ni números sueltos).
   const palabras = resto

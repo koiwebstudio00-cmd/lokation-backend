@@ -7,6 +7,8 @@ export type ErrorCode =
   | "NOT_FOUND"
   | "CONFLICT"
   | "LIMIT_EXCEEDED"
+  // Faltan datos para publicar (formulario único): 422 con la lista de campos.
+  | "INCOMPLETE"
   | "RATE_LIMITED"
   | "INTERNAL";
 
@@ -17,6 +19,7 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   NOT_FOUND: 404,
   CONFLICT: 409,
   LIMIT_EXCEEDED: 422,
+  INCOMPLETE: 422,
   RATE_LIMITED: 429,
   INTERNAL: 500
 };

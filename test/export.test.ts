@@ -6,7 +6,8 @@ import {
   DB_AVAILABLE,
   seedTenantWithUsers,
   TEST_PASSWORD,
-  truncateAll
+  truncateAll,
+  completa
 } from "./helpers.js";
 
 type Agent = ReturnType<typeof request.agent>;
@@ -42,7 +43,7 @@ describe.runIf(DB_AVAILABLE)("Export (API keys)", () => {
     const prop = await agenteA.agent
       .post("/v1/properties")
       .set("x-csrf-token", agenteA.csrf)
-      .send({ titulo: "Depto céntrico", operacion: "venta", tipo: "departamento", precio: 80000 });
+      .send(completa({ titulo: "Depto céntrico", operacion: "venta", tipo: "departamento", precio: 80000 }));
     propId = prop.body.property.id;
     await agenteA.agent
       .patch(`/v1/properties/${propId}`)
@@ -156,7 +157,7 @@ describe.runIf(DB_AVAILABLE)("Export (API keys)", () => {
     const otra = await agenteA.agent
       .post("/v1/properties")
       .set("x-csrf-token", agenteA.csrf)
-      .send({ titulo: "Casa con patio", operacion: "venta", tipo: "casa", precio: 50000 });
+      .send(completa({ titulo: "Casa con patio", operacion: "venta", tipo: "casa", precio: 50000, zona: "Puerto" }));
     const otraId = otra.body.property.id as string;
     await agenteA.agent
       .patch(`/v1/properties/${otraId}`)
@@ -206,10 +207,10 @@ describe.runIf(DB_AVAILABLE)("Export (API keys)", () => {
       .set("x-api-key", keyA);
     expect(soloDisponibles.body.data).toEqual(["Balcarce"]);
 
-    // zonas para el filtro del sitio, espejo de ciudades (solo propId tiene zona)
+    // zonas para el filtro del sitio, espejo de ciudades
     const zonas = await request(app).get("/v1/export/zonas").set("x-api-key", keyA);
     expect(zonas.status).toBe(200);
-    expect(zonas.body.data).toEqual(["Centro"]);
+    expect(zonas.body.data).toEqual(["Centro", "Puerto"]);
 
     const zonasDisponibles = await request(app)
       .get("/v1/export/zonas?estado=disponible")

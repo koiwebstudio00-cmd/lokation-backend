@@ -9,10 +9,10 @@ export interface AnalyticsFilters {
   sellerId?: string;
   operacion?: "venta" | "alquiler" | "ambos";
   tipo?:
-    | "monoambiente"
     | "departamento"
     | "casa"
     | "duplex"
+    | "quinta"
     | "local_comercial"
     | "oficina"
     | "galpon"

@@ -28,6 +28,7 @@
 | 404 | `NOT_FOUND` | No existe o RLS lo oculta (indistinguible a propósito) |
 | 409 | `CONFLICT` | Estado ilegal, email o slug duplicado |
 | 422 | `LIMIT_EXCEEDED` | Límites fijos (ej. 20 fotos por propiedad) |
+| 422 | `INCOMPLETE` | Faltan datos para publicar una propiedad. `details` lista cada campo (`field` en snake_case, en el orden del formulario) |
 | 429 | `RATE_LIMITED` | Rate limit (login, endpoints públicos, export) |
 | 500 | `INTERNAL` | Error no manejado (sin detalles internos) |
 
@@ -73,17 +74,25 @@
 
 ## 6. Propiedades
 
-**Sin fricción (decisión de producto):** el agente registra la propiedad y queda visible en el sitio público de inmediato. **No hay flujo de aprobación** (borrador/revisión) — mismo comportamiento que el MVP de Lamelas. La tabla es la misma del MVP + `link_maps` opcional (link de Google Maps).
+**Formulario único** (plan en `docs/PLAN_FORM_UNICO_Y_PWA.md` del repo raíz). Una propiedad se puede guardar como **borrador** con título, operación, tipo y precio. Para publicarla (cualquier otro estado) tiene que estar completa según `properties/completitud.ts`; si no, `422 INCOMPLETE` con los campos que faltan. En una publicada, el guardado solo se bloquea si el cambio deja sin completar un obligatorio que antes tenía valor: lo que ya faltaba en propiedades viejas no impide editarlas. El inventario solo administrativo (`administrationOnly`, de Alquileres) no pide nada.
+
+Un borrador no lo ven el sitio, el export, el agente de IA ni el portal (RLS), y no genera eventos de webhooks: al publicarse se anuncia como `property.created`, y al volver a borrador solo se emite `property.estado_changed`.
 
 | Método | Ruta | Rol | Descripción |
 |---|---|---|---|
-| GET | `/properties` | miembros | Todas las del tenant. Filtros: `operacion, tipo, estado, vendedor, dormitorios` (mínimo), `q` (título/dirección). Orden `created_at desc`, paginado 24 |
+| GET | `/properties` | miembros | Todas las del tenant, cada una con `faltantes: string[]`. Filtros: `operacion, tipo, estado` (incluye `borrador`), `vendedor, dormitorios` (exacto; 4 = 4 o más; 0 = Monoambiente), `q`, `zona_revisar`. `tipo=monoambiente` = departamento con 0 dormitorios. Orden `created_at desc`, paginado 24 |
 | GET | `/properties/mine` | miembros | Las del usuario + contadores por estado |
-| POST | `/properties` | admin, agente | Alta rápida: `{ titulo, operacion, tipo, precio, moneda? }` (moneda default ARS) → nace `disponible` y ya visible públicamente |
-| GET | `/properties/:id` | miembros | Ficha completa con imágenes ordenadas (portada primero) |
-| PATCH | `/properties/:id` | dueño/admin | Cualquier campo opcional (descripción, dirección, zona, ciudad, ambientes, superficies, notas, `requisitos`, campos de alquiler `destino/plazo_contrato/plazo_otro/ajuste/ajuste_otro/indice_ajuste/indice_fijo_pct/expensas/mascotas/amoblado`, mapa `lat/lng/link_maps`...) |
+| POST | `/properties` | admin, agente | Alta: `{ titulo, operacion, tipo, precio, moneda?, estado? }` más, opcionalmente, cualquier campo del PATCH en el mismo pedido. `estado` default `disponible` (exige completitud); `borrador` alcanza con los cuatro mínimos |
+| GET | `/properties/:id` | miembros | Ficha completa con imágenes ordenadas (portada primero), `faltantes` y, para admin y agente, `datosInternos` |
+| PATCH | `/properties/:id` | dueño/admin | Cualquier campo opcional (ver abajo) |
 | DELETE | `/properties/:id` | dueño/admin | Borra fila + archivos de imágenes |
-| PATCH | `/properties/:id/estado` | dueño/admin | `{ estado: disponible\|reservado\|proximamente\|pausado\|vendida\|alquilada }` |
+| PATCH | `/properties/:id/estado` | dueño/admin | `{ estado }`. Salir de borrador exige completitud |
+
+**Campos editables** (alta y PATCH): descripción, dirección, `zona`, `ciudad`, `punto_referencia`, ambientes, `dormitorios` (0 = Monoambiente), baños, superficies, `notas`, `requisitos`, mapa `lat/lng/link_maps`; alquiler `destino`, `plazo_contrato` (+ `a_convenir`), `plazo_otro`, `ajuste` (+ `semestral`, `anual`), `ajuste_otro`, `indice_ajuste` (+ `casa_propia`, `otro`, `a_convenir`), `indice_otro`, `indice_fijo_pct`, `expensas`, `mascotas` (+ `a_convenir`), `amoblado` (+ `semiamoblado`), `precio_alquiler`, `moneda_alquiler`; formulario único `cochera`, `cochera_cubierta`, `ambientes_lista`, `medidas_lote`, `comodidades`, `servicios` (listas de etiquetas cerradas), `acepta_ninos`, `garantia`, `deposito`, `deposito_detalle`, `disponibilidad`, `disponible_desde` (`AAAA-MM-DD`).
+
+- **Tipos:** `departamento, casa, duplex, quinta, local_comercial, oficina, galpon, estacionamiento, terreno, otro`. `monoambiente` ya no es un tipo: si llega se guarda como departamento con 0 dormitorios.
+- **`user_id` (responsable):** solo admin puede mandar otro usuario, y tiene que ser un admin o agente activo del tenant (`400` si no; `403` si lo intenta un agente).
+- **`datos_internos`:** `{ llaves, visitas, garantia_detalle }`. Se guardan en `property_datos_internos`; nunca salen por el export, el sitio, el agente, el portal, los webhooks ni a `community`.
 
 ## 7. Imágenes
 
@@ -142,12 +151,14 @@ Para clientes que tienen su propio sitio web u otra plataforma y necesitan consu
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| GET | `/export/properties` | Propiedades del tenant. Filtros: `operacion, tipo, estado, zona, ciudad, precio_min, precio_max, ambientes, dormitorios_min, updated_since` (sync incremental). Orden: `sort=recent\|price-asc\|price-desc`. Paginado (`page`, `limit` máx. 100) |
+| GET | `/export/properties` | Propiedades del tenant, **nunca borradores**. Filtros: `operacion, tipo` (`monoambiente` = departamento con 0 dormitorios), `estado` (no acepta `borrador`), `zona, ciudad, precio_min, precio_max, ambientes, dormitorios_min, updated_since` (sync incremental). Orden: `sort=recent\|price-asc\|price-desc`. Paginado (`page`, `limit` máx. 100) |
 | GET | `/export/properties/:idOrSlug` | Ficha pública + galería (URLs absolutas). Resuelve por uuid o por `slug` |
 | GET | `/export/ciudades` | Ciudades con inventario, alfabéticas y sin repetir. Filtro opcional `estado` — puebla el selector del sitio sin traer el listado entero |
 | GET | `/export/site` | Datos de la inmobiliaria (nombre, logo, config de contacto) |
 
-`ambientes` y `dormitorios_min` son **mínimos** (`3` ⇒ 3 o más), criterio inmobiliario. Sin filtro `estado` se devuelve todo: cada sitio decide si muestra reservadas o vendidas. El orden lleva `id` como criterio secundario para que la paginación no duplique ni saltee filas.
+Incluye los campos públicos del formulario único (`cochera`, `ambientesLista`, `comodidades`, `servicios`, `aceptaNinos`, `garantia`, `deposito`, `disponibilidad`, etc.); nunca los datos internos.
+
+`ambientes` y `dormitorios_min` son **mínimos** (`3` ⇒ 3 o más), criterio inmobiliario. Sin filtro `estado` se devuelve todo menos borradores: cada sitio decide si muestra reservadas o vendidas. El orden lleva `id` como criterio secundario para que la paginación no duplique ni saltee filas.
 
 Cache: `s-maxage=60, stale-while-revalidate`. `updated_since` + webhooks (`property.published/updated/...`, ver `webhooks.md`) permiten a los clientes mantener réplicas sincronizadas sin polling agresivo. Estos mismos endpoints servirán al futuro sitio público propio de la plataforma.
 

@@ -9,7 +9,12 @@ import { Prisma } from "@prisma/client";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { parseSearchQuery, palabrasWhere } from "../../lib/search.js";
-import type { Tipo, Estado } from "../../lib/property-opciones.js";
+import type { TipoAlta, Estado } from "../../lib/property-opciones.js";
+
+// Los borradores nunca salen por el export, se pida el estado que se pida. La
+// RLS del contexto `public` también los oculta (defensa en profundidad); este
+// filtro es la primera barrera.
+const NO_BORRADOR = { not: "borrador" } as const;
 
 const EXPORT_PROPERTY_SELECT = {
   id: true,
@@ -46,6 +51,21 @@ const EXPORT_PROPERTY_SELECT = {
   amoblado: true,
   lat: true,
   lng: true,
+  // Formulario único: campos públicos. Lo interno (llaves, visitas, detalle de
+  // la garantía) está en otra tabla y no se lee acá.
+  indiceOtro: true,
+  cochera: true,
+  cocheraCubierta: true,
+  ambientesLista: true,
+  medidasLote: true,
+  comodidades: true,
+  servicios: true,
+  aceptaNinos: true,
+  garantia: true,
+  deposito: true,
+  depositoDetalle: true,
+  disponibilidad: true,
+  disponibleDesde: true,
   createdAt: true,
   updatedAt: true
 } satisfies Prisma.PropertySelect;
@@ -61,7 +81,7 @@ export type ExportSort = "recent" | "price-asc" | "price-desc";
 
 export interface ExportFilters {
   operacion?: "venta" | "alquiler";
-  tipo?: Tipo;
+  tipo?: TipoAlta;
   estado?: Estado;
   zona?: string;
   ciudad?: string;
@@ -86,12 +106,16 @@ function whereFrom(f: ExportFilters): Prisma.PropertyWhereInput {
   const parsed = f.q ? parseSearchQuery(f.q) : { palabras: [] as string[] };
   const tipo = f.tipo ?? parsed.tipo;
   const dormitorios = f.dormitorios ?? parsed.dormitorios;
+  // Dormitorios "Monoambiente" (0) sin tipo elegido = departamento con 0
+  // dormitorios. Con un tipo elegido se respeta el tipo.
+  const tipoFiltro = tipo ?? (dormitorios === 0 ? ("departamento" as const) : undefined);
   return {
     // "venta" trae venta+ambos; "alquiler" trae alquiler+ambos.
     ...(f.operacion ? { operacion: { in: [f.operacion, "ambos"] } } : {}),
-    ...(tipo ? { tipo } : {}),
-    // Sin filtro devuelve todo: cada sitio decide si muestra reservadas/vendidas.
-    ...(f.estado ? { estado: f.estado } : {}),
+    ...(tipoFiltro ? { tipo: tipoFiltro } : {}),
+    // Sin filtro devuelve todo menos borradores: cada sitio decide si muestra
+    // reservadas/vendidas.
+    estado: f.estado ?? NO_BORRADOR,
     ...(f.zona ? { zona: { contains: f.zona, mode: "insensitive" as const } } : {}),
     ...(f.ciudad ? { ciudad: { contains: f.ciudad, mode: "insensitive" as const } } : {}),
     ...(f.precioMin !== undefined || f.precioMax !== undefined
@@ -160,7 +184,7 @@ export async function listExportCiudades(
 ): Promise<string[]> {
   const rows = await runWithContext({ tenantId, rol: "public" }, (tx) =>
     tx.property.findMany({
-      where: { ciudad: { not: null }, ...(estado ? { estado } : {}) },
+      where: { ciudad: { not: null }, estado: estado ?? NO_BORRADOR },
       select: { ciudad: true },
       distinct: ["ciudad"]
     })
@@ -179,7 +203,7 @@ export async function listExportZonas(
 ): Promise<string[]> {
   const rows = await runWithContext({ tenantId, rol: "public" }, (tx) =>
     tx.property.findMany({
-      where: { zona: { not: null }, ...(estado ? { estado } : {}) },
+      where: { zona: { not: null }, estado: estado ?? NO_BORRADOR },
       select: { zona: true },
       distinct: ["zona"]
     })
@@ -194,12 +218,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export async function getExportProperty(tenantId: string, idOrSlug: string) {
   // La web pública referencia por slug; también se acepta el uuid.
-  const where: Prisma.PropertyWhereUniqueInput = UUID_RE.test(idOrSlug)
+  const where: Prisma.PropertyWhereInput = UUID_RE.test(idOrSlug)
     ? { id: idOrSlug }
     : { slug: idOrSlug };
   const property = await runWithContext({ tenantId, rol: "public" }, (tx) =>
-    tx.property.findUnique({
-      where,
+    tx.property.findFirst({
+      where: { ...where, estado: NO_BORRADOR },
       select: {
         ...EXPORT_PROPERTY_SELECT,
         images: {

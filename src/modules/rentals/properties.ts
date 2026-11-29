@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { runWithContext } from "../../lib/prisma.js";
-import { TIPOS } from "../../lib/property-opciones.js";
+import { TIPOS_FILTRO, tipoDeAlta } from "../../lib/property-opciones.js";
 import { ApiError } from "../../lib/errors.js";
 
 export const managedPropertyRoutes = Router();
@@ -29,7 +29,8 @@ managedPropertyRoutes.get("/rental-properties", async (req, res) => {
 managedPropertyRoutes.post("/rental-properties", async (req, res) => {
   // B-9: alta mínima (título, dirección y tipo). Por defecto no se publica en el sitio.
   const { publicar, ...body } = z.object({ titulo: z.string().trim().min(3).max(160), direccion: z.string().trim().min(3).max(300),
-    tipo: z.enum(TIPOS), publicar: z.boolean().default(false) }).strict().parse(req.body);
+    // `monoambiente` (pantallas viejas) se guarda como departamento.
+    tipo: z.enum(TIPOS_FILTRO).transform(tipoDeAlta), publicar: z.boolean().default(false) }).strict().parse(req.body);
   const auth = req.auth!;
   const property = await runWithContext(auth, tx => tx.property.create({ data: { ...body,
     tenantId: auth.tenantId!, userId: auth.userId, slug: `administracion-${randomUUID()}`,
