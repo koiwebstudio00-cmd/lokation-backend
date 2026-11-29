@@ -529,6 +529,10 @@ model RentalPerson {
   roles       RentalPersonRole[] @default([])
   createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt   DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  /// Plan 2 §2.2: eliminada (lógico). Sale de listas y buscadores.
+  deletedAt    DateTime?          @map("deleted_at") @db.Timestamptz(6)
+  deletedById  String?            @map("deleted_by_id") @db.Uuid
+  deleteReason String?            @map("delete_reason")
 
   tenant            Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   createdBy         User                     @relation("rentalPersonCreator", fields: [createdById], references: [id])
@@ -539,10 +543,27 @@ model RentalPerson {
   occupiedContracts RentalContract[]         @relation("rentalContractTenant")
   portalAccesses    RentalPortalAccess[]
   portalInvitations RentalPortalInvitation[]
+  notes             RentalPersonNote[]
 
   @@unique([id, tenantId])
   @@index([tenantId, nombre])
   @@map("rental_people")
+}
+
+/// Notas internas del equipo sobre una persona (plan 2 §3.5).
+model RentalPersonNote {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String       @map("tenant_id") @db.Uuid
+  personId    String       @map("person_id") @db.Uuid
+  authorId    String       @map("author_id") @db.Uuid
+  body        String
+  createdAt   DateTime     @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime     @default(dbgenerated("clock_timestamp()")) @map("updated_at") @db.Timestamptz(6)
+  deletedAt   DateTime?    @map("deleted_at") @db.Timestamptz(6)
+  deletedById String?      @map("deleted_by_id") @db.Uuid
+  person      RentalPerson @relation(fields: [personId, tenantId], references: [id, tenantId], onDelete: Cascade)
+
+  @@map("rental_person_notes")
 }
 
 /// Registro administrativo de un contrato. Un borrador no acredita firma ni

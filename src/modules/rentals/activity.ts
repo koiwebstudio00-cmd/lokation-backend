@@ -41,7 +41,7 @@ export async function recordActivity(tx: Tx, entry: { contractId?: string; prope
 export const activityTypes = {
   contrato: ["contrato", "condiciones", "ajuste", "garante", "pagador", "titularidad", "responsable", "servicio", "propiedad"],
   pagos: ["cobro", "cargo", "pago_propietario", "honorarios", "comprobante"],
-  personas: ["persona", "ficha_fiscal", "ficha_bancaria", "vinculo", "portal", "documento_persona"],
+  personas: ["persona", "ficha_fiscal", "ficha_bancaria", "vinculo", "portal", "documento_persona", "nota"],
   documentos: ["documento"],
   solicitudes: ["solicitud"]
 } as const;
