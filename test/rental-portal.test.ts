@@ -252,4 +252,48 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
     expect((await request(app).post("/v1/portal/portal-b/login")
       .send({ email: "compartido@portal.test", password: "contraseña-nueva-123" })).status).toBe(200);
   });
+
+  it("muestra la bandeja con código, último mensaje, no leídos y panel lateral (plan 2 §3.4)", async () => {
+    const path = "/v1/portal/portal-a/solicitudes";
+    const auth = "Bearer " + renterTokenA;
+    const created = await request(app).post(path).set("Authorization", auth).send({
+      contract_id: contractA, type: "reclamo", title: "Ruido en la medianera", body: "Desde anoche se escucha un golpeteo."
+    }).expect(201);
+    const id = created.body.item.id as string;
+    expect(created.body.item.code).toMatch(/^REC-\d{4}-\d{4}$/);
+    const inbox = async () => (await adminA.get("/v1/rental-requests?status=abiertas").expect(200)).body.data as
+      { id: string; code: string; requester: string; requester_id: string; unread: boolean; last_message: { body: string; fromClient: boolean } }[];
+    let row = (await inbox()).find((r) => r.id === id)!;
+    expect(row).toMatchObject({ code: created.body.item.code, requester_id: renterA, unread: true });
+    expect(row.last_message).toMatchObject({ body: "Desde anoche se escucha un golpeteo.", fromClient: true });
+    await adminA.post(`/v1/rental-requests/${id}/read`).set("x-csrf-token", csrfA).expect(204);
+    expect((await inbox()).find((r) => r.id === id)!.unread).toBe(false);
+    await adminA.post(`/v1/rental-requests/${id}/messages`).set("x-csrf-token", csrfA).send({ body: "Nota para el equipo", internal: true }).expect(204);
+    expect((await inbox()).find((r) => r.id === id)!.unread).toBe(false);
+    await request(app).post(`${path}/${id}/messages`).set("Authorization", auth).send({ body: "Sigue el ruido" }).expect(204);
+    row = (await inbox()).find((r) => r.id === id)!;
+    expect(row.unread).toBe(true);
+    // El portal no ve la nota interna como último mensaje.
+    const portalList = (await request(app).get(path).set("Authorization", auth).expect(200)).body.data as { id: string; last_message: { body: string } }[];
+    expect(portalList.find((r) => r.id === id)!.last_message.body).toBe("Sigue el ruido");
+
+    // Búsqueda por código y filtro por persona.
+    const byCode = (await adminA.get("/v1/rental-requests?q=" + encodeURIComponent(created.body.item.code)).expect(200)).body.data as { id: string }[];
+    expect(byCode.map((r) => r.id)).toEqual([id]);
+    const byPerson = (await adminA.get("/v1/rental-requests?person_id=" + renterA).expect(200)).body.data as { id: string }[];
+    expect(byPerson.map((r) => r.id)).toContain(id);
+
+    // Panel lateral: contactos, otras solicitudes y archivos.
+    const detail = (await adminA.get(`/v1/rental-requests/${id}`).expect(200)).body;
+    expect(detail.contacts.tenant.id).toBe(renterA);
+    expect(detail.contacts.owner.id).toBe(ownerA);
+    expect(detail.others).toBe(byPerson.length - 1);
+    expect(Array.isArray(detail.files)).toBe(true);
+    expect((await request(app).get(`${path}/${id}`).set("Authorization", auth).expect(200)).body.contacts).toBeUndefined();
+
+    // Aislamiento: otra inmobiliaria no la ve ni la marca como leída.
+    await adminB.get(`/v1/rental-requests/${id}`).expect(404);
+    await adminB.post(`/v1/rental-requests/${id}/read`).set("x-csrf-token", csrfB).expect(404);
+    expect(((await adminB.get("/v1/rental-requests?q=" + created.body.item.code).expect(200)).body.data as unknown[])).toHaveLength(0);
+  });
 });
