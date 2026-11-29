@@ -51,6 +51,10 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:?Configurar RESEND_API_KEY}
       EMAIL_FROM: ${EMAIL_FROM:?Configurar EMAIL_FROM}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      # Avisos push al celular (PWA). Opcionales: sin claves no se envían.
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:no-reply@localhost}
     volumes:
       - media_data:/app/storage
     depends_on:
