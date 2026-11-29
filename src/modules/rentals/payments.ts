@@ -22,7 +22,7 @@ import { runWithRentalContext } from "./management-context.js";
  */
 export const rentalPaymentRoutes = Router();
 rentalPaymentRoutes.use(
-  ["/rental-payments", "/rental-payment-batches", "/rental-payment-attachments", "/rental-settlements", "/rental-contracts/:id/payments"],
+  ["/rental-payments", "/rental-received", "/rental-payment-batches", "/rental-payment-attachments", "/rental-settlements", "/rental-contracts/:id/payments"],
   requireAuth, requireRole("admin", "agente"),
 );
 
@@ -164,6 +164,63 @@ rentalPaymentRoutes.post("/rental-payment-batches/:id/void", async (req, res) =>
   res.json({ batch });
 });
 
+/* ── Editar un cobro (plan 2 §3.3) ────────────────────────────────── */
+
+const editSchema = z.object({
+  paid_at: day.optional(),
+  method: z.enum(PAYMENT_METHODS).optional(),
+  reference: z.string().trim().max(160).nullable().optional(),
+  note: z.string().trim().max(1000).nullable().optional(),
+  payer_person_id: uuid.nullable().optional(),
+}).strict().refine((v) => Object.keys(v).length > 0, "No hay cambios para guardar.");
+
+/**
+ * Cambia fecha, medio, referencia, nota o quién pagó. El importe y los períodos
+ * no se editan (se revierte y se registra de nuevo). No se edita un cobro
+ * revertido ni uno cuyo período ya se pagó al propietario.
+ */
+export async function editBatch(tx: Tx, auth: AccessClaims, batchId: string, input: z.infer<typeof editSchema>) {
+  const found = await tx.rentalPaymentBatch.findUnique({ where: { id: batchId }, select: { voidedAt: true } });
+  if (!found) throw new ApiError("NOT_FOUND", "El cobro no existe.");
+  if (found.voidedAt) throw new ApiError("CONFLICT", "Un cobro revertido no se edita.");
+  // FOR UPDATE solo ve lotes vigentes (políticas de edición y reverso).
+  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_payment_batches WHERE id = ${batchId}::uuid FOR UPDATE`;
+  if (!rows.length) throw new ApiError("CONFLICT", "Un cobro revertido no se edita.");
+  const batch = await tx.rentalPaymentBatch.findUniqueOrThrow({ where: { id: batchId } });
+  if (batch.voidedAt) throw new ApiError("CONFLICT", "Un cobro revertido no se edita.");
+  const payments = await tx.rentalPayment.findMany({ where: { batchId, voidedAt: null }, select: { chargeId: true } });
+  const paidOut = await tx.rentalSettlement.findFirst({ where: { chargeId: { in: payments.map((p) => p.chargeId) }, status: "pagada" }, select: { id: true } });
+  if (paidOut) throw new ApiError("CONFLICT", "El período de este cobro ya se pagó al propietario: no se puede editar.");
+  const contract = await tx.rentalContract.findUniqueOrThrow({ where: { id: batch.contractId }, select: { tenantPersonId: true } });
+  let payer: string | undefined;
+  if (input.payer_person_id !== undefined) {
+    payer = input.payer_person_id ?? contract.tenantPersonId;
+    if (payer !== contract.tenantPersonId && !await tx.rentalPerson.findUnique({
+      where: { id: payer, ...(auth.rol === "agente" ? { createdById: auth.userId } : {}) }, select: { id: true },
+    })) throw new ApiError("NOT_FOUND", "La persona que pagó no está disponible.");
+  }
+  const data = {
+    ...(input.paid_at ? { paidAt: new Date(`${input.paid_at}T00:00:00Z`) } : {}),
+    ...(input.method ? { method: input.method } : {}),
+    ...(input.reference !== undefined ? { reference: input.reference || null } : {}),
+    ...(input.note !== undefined ? { note: input.note || null } : {}),
+    ...(payer ? { payerPersonId: payer } : {}),
+  };
+  // Una sola entrada en la actividad (la del lote), con los valores antes → después.
+  await tx.$executeRaw`SELECT set_config('rental.bulk', ${JSON.stringify({ table: "rental_payment_batches", action: "cobro.editado",
+    summary: `Editó el cobro de ${formatMoney(batch.currency, batch.amount)}` })}, true)`;
+  await tx.rentalPaymentBatch.update({ where: { id: batchId }, data });
+  await tx.rentalPayment.updateMany({ where: { batchId, voidedAt: null }, data });
+  return tx.rentalPaymentBatch.findUniqueOrThrow({ where: { id: batchId } });
+}
+
+rentalPaymentRoutes.patch("/rental-payment-batches/:id", async (req, res) => {
+  const id = uuid.parse(req.params.id);
+  const body = editSchema.parse(req.body ?? {});
+  const batch = await runWithRentalContext(context(req.auth!), (tx) => editBatch(tx, req.auth!, id, body));
+  res.json({ batch });
+});
+
 /* ── Comprobantes (B-6) ───────────────────────────────────────────── */
 
 const fileQuery = z.object({ name: z.string().trim().min(1).max(200), kind: z.enum(["comprobante", "factura"]).default("comprobante") });
@@ -251,13 +308,14 @@ const listQuery = z.object({
 type BatchRow = {
   id: string; paid_at: Date; amount: string; currency: string; method: string; reference: string | null; note: string | null;
   voided_at: Date | null; void_reason: string | null; created_at: Date; contract_id: string; property: string; tenant: string | null;
-  payer: string | null; payer_is_tenant: boolean; created_by: string | null; voided_by: string | null;
+  payer: string | null; payer_is_tenant: boolean; payer_person_id: string | null; owner: string | null;
+  created_by: string | null; voided_by: string | null;
   periods: { charge_id: string; period: string; concept: string; amount: string }[] | null;
   attachment: { id: string; name: string; mime: string; size: number } | null;
 };
 
 const batchSelect = Prisma.sql`SELECT b.id, b.paid_at, b.amount::text, b.currency::text, b.method, b.reference, b.note, b.voided_at, b.void_reason,
-    b.created_at, b.contract_id, p.titulo AS property, t.nombre AS tenant, py.nombre AS payer,
+    b.created_at, b.contract_id, p.titulo AS property, t.nombre AS tenant, py.nombre AS payer, b.payer_person_id, ow.nombre AS owner,
     (b.payer_person_id IS NULL OR b.payer_person_id = c.tenant_person_id) AS payer_is_tenant,
     u.nombre AS created_by, vu.nombre AS voided_by,
     (SELECT json_agg(json_build_object('charge_id', ch.id, 'period', ch.period, 'concept', ch.concept, 'amount', pm.amount::text) ORDER BY ch.period, ch.id)
@@ -266,12 +324,14 @@ const batchSelect = Prisma.sql`SELECT b.id, b.paid_at, b.amount::text, b.currenc
       WHERE a.batch_id = b.id ORDER BY a.created_at DESC LIMIT 1) AS attachment
   FROM rental_payment_batches b JOIN rental_contracts c ON c.id = b.contract_id JOIN properties p ON p.id = c.property_id
   LEFT JOIN rental_people t ON t.id = c.tenant_person_id LEFT JOIN rental_people py ON py.id = b.payer_person_id
+  LEFT JOIN rental_people ow ON ow.id = c.owner_person_id
   LEFT JOIN users u ON u.id = b.created_by_id LEFT JOIN users vu ON vu.id = b.voided_by_id`;
 
 function batchJson(r: BatchRow) {
   return { id: r.id, paidAt: r.paid_at, amount: r.amount, currency: r.currency, method: r.method, reference: r.reference, note: r.note,
     voidedAt: r.voided_at, voidReason: r.void_reason, createdAt: r.created_at, contractId: r.contract_id, property: r.property,
-    tenant: r.tenant, payer: r.payer_is_tenant ? null : r.payer, createdBy: r.created_by, voidedBy: r.voided_by,
+    tenant: r.tenant, owner: r.owner, payer: r.payer_is_tenant ? null : r.payer,
+    payerPersonId: r.payer_is_tenant ? null : r.payer_person_id, createdBy: r.created_by, voidedBy: r.voided_by,
     periods: r.periods ?? [], attachment: r.attachment };
 }
 
@@ -329,8 +389,125 @@ rentalPaymentRoutes.get("/rental-payment-batches/:id", async (req, res) => {
   res.json({ batch: batchJson(row) });
 });
 
+/**
+ * Búsqueda por nombre, propiedad o dirección; con 7 dígitos o más, también por
+ * DNI o CUIT exacto de las personas indicadas (plan 2 §3.3). El documento no
+ * se devuelve en la lista.
+ */
+function searchFilter(q: string, text: Prisma.Sql, people: Prisma.Sql[]) {
+  const like = Prisma.sql`${text} ILIKE ${"%" + q + "%"}`;
+  const digits = q.replace(/\D/g, "");
+  if (digits.length < 7) return like;
+  return Prisma.sql`(${like} OR EXISTS (SELECT FROM fic_profiles fp WHERE fp.person_id IN (${Prisma.join(people)})
+    AND (regexp_replace(coalesce(fp.dni, ''), '\\D', '', 'g') = ${digits} OR regexp_replace(coalesce(fp.cuit, ''), '\\D', '', 'g') = ${digits})))`;
+}
+
+const RECEIVED_STATES = ["cobrado", "parcial", "pendiente", "vencido", "revertido"] as const;
+const receivedQuery = z.object({
+  q: z.string().trim().max(120).optional(),
+  desde: day.optional(),
+  hasta: day.optional(),
+  medio: z.enum(PAYMENT_METHODS).optional(),
+  /** `por_cobrar`: todos los cargos con saldo (pendientes, parciales y vencidos). */
+  estado: z.enum([...RECEIVED_STATES, "por_cobrar"]).optional(),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(24),
+  formato: z.enum(["json", "csv"]).default("json"),
+});
+
+type ReceivedRow = {
+  kind: "cobro" | "cargo"; id: string; contract_id: string; date: Date; amount: string; total: string | null; currency: string;
+  method: string | null; status: (typeof RECEIVED_STATES)[number]; property: string; tenant: string | null; owner: string | null;
+  payer: string | null; periods: { charge_id: string; period: string; concept: string; amount: string }[] | null;
+  attachment: boolean;
+};
+
+/**
+ * Pagos → Recibidos (plan 2 §3.3): todo lo que entra a la inmobiliaria. Cada
+ * fila es un cobro registrado (cobrado o revertido) o un cargo con saldo
+ * (pendiente, parcial o vencido). Sin estado se muestran todos menos los
+ * revertidos. El rango de fechas aplica a la fecha de cobro o al vencimiento.
+ */
+rentalPaymentRoutes.get("/rental-received", async (req, res) => {
+  const q = receivedQuery.parse(req.query);
+  const today = rentalDay();
+  const people = (alias: string) => [Prisma.raw(`${alias}.tenant_person_id`), Prisma.raw(`${alias}.owner_person_id`)];
+  const batchWhere = [Prisma.sql`true`];
+  const chargeWhere = [Prisma.sql`ch.balance > 0`];
+  if (q.q) {
+    batchWhere.push(searchFilter(q.q, Prisma.sql`concat_ws(' ', p.titulo, p.direccion, t.nombre, o.nombre, py.nombre)`,
+      [...people("c"), Prisma.sql`b.payer_person_id`]));
+    chargeWhere.push(searchFilter(q.q, Prisma.sql`concat_ws(' ', p.titulo, p.direccion, t.nombre, o.nombre)`, people("c")));
+  }
+  if (q.desde) { batchWhere.push(Prisma.sql`b.paid_at >= ${q.desde}::date`); chargeWhere.push(Prisma.sql`ch.due_date >= ${q.desde}::date`); }
+  if (q.hasta) { batchWhere.push(Prisma.sql`b.paid_at <= ${q.hasta}::date`); chargeWhere.push(Prisma.sql`ch.due_date <= ${q.hasta}::date`); }
+  if (q.medio) { batchWhere.push(Prisma.sql`b.method = ${q.medio}`); chargeWhere.push(Prisma.sql`false`); }
+  const state = Prisma.sql`CASE WHEN ch.due_date < ${today}::date THEN 'vencido' WHEN ch.paid > 0 THEN 'parcial' ELSE 'pendiente' END`;
+  const union = Prisma.sql`
+    SELECT 'cobro' AS kind, b.id, b.contract_id, b.paid_at AS date, b.amount::text AS amount, NULL::text AS total, b.currency::text,
+      b.method, CASE WHEN b.voided_at IS NULL THEN 'cobrado' ELSE 'revertido' END AS status, p.titulo AS property,
+      t.nombre AS tenant, o.nombre AS owner,
+      CASE WHEN b.payer_person_id IS NULL OR b.payer_person_id = c.tenant_person_id THEN NULL ELSE py.nombre END AS payer,
+      (SELECT json_agg(json_build_object('charge_id', x.id, 'period', x.period, 'concept', x.concept, 'amount', pm.amount::text) ORDER BY x.period, x.id)
+        FROM rental_payments pm JOIN rental_charges x ON x.id = pm.charge_id WHERE pm.batch_id = b.id) AS periods,
+      EXISTS (SELECT FROM rental_payment_attachments a WHERE a.batch_id = b.id) AS attachment
+    FROM rental_payment_batches b JOIN rental_contracts c ON c.id = b.contract_id JOIN properties p ON p.id = c.property_id
+    LEFT JOIN rental_people t ON t.id = c.tenant_person_id LEFT JOIN rental_people o ON o.id = c.owner_person_id
+    LEFT JOIN rental_people py ON py.id = b.payer_person_id
+    WHERE ${Prisma.join(batchWhere, " AND ")}
+    UNION ALL
+    SELECT 'cargo', ch.id, ch.contract_id, ch.due_date, ch.balance::text, ch.amount::text, ch.currency::text, NULL, ${state},
+      p.titulo, t.nombre, o.nombre, NULL,
+      json_build_array(json_build_object('charge_id', ch.id, 'period', ch.period, 'concept', ch.concept, 'amount', ch.balance::text)),
+      false
+    FROM rental_charge_balances ch JOIN rental_contracts c ON c.id = ch.contract_id JOIN properties p ON p.id = c.property_id
+    LEFT JOIN rental_people t ON t.id = c.tenant_person_id LEFT JOIN rental_people o ON o.id = c.owner_person_id
+    WHERE ${Prisma.join(chargeWhere, " AND ")}`;
+  const shown = q.estado === "por_cobrar" ? Prisma.sql`kind = 'cargo'`
+    : q.estado ? Prisma.sql`status = ${q.estado}` : Prisma.sql`status <> 'revertido'`;
+  const limit = q.formato === "csv" ? 5000 : q.limit;
+  const result = await runWithRentalContext(context(req.auth!), async (tx) => {
+    const [rows, [count], totals] = await Promise.all([
+      tx.$queryRaw<ReceivedRow[]>`SELECT * FROM (${union}) r WHERE ${shown}
+        ORDER BY date DESC, kind DESC, id LIMIT ${limit} OFFSET ${q.formato === "csv" ? 0 : (q.page - 1) * q.limit}`,
+      tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM (${union}) r WHERE ${shown}`,
+      tx.$queryRaw<{ currency: string; collected: string; pending: string; overdue: number }[]>`SELECT currency,
+          coalesce(sum(amount::numeric) FILTER (WHERE status = 'cobrado'), 0)::text AS collected,
+          coalesce(sum(amount::numeric) FILTER (WHERE kind = 'cargo'), 0)::text AS pending,
+          count(*) FILTER (WHERE status = 'vencido')::int AS overdue
+        FROM (${union}) r WHERE ${shown} GROUP BY currency ORDER BY currency`,
+    ]);
+    return { rows, total: count!.n, totals };
+  });
+  if (q.formato === "csv") {
+    const cell = (v: string) => (/[";\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v);
+    const d = (v: Date | string) => new Date(v).toISOString().slice(0, 10).split("-").reverse().join("/");
+    const amount = (v: string) => new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(v));
+    const labels: Record<string, string> = { cobrado: "Cobrado", parcial: "Parcial", pendiente: "Pendiente", vencido: "Vencido", revertido: "Revertido" };
+    const header = ["Fecha", "Inquilino", "Pagó", "Propietario", "Propiedad", "Períodos", "Medio", "Moneda", "Importe", "Comprobante", "Estado"];
+    const lines = result.rows.map((r) => [d(r.date), r.tenant ?? "", r.payer ?? "", r.owner ?? "", r.property,
+      (r.periods ?? []).map((p) => d(p.period).slice(3)).join(", "), r.method ? (methodLabels[r.method as PaymentMethod] ?? r.method) : "",
+      r.currency, amount(r.amount), r.kind === "cobro" ? (r.attachment ? "Sí" : "No") : "", labels[r.status] ?? r.status]
+      .map((v) => cell(String(v))).join(";"));
+    res.set("Content-Type", "text/csv; charset=utf-8").set("Content-Disposition", 'attachment; filename="pagos-recibidos.csv"')
+      .send("\uFEFF" + [header.join(";"), ...lines].join("\r\n"));
+    return;
+  }
+  res.json({
+    data: result.rows.map((r) => ({ kind: r.kind, id: r.id, contractId: r.contract_id, date: r.date, amount: r.amount, total: r.total,
+      currency: r.currency, method: r.method, status: r.status, property: r.property, tenant: r.tenant, owner: r.owner, payer: r.payer,
+      periods: r.periods ?? [], attachment: r.attachment })),
+    totals: result.totals,
+    meta: { page: q.page, limit: q.limit, total: result.total },
+  });
+});
+
 const settlementQuery = z.object({
   mes: month.optional(),
+  q: z.string().trim().max(120).optional(),
+  desde: day.optional(),
+  hasta: day.optional(),
+  medio: z.enum(PAYMENT_METHODS).optional(),
   estado: z.enum(["preparada", "pagada", "cancelada"]).optional(),
   person_id: uuid.optional(),
   page: z.coerce.number().int().min(1).max(100000).default(1),
@@ -342,6 +519,12 @@ rentalPaymentRoutes.get("/rental-settlements", async (req, res) => {
   const filters = [Prisma.sql`true`];
   if (q.mes) filters.push(Prisma.sql`ch.period = ${`${q.mes}-01`}::date`);
   if (q.estado) filters.push(Prisma.sql`s.status = ${q.estado}`);
+  // Fecha: la del pago si se pagó; si no, la de preparación.
+  if (q.desde) filters.push(Prisma.sql`coalesce(s.paid_at, s.created_at::date) >= ${q.desde}::date`);
+  if (q.hasta) filters.push(Prisma.sql`coalesce(s.paid_at, s.created_at::date) <= ${q.hasta}::date`);
+  if (q.medio) filters.push(Prisma.sql`s.payment_method = ${q.medio}`);
+  if (q.q) filters.push(searchFilter(q.q, Prisma.sql`concat_ws(' ', p.titulo, p.direccion, o.nombre, t.nombre)`,
+    [Prisma.sql`c.owner_person_id`, Prisma.sql`c.tenant_person_id`]));
   // Ficha de persona → Pagos: liquidaciones del propietario del contrato o de un titular del inmueble.
   if (q.person_id) filters.push(Prisma.sql`(c.owner_person_id = ${q.person_id}::uuid OR EXISTS (SELECT FROM rental_owner_shares os
     JOIN rental_ownership_versions ov ON ov.id = os.version_id WHERE os.person_id = ${q.person_id}::uuid AND ov.property_id = c.property_id))`);
@@ -355,9 +538,11 @@ rentalPaymentRoutes.get("/rental-settlements", async (req, res) => {
             FROM rental_payment_attachments a WHERE a.settlement_id = s.id) AS attachments
         FROM rental_settlements s JOIN rental_charges ch ON ch.id = s.charge_id JOIN rental_contracts c ON c.id = s.contract_id
         JOIN properties p ON p.id = c.property_id LEFT JOIN rental_people o ON o.id = c.owner_person_id
+        LEFT JOIN rental_people t ON t.id = c.tenant_person_id
         WHERE ${where} ORDER BY ch.period DESC, s.created_at DESC, s.id LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`,
       tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM rental_settlements s JOIN rental_charges ch ON ch.id = s.charge_id
-        JOIN rental_contracts c ON c.id = s.contract_id WHERE ${where}`,
+        JOIN rental_contracts c ON c.id = s.contract_id JOIN properties p ON p.id = c.property_id
+        LEFT JOIN rental_people o ON o.id = c.owner_person_id LEFT JOIN rental_people t ON t.id = c.tenant_person_id WHERE ${where}`,
     ]);
     return { rows, total: count!.n };
   });
