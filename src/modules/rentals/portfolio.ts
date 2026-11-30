@@ -61,7 +61,7 @@ export const propertySummary = (
  LEFT JOIN LATERAL (SELECT user_id FROM rental_property_assignments WHERE property_id=p.id ORDER BY created_at DESC,id DESC LIMIT 1) assignment ON TRUE
  WHERE ${propertyScope(auth)} AND EXISTS(SELECT FROM rental_contracts history WHERE history.property_id=p.id)`;
 export async function owners(tx: Tx, id: string, day: string) {
-  return tx.$queryRaw`SELECT s.person_id,p.nombre,s.percentage::text,s.capacity,s.contact,v.effective_date,fp.modalidad FROM rental_owner_shares s
+  return tx.$queryRaw<{ person_id: string; nombre: string | null; percentage: string; capacity: string; contact: boolean; effective_date: Date; modalidad: string | null }[]>`SELECT s.person_id,p.nombre,s.percentage::text,s.capacity,s.contact,v.effective_date,fp.modalidad FROM rental_owner_shares s
  JOIN rental_ownership_versions v ON v.id=s.version_id LEFT JOIN rental_people p ON p.id=s.person_id LEFT JOIN fic_profiles fp ON fp.person_id=s.person_id
  WHERE v.id=(SELECT id FROM rental_ownership_versions WHERE property_id=${id}::uuid AND effective_date<=${day}::date ORDER BY effective_date DESC LIMIT 1) ORDER BY s.contact DESC,p.nombre`;
 }

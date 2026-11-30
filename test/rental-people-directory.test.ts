@@ -156,4 +156,27 @@ describe.runIf(DB_AVAILABLE)("Alquileres · personas", () => {
     expect((await adminA.get("rental-people?q=20-30111222-9").expect(200)).body.data.map((p: Person) => p.id)).toEqual([renter]);
     expect((await adminB.get("rental-people?q=30111222").expect(200)).body.data).toEqual([]);
   });
+
+  it("proyecta los contactos de los participantes y conserva el alcance de la ficha administrativa", async () => {
+    const db = adminDb();
+    await db.rentalPerson.update({ where: { id: sellerRenter }, data: { telefono: "381 555 1234" } });
+    await db.fic_profiles.create({ data: { tenant_id: a.tenant.id, person_id: sellerRenter, same_phone: true } });
+    await db.rentalPerson.update({ where: { id: guarantor }, data: { email: "garante@example.test" } });
+    await db.fic_profiles.upsert({ where: { person_id: guarantor },
+      create: { tenant_id: a.tenant.id, person_id: guarantor, whatsapp: "+5493815559999" }, update: { whatsapp: "+5493815559999" } });
+    await db.fic_payers.create({ data: { person_id: coOwner, tenant_id: a.tenant.id, contract_id: sellerContract, created_by: a.admin.id } });
+    const path = `rental-contracts/${sellerContract}`;
+    const contacts = (await sellerA.get(path).expect(200)).body.contract.contacts;
+    expect(contacts).toEqual(expect.arrayContaining([
+      { id: sellerRenter, email: null, telefono: "381 555 1234", whatsapp: "381 555 1234" },
+      { id: guarantor, email: "garante@example.test", telefono: null, whatsapp: null },
+      expect.objectContaining({ id: coOwner })
+    ]));
+    expect((await adminA.get(path).expect(200)).body.contract.contacts).toContainEqual(
+      { id: guarantor, email: "garante@example.test", telefono: null, whatsapp: "+5493815559999" });
+    const shared = (await adminA.get(`rental-contracts/${contract}`).expect(200)).body.contract.contacts;
+    expect(shared.map((p: { id: string }) => p.id).sort()).toEqual([owner, coOwner, renter].sort());
+    await peerA.get(path).expect(404);
+    await adminB.get(path).expect(404);
+  });
 });

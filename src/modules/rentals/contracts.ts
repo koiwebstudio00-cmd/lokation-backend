@@ -348,12 +348,21 @@ rentalContractRoutes.get("/rental-contracts/:id", async (req, res) => {
         (SELECT c.name FROM properties p JOIN rental_fee_categories c ON c.id = p.rental_fee_category_id WHERE p.id = ${contract.propertyId}::uuid) AS category`,
       tx.$queryRaw<{ deposit: string | null; deposit_currency: string | null }[]>`SELECT deposit::text, deposit_currency::text FROM rental_contracts WHERE id = ${id}::uuid`
     ]);
-    return { owners, guarantors, payer: payers[0] ?? null, responsible: responsible[0] ?? null, fee: fee[0] ?? null, deposit: deposit[0]?.deposit ?? null,
+    const participantIds = [owner.id, tenantPerson.id, ...owners.map(o => o.person_id), ...guarantors.map(g => g.id)];
+    if (payers[0]?.person_id) participantIds.push(payers[0].person_id);
+    // Email y teléfono son de la ficha de Alquileres. WhatsApp usa el perfil
+    // administrativo, visible para administración y quien cargó a la persona.
+    const contacts = await tx.$queryRaw<{ id: string; email: string | null; telefono: string | null; whatsapp: string | null }[]>`
+      SELECT p.id, p.email, p.telefono, CASE WHEN f.same_phone THEN p.telefono ELSE f.whatsapp END AS whatsapp
+      FROM rental_people p LEFT JOIN fic_profiles f ON f.person_id = p.id AND f.tenant_id = p.tenant_id
+        AND (${req.auth!.rol === "admin"} OR p.created_by_id = ${req.auth!.userId}::uuid)
+      WHERE p.tenant_id = ${contract.tenantId}::uuid AND p.id = ANY(${participantIds}::uuid[])`;
+    return { owners, guarantors, contacts, payer: payers[0] ?? null, responsible: responsible[0] ?? null, fee: fee[0] ?? null, deposit: deposit[0]?.deposit ?? null,
       depositCurrency: deposit[0]?.deposit_currency ?? null };
   });
   res.json({ contract: { ...record,...account, owner: party(owner), tenantPerson: party(tenantPerson),
     currentRent: adjustments[0]?.amount ?? contract.monthlyRent, currentRentSince: adjustments[0]?.effectivePeriod ?? contract.startDate,
-    owners: extra.owners, guarantors: extra.guarantors.map((g) => ({ id: g.id, nombre: g.nombre,
+    contacts: extra.contacts, owners: extra.owners, guarantors: extra.guarantors.map((g) => ({ id: g.id, nombre: g.nombre,
       canOpenProfile: req.auth!.rol === "admin" || g.created_by_id === req.auth!.userId })),
     // Sin pagador cargado, paga el inquilino.
     payer: extra.payer ?? { person_id: contract.tenantPersonId, nombre: tenantPerson.nombre, isTenant: true },
