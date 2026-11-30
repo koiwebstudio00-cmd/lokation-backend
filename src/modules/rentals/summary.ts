@@ -51,7 +51,7 @@ rentalSummaryRoutes.get("/rental-summary", async (req, res) => {
       FROM rental_charge_balances WHERE balance > 0 GROUP BY currency ORDER BY currency`;
     const [requests] = await tx.$queryRaw<{ open: number; urgent: number; awaiting: number }[]>`SELECT
         count(*)::int AS open, count(*) FILTER (WHERE priority = 'urgente')::int AS urgent,
-        count(*) FILTER (WHERE awaiting_team)::int AS awaiting
+        count(*) FILTER (WHERE follow_up <= ${day}::date)::int AS awaiting
       FROM rental_requests WHERE status NOT IN ('resuelta', 'cancelada')`;
     const charges = await tx.$queryRaw<{ id: string; contract_id: string; tenant: string | null; property: string; period: Date;
         due_date: Date; balance: string; amount: string; currency: string; concept: string; status: string }[]>`SELECT b.id, b.contract_id,
@@ -62,9 +62,9 @@ rentalSummaryRoutes.get("/rental-summary", async (req, res) => {
       WHERE b.balance > 0 ORDER BY (b.due_date < ${day}::date) DESC, b.due_date, b.id LIMIT 8`;
     const activeRequests = await tx.$queryRaw<{ id: string; number: number; type: string; title: string; property: string;
         priority: string; status: string; awaiting_team: boolean; created_at: Date }[]>`SELECT r.id, r.number, r.type, r.title,
-        p.titulo AS property, r.priority, r.status, r.awaiting_team, r.created_at
+        p.titulo AS property, r.priority, r.status, coalesce(r.follow_up <= ${day}::date,false) AS awaiting_team, r.created_at
       FROM rental_requests r JOIN properties p ON p.id = r.property_id WHERE r.status NOT IN ('resuelta', 'cancelada')
-      ORDER BY (r.priority = 'urgente') DESC, r.awaiting_team DESC, r.created_at LIMIT 5`;
+      ORDER BY (r.priority = 'urgente') DESC, r.follow_up ASC NULLS LAST, r.created_at LIMIT 5`;
     const series = await tx.$queryRaw<{ month: Date; currency: string; expected: string; collected: string }[]>`SELECT m.month, cur.currency,
         coalesce((SELECT sum(amount) FROM rental_charges WHERE currency::text = cur.currency AND period = m.month), 0)::text AS expected,
         coalesce((SELECT sum(pm.amount) FROM rental_payments pm JOIN rental_charges ch ON ch.id = pm.charge_id
@@ -134,10 +134,10 @@ rentalSummaryRoutes.get("/rental-summary", async (req, res) => {
         LEFT JOIN rental_people o ON o.id = c.owner_person_id LEFT JOIN rental_charges ch ON ch.id = s.charge_id
         WHERE s.status = 'preparada' ORDER BY s.created_at LIMIT 20)
       UNION ALL
-      (SELECT 'solicitud', r.id, r.contract_id, r.title, r.type, NULL, coalesce(r.last_message_at, r.created_at)::date, NULL, NULL
+      (SELECT 'solicitud', r.id, r.contract_id, r.title, r.type, NULL, r.follow_up, NULL, NULL
         FROM rental_requests r
-        WHERE r.awaiting_team AND r.status NOT IN ('resuelta', 'cancelada') AND coalesce(r.last_message_at, r.created_at) < now() - interval '24 hours'
-        ORDER BY coalesce(r.last_message_at, r.created_at) LIMIT 20)
+        WHERE r.follow_up <= ${day}::date AND r.status NOT IN ('resuelta', 'cancelada')
+        ORDER BY r.follow_up LIMIT 20)
     ) x ORDER BY date, kind, ref_id`;
     return { contracts: contracts!, occupancy: occupancy!, collected, receivable, requests: requests!, charges, activeRequests, series, methods, ending, upcoming: upcoming!, portfolio: portfolio!, todo };
   });

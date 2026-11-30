@@ -248,19 +248,6 @@ rentalPortalRoutes.get("/portal/:slug/contracts/:id", async (req, res) => {
   res.json(result);
 });
 
-rentalPortalRoutes.post("/portal/:slug/contracts/:id/inquiries", async (req, res) => {
-  const id = uuid.parse(req.params.id);
-  const body = z.object({ category: z.enum(["consulta", "reclamo"]), title: z.string().trim().min(5).max(160),
-    description: z.string().trim().min(10).max(5000) }).strict().parse(req.body);
-  const item = await runWithContext(portalCtx(req), async (tx) => {
-    const contract = await tx.rentalContract.findUnique({ where: { id }, select: { status: true } });
-    if (!contract) throw new ApiError("NOT_FOUND", "El contrato no está disponible.");
-    if (contract.status !== "vigente") throw new ApiError("CONFLICT", "Sólo se reciben consultas de contratos vigentes.");
-    return tx.rentalInquiry.create({ data: { tenantId: req.portal!.tenantId, contractId: id,
-      accountId: req.portal!.accountId, ...body } });
-  });
-  res.status(201).json({ item });
-});
 
 rentalPortalRoutes.get("/portal/:slug/documents/:id/download-ticket", async (req,res) => {
   const id = uuid.parse(req.params.id);

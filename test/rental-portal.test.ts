@@ -100,28 +100,32 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
         .set("Content-Type","application/octet-stream").send(data).expect(201);
       return file.body.id as string;
     };
-    const photo=await upload(true,"cocina.png",Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+cj+kAAAAASUVORK5CYII=","base64"));
+    const photo=await upload(false,"cocina.png",Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+cj+kAAAAASUVORK5CYII=","base64"));
     const pdf=await upload(false,"presupuesto.pdf",Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"));
-    const created = await request(app).post(path).set("Authorization", auth).send({
+    const created = await adminA.post("/v1/rental-requests").set("x-csrf-token",csrfA).send({ requested_by_person_id:renterA,
       contract_id: contractA, type: "reparacion", priority: "urgente",
       title: "Pérdida en la cocina", attachments:[photo], body: "Hay agua debajo de la pileta."
     }).expect(201);
     const id = created.body.item.id;
     const detail = "/v1/rental-requests/" + id;
-    const waiting = await adminA.get("/v1/rental-requests?awaiting_team=true").expect(200);
+    await adminA.patch(detail).set("x-csrf-token",csrfA).send({assignee_user_id:null, follow_up:"2020-01-01", next_step:"Coordinar visita"}).expect(204);
+    const due = await adminA.get("/v1/rental-requests?status=abiertas&view=hoy").expect(200);
+    expect(due.body.data.find((r:{id:string}) => r.id === id)?.next_step).toBe("Coordinar visita");
+    const waiting = await adminA.get("/v1/rental-requests?status=abiertas&view=sin_asignar").expect(200);
     expect(waiting.body.data.map((r: {id:string}) => r.id)).toContain(id);
     await adminB.get(detail).expect(404);
     await adminA.post(detail + "/messages").set("x-csrf-token",csrfA).send({body:"Presupuesto interno",internal:true}).expect(204);
     await adminA.post(detail + "/messages").set("x-csrf-token",csrfA).send({body:"El técnico va mañana.",attachments:[pdf]}).expect(204);
     const reply = await request(app).get(path+"/"+id).set("Authorization", auth).expect(200);
-    expect(reply.body.messages.map((m:{body:string})=>m.body)).toEqual(["Hay agua debajo de la pileta.","El técnico va mañana."]);
-    expect(reply.body.messages[0].attachments[0].id).toBe(photo);
+    expect(reply.body.messages.map((m:{body:string})=>m.body)).toEqual(["El técnico va mañana."]);
+    expect(reply.body.item.description).toBe("Hay agua debajo de la pileta.");
+    await request(app).get(path+"/archivos/"+photo+"/ticket").set("Authorization",auth).expect(404);
     const ticket=await request(app).get(path+"/archivos/"+pdf+"/ticket").set("Authorization",auth).expect(200);
     const download=new URL(ticket.body.url);
     await request(app).get(download.pathname+download.search).expect(200);
     await adminB.get("/v1/rental-requests/archivos/"+pdf+"/ticket").expect(404);
     expect(reply.body.item.status).toBe("en_curso");
-    await adminA.patch(detail).set("x-csrf-token",csrfA).send({status:"resuelta"}).expect(204);
+    await adminA.patch(detail).set("x-csrf-token",csrfA).send({status:"resuelta",reason:"Reparación comprobada"}).expect(204);
     for(const agent of [adminA,adminB]){
       for(const route of ["rental-summary","rental-charges"]){
         await agent.get("/v1/"+route).expect(200);
@@ -130,7 +134,7 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
     const phone=await adminA.post("/v1/rental-requests").set("x-csrf-token",csrfA).send({contract_id:contractA,requested_by_person_id:renterA,type:"consulta",title:"Consulta telefónica",body:"Recibimos tu consulta"}).expect(201);
     await request(app).get(path+"/"+phone.body.item.id).set("Authorization",auth).expect(200);
     await request(app).get(path+"/"+phone.body.item.id).set("Authorization","Bearer "+ownerTokenA).expect(404);
-    await request(app).post(path+"/"+phone.body.item.id+"/messages").set("Authorization",auth).send({body:"Gracias por el aviso"}).expect(204);
+    await request(app).post(path+"/"+phone.body.item.id+"/messages").set("Authorization",auth).send({body:"Gracias por el aviso"}).expect(404);
     const {issueRentalCharges}=await import("../src/modules/rentals/billing.worker.js");
     expect(await issueRentalCharges("2026-10-01")).toBe(2);
     expect(await issueRentalCharges("2026-10-01")).toBe(0);
@@ -159,22 +163,10 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
       .set("Authorization", `Bearer ${ownerTokenA}`)).status).toBe(404);
   });
 
-  it("recibe una consulta del inquilino y permite responderla sólo al administrador del tenant", async () => {
-    const created = await request(app).post(`/v1/portal/portal-a/contracts/${contractA}/inquiries`)
-      .set("Authorization", `Bearer ${renterTokenA}`).send({ category: "reclamo",
-        title: "Problema con el pago", description: "No veo el pago de septiembre en mi contrato." });
-    expect(created.status).toBe(201);
-    const listed = await adminA.get("/v1/rental-inquiries");
-    expect(listed.body.data.some((item: { id: string }) => item.id === created.body.item.id)).toBe(true);
-    expect((await adminB.get("/v1/rental-inquiries")).body.data).toHaveLength(0);
-    const answered = await adminA.post(`/v1/rental-inquiries/${created.body.item.id}/respond`)
-      .set("x-csrf-token", csrfA).send({ status: "resuelta", response: "El pago ya figura informado." });
-    expect(answered.status).toBe(200);
-    const detail = await request(app).get(`/v1/portal/portal-a/contracts/${contractA}`)
-      .set("Authorization", `Bearer ${renterTokenA}`);
-    expect(detail.body.inquiries[0].response).toBe("El pago ya figura informado.");
-    expect((await request(app).get(`/v1/portal/portal-a/contracts/${contractA}`)
-      .set("Authorization", `Bearer ${ownerTokenA}`)).body.inquiries).toHaveLength(0);
+  it("acepta nuevas solicitudes únicamente desde el equipo", async () => {
+    for (const path of ["/v1/portal/portal-a/solicitudes", `/v1/portal/portal-a/contracts/${contractA}/inquiries`]) {
+      await request(app).post(path).set("Authorization","Bearer "+renterTokenA).send({}).expect(404);
+    }
   });
 
   it("guarda un PDF privado y respeta la visibilidad por contrato y rol", async () => {
@@ -253,30 +245,49 @@ describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
       .send({ email: "compartido@portal.test", password: "contraseña-nueva-123" })).status).toBe(200);
   });
 
-  it("muestra la bandeja con código, último mensaje, no leídos y panel lateral (plan 2 §3.4)", async () => {
+  it("registra trabajos, selección y gastos sin exponerlos en el portal", async () => {
     const path = "/v1/portal/portal-a/solicitudes";
     const auth = "Bearer " + renterTokenA;
-    const created = await request(app).post(path).set("Authorization", auth).send({
+    const created = await adminA.post("/v1/rental-requests").set("x-csrf-token",csrfA).send({ requested_by_person_id:renterA,
       contract_id: contractA, type: "reclamo", title: "Ruido en la medianera", body: "Desde anoche se escucha un golpeteo."
     }).expect(201);
     const id = created.body.item.id as string;
     expect(created.body.item.code).toMatch(/^REC-\d{4}-\d{4}$/);
     const inbox = async () => (await adminA.get("/v1/rental-requests?status=abiertas").expect(200)).body.data as
       { id: string; code: string; requester: string; requester_id: string; unread: boolean; last_message: { body: string; fromClient: boolean } }[];
-    let row = (await inbox()).find((r) => r.id === id)!;
-    expect(row).toMatchObject({ code: created.body.item.code, requester_id: renterA, unread: true });
-    expect(row.last_message).toMatchObject({ body: "Desde anoche se escucha un golpeteo.", fromClient: true });
-    await adminA.post(`/v1/rental-requests/${id}/read`).set("x-csrf-token", csrfA).expect(204);
-    expect((await inbox()).find((r) => r.id === id)!.unread).toBe(false);
-    await adminA.post(`/v1/rental-requests/${id}/messages`).set("x-csrf-token", csrfA).send({ body: "Nota para el equipo", internal: true }).expect(204);
-    expect((await inbox()).find((r) => r.id === id)!.unread).toBe(false);
-    await request(app).post(`${path}/${id}/messages`).set("Authorization", auth).send({ body: "Sigue el ruido" }).expect(204);
-    row = (await inbox()).find((r) => r.id === id)!;
-    expect(row.unread).toBe(true);
-    // El portal no ve la nota interna como último mensaje.
-    const portalList = (await request(app).get(path).set("Authorization", auth).expect(200)).body.data as { id: string; last_message: { body: string } }[];
-    expect(portalList.find((r) => r.id === id)!.last_message.body).toBe("Sigue el ruido");
-
+    const row = (await inbox()).find(r => r.id === id)!;
+    expect(row).toMatchObject({code:created.body.item.code, requester_id:renterA, unread:false});
+    const pathStaff = "/v1/rental-requests/"+id;
+    const add = (section:string, body:string, extra:Record<string,unknown>={}) =>
+      adminA.post(pathStaff+"/entries").set("x-csrf-token",csrfA).send({section, body, operation_id:crypto.randomUUID(), ...extra});
+    const rows = async () => (await adminA.get(pathStaff).expect(200)).body.messages as {
+      id:string; body:string; entry:{section:string; quote_id?:string; amount?:string; currency?:string};
+    }[];
+    await add("trabajo","Pintar").expect(204);
+    const work_id = (await rows()).find(m => m.entry.section==="trabajo")!.id;
+    const amount = {work_id, amount:"100.50", provider:"Pinturas A", payer:"propietario"};
+    await add("presupuesto","Dos manos", amount).expect(204);
+    await add("presupuesto","Tres manos",{...amount,provider:"Pinturas B"}).expect(204);
+    const quotes = (await rows()).filter(m => m.entry.section==="presupuesto");
+    expect(quotes).toHaveLength(2);
+    expect(quotes[0]!.entry.currency).toBe("ARS");
+    for (const quote of quotes) await add("seleccion","Elección registrada",{work_id,quote_id:quote.id}).expect(204);
+    await add("gasto","Selección anterior",{...amount,quote_id:quotes[0]!.id}).expect(409);
+    const expense = {...amount, amount:"120.75", quote_id:quotes[1]!.id, operation_id:crypto.randomUUID()};
+    await add("gasto","Factura final",expense).expect(204);
+    await add("gasto","Factura final",expense).expect(204);
+    expect((await rows()).filter(m => m.entry.section==="gasto")).toHaveLength(1);
+    expect((await rows()).filter(m => m.entry.section==="seleccion")).toHaveLength(2);
+    await add("presupuesto","Cambiar válvula",{amount:"2500",provider:"Sanitarios",payer:"por_definir",date:"2026-11-25"}).expect(204);
+    const initialQuote = (await rows()).find(m => m.body === "Cambiar válvula" && m.entry.section === "presupuesto");
+    expect(initialQuote?.entry).toMatchObject({work_id:expect.any(String),date:"2026-11-25",amount:"2500",currency:"ARS"});
+    await add("nota","Solo para el equipo").expect(204);
+    await add("avance","Se terminó el trabajo",{shared:true,status:"resuelta"}).expect(204);
+    await add("nota","Caso cerrado").expect(409);
+    await adminA.patch(pathStaff).set("x-csrf-token",csrfA).send({status:"en_curso"}).expect(204);
+    await adminB.post(pathStaff+"/entries").set("x-csrf-token",csrfB).send({section:"trabajo",body:"Otro",operation_id:crypto.randomUUID()}).expect(404);
+    const visible = await request(app).get(path+"/"+id).set("Authorization",auth).expect(200);
+    expect(visible.body.messages.map((m:{body:string})=>m.body)).toEqual(["Se terminó el trabajo","Estado: En gestión"]);
     // Búsqueda por código y filtro por persona.
     const byCode = (await adminA.get("/v1/rental-requests?q=" + encodeURIComponent(created.body.item.code)).expect(200)).body.data as { id: string }[];
     expect(byCode.map((r) => r.id)).toEqual([id]);

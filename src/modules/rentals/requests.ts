@@ -68,6 +68,7 @@ async function append(
   ctx: ReturnType<typeof context>,
   id: string,
   input: Message,
+  entry?: Record<string, unknown>,
 ) {
   if (!input.body && !input.attachments.length)
     throw new ApiError(
@@ -78,8 +79,8 @@ async function append(
     throw new ApiError("FORBIDDEN", "Operación reservada al equipo.");
   const [row] = await tx.$queryRaw<
     { id: string }[]
-  >`INSERT INTO rental_request_messages(tenant_id,request_id,author_user_id,author_account_id,body,internal)
-    VALUES(${ctx.tenantId}::uuid,${id}::uuid,${ctx.rol === "portal" ? null : ctx.userId}::uuid,${ctx.rol === "portal" ? ctx.userId : null}::uuid,${input.body},${input.internal}) RETURNING id`;
+  >`INSERT INTO rental_request_messages(tenant_id,request_id,author_user_id,author_account_id,body,internal,event,created_at,kind)
+    VALUES(${ctx.tenantId}::uuid,${id}::uuid,${ctx.rol === "portal" ? null : ctx.userId}::uuid,${ctx.rol === "portal" ? ctx.userId : null}::uuid,${input.body},${input.internal},${entry ? JSON.stringify(entry) : null}::jsonb,clock_timestamp(),${entry && entry.section !== "pedido" ? "evento" : "mensaje"}) RETURNING id`;
   for (const file of input.attachments) {
     const attached =
       await tx.$executeRaw`WITH upload AS (DELETE FROM rental_request_uploads WHERE id=${file}::uuid RETURNING *)
@@ -102,12 +103,12 @@ async function notify(email: string | null | undefined, item: Item) {
     await sendMail({
       to: email,
       subject: `Solicitud ${item.code} · ${item.title}`,
-      text: "Tenés un mensaje nuevo en tu solicitud de alquiler.",
+      text: "Se actualizó tu solicitud de alquiler.",
     });
 }
 // Plan 2 §3.4: la conversación es con el inquilino. Si la cargó el equipo sin
 // indicar quién la pidió, se muestra el inquilino del contrato.
-const requester = Prisma.sql`coalesce((SELECT nombre FROM rental_people WHERE id=r.requested_by_person_id),(SELECT person.nombre FROM rental_portal_accesses a JOIN rental_people person ON person.id=a.person_id WHERE a.tenant_id=r.tenant_id AND a.account_id=r.portal_account_id ORDER BY a.active DESC,a.created_at DESC LIMIT 1),(SELECT t.nombre FROM rental_contracts c JOIN rental_people t ON t.id=c.tenant_person_id WHERE c.id=r.contract_id),(SELECT u.nombre FROM users u WHERE u.id=r.created_by_user_id),CASE WHEN r.portal_account_id IS NULL THEN 'Equipo' ELSE 'Cliente' END)`;
+const requester = Prisma.sql`coalesce((SELECT nombre FROM rental_people WHERE id=r.requested_by_person_id),(SELECT person.nombre FROM rental_portal_accesses a JOIN rental_people person ON person.id=a.person_id WHERE a.tenant_id=r.tenant_id AND a.account_id=r.portal_account_id ORDER BY a.active DESC,a.created_at DESC LIMIT 1),CASE WHEN r.portal_account_id IS NULL THEN 'Sin identificar' ELSE 'Cliente' END)`;
 const listQuery = z.object({
   status: z.union([statuses, z.literal("abiertas")]).optional(),
   type: kinds.optional(),
@@ -115,6 +116,7 @@ const listQuery = z.object({
   property_id: uuid.optional(),
   contract_id: uuid.optional(),
   assignee: z.union([uuid, z.literal("mias")]).optional(),
+  view: z.enum(["hoy", "sin_asignar"]).optional(),
   awaiting_team: z.enum(["true", "false"]).optional(),
   /** Plan 2 §3.4: solicitudes de una persona (quien la pidió o el inquilino del contrato). */
   person_id: uuid.optional(),
@@ -144,6 +146,9 @@ requestRoutes.get(prefix, async (req, res) => {
     filters.push(
       Prisma.sql`r.assignee_user_id=${q.assignee === "mias" ? ctx.userId : q.assignee}::uuid`,
     );
+  if (q.view && ctx.rol === "portal") throw missing();
+  if (q.view === "hoy") filters.push(Prisma.sql`r.follow_up <= (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date`);
+  if (q.view === "sin_asignar") filters.push(Prisma.sql`r.assignee_user_id IS NULL`);
   if (q.awaiting_team)
     filters.push(Prisma.sql`r.awaiting_team=${q.awaiting_team === "true"}`);
   // Nombre de quien la pidió o del inquilino, DNI o CUIT, propiedad (título o
@@ -176,14 +181,16 @@ requestRoutes.get(prefix, async (req, res) => {
     const data =
       await tx.$queryRaw`SELECT r.id,r.number,r.code,r.title,r.type,r.priority,r.status,r.property_id,r.contract_id,p.titulo AS property,
      ${requester} AS requester,${requesterId} AS requester_id,r.last_message_at,r.awaiting_team,r.created_at,
+     ${staff ? Prisma.sql`r.next_step,r.follow_up::text,` : Prisma.empty}
      ${last} AS last_message,${unread} AS unread,
      ${staff ? Prisma.sql`(SELECT u.nombre FROM users u WHERE u.id=r.assignee_user_id)` : Prisma.sql`NULL::text`} AS assignee
-     ${from} ORDER BY r.awaiting_team DESC,r.last_message_at DESC,r.id LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`;
+     ${from} ORDER BY r.last_message_at DESC,r.id LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`;
     return { data, meta: { total: count!.total, page: q.page, limit: q.limit } };
   });
   res.json(result);
 });
 const create = message.extend({
+  body: z.string().trim().min(1).max(5000),
   requested_by_person_id: uuid.optional(),
   property_id: uuid.optional(),
   contract_id: uuid.optional(),
@@ -191,17 +198,14 @@ const create = message.extend({
   type: kinds,
   priority: priorities.default("normal"),
 });
-requestRoutes.post(prefix, async (req, res) => {
+requestRoutes.post(prefix[0]!, async (req, res) => {
   const input = create.parse(req.body),
-    ctx = context(req),
-    portal = ctx.rol === "portal";
+    ctx = context(req);
   const result = await runWithRentalContext(ctx, async (tx) => {
     const contract = input.contract_id
       ? await tx.rentalContract.findUnique({ where: { id: input.contract_id } })
       : null;
-    if ((portal || input.contract_id) && !contract) throw missing();
-    if (portal && contract?.status !== "vigente")
-      throw new ApiError("CONFLICT", "El contrato debe estar vigente.");
+    if (input.contract_id && !contract) throw missing();
     const propertyId = contract?.propertyId ?? input.property_id;
     if (!propertyId || (input.property_id && input.property_id !== propertyId))
       throw missing();
@@ -213,9 +217,7 @@ requestRoutes.post(prefix, async (req, res) => {
       select: { id: true },
     });
     if (!property) throw missing();
-    const person = portal
-      ? null
-      : (input.requested_by_person_id ?? contract?.tenantPersonId ?? null);
+    const person = input.requested_by_person_id ?? null;
     if (
       person &&
       !(await tx.rentalPerson.findFirst({
@@ -233,9 +235,9 @@ requestRoutes.post(prefix, async (req, res) => {
       throw missing();
     const [item] = await tx.$queryRaw<
       Item[]
-    >`INSERT INTO rental_requests(tenant_id,property_id,contract_id,title,type,priority,created_by_user_id,portal_account_id,requested_by_person_id)
-   VALUES(${ctx.tenantId}::uuid,${propertyId}::uuid,${contract?.id ?? null}::uuid,${input.title},${input.type},${input.priority},${portal ? null : ctx.userId}::uuid,${portal ? ctx.userId : null}::uuid,${person}::uuid) RETURNING *`;
-    const email = await append(tx, ctx, item!.id, input);
+    >`INSERT INTO rental_requests(tenant_id,property_id,contract_id,title,description,type,priority,created_by_user_id,requested_by_person_id)
+   VALUES(${ctx.tenantId}::uuid,${propertyId}::uuid,${contract?.id ?? null}::uuid,${input.title},${input.body},${input.type},${input.priority},${ctx.userId}::uuid,${person}::uuid) RETURNING *`;
+    const email = await append(tx, ctx, item!.id, { ...input, internal: true }, { section: "pedido" });
     return { item: item!, email };
   });
   await notify(result.email, result.item);
@@ -249,14 +251,15 @@ requestRoutes.get(paths("/:id"), async (req, res) => {
   const result = await runWithRentalContext(ctx, async (tx) => {
     const columns =
       ctx.rol === "portal"
-        ? Prisma.sql`r.id,r.title,r.number,r.code,r.type,r.priority,r.status,r.property_id,r.contract_id,r.created_at`
-        : Prisma.sql`r.*,(SELECT u.nombre FROM users u WHERE u.id=r.assignee_user_id) AS assignee`;
+        ? Prisma.sql`r.id,r.title,r.description,r.number,r.code,r.type,r.priority,r.status,r.property_id,r.contract_id,r.created_at`
+        : Prisma.sql`r.*,r.follow_up::text AS follow_up,(SELECT nombre FROM users WHERE id=r.created_by_user_id) AS registered_by,(SELECT u.nombre FROM users u WHERE u.id=r.assignee_user_id) AS assignee`;
     const [item] = await tx.$queryRaw<
       Item[]
     >`SELECT ${columns},${requester} AS requester,p.titulo AS property FROM rental_requests r JOIN properties p ON p.id=r.property_id WHERE r.id=${id}::uuid`;
     if (!item) throw missing();
     const messages =
       await tx.$queryRaw`SELECT m.id,m.kind,m.body,m.internal,m.created_at,
+   ${ctx.rol === "portal" ? Prisma.sql`jsonb_build_object('section',m.event->>'section')` : Prisma.sql`m.event`} AS entry,
    CASE WHEN m.author_account_id IS NOT NULL THEN ${requester} ELSE coalesce((SELECT nombre FROM users WHERE id=m.author_user_id),'Equipo') END AS author,
    CASE WHEN m.author_account_id IS NOT NULL THEN (SELECT CASE WHEN a.person_id=c.tenant_person_id THEN 'Inquilino' ELSE 'Propietario' END FROM rental_portal_accesses a JOIN rental_contracts c ON c.id=r.contract_id WHERE a.tenant_id=r.tenant_id AND a.account_id=m.author_account_id AND a.person_id IN(c.tenant_person_id,c.owner_person_id) LIMIT 1) END AS role,
    coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'nombre',a.original_name,'mime',a.mime,'size',a.size) ORDER BY a.created_at)
@@ -267,8 +270,8 @@ requestRoutes.get(paths("/:id"), async (req, res) => {
     // propietario, otras solicitudes de la persona y archivos que envió.
     const [people] = await tx.$queryRaw<{ requester_id: string | null; tenant: unknown; owner: unknown }[]>`
       SELECT ${requesterId} AS requester_id,
-        (SELECT jsonb_build_object('id',t.id,'nombre',t.nombre,'telefono',t.telefono,'email',t.email) FROM rental_people t WHERE t.id=${requesterId}) AS tenant,
-        (SELECT jsonb_build_object('id',o.id,'nombre',o.nombre,'telefono',o.telefono,'email',o.email)
+        (SELECT jsonb_build_object('id',t.id,'nombre',t.nombre,'telefono',t.telefono,'whatsapp',(SELECT CASE WHEN f.same_phone THEN t.telefono ELSE f.whatsapp END FROM fic_profiles f WHERE f.person_id=t.id AND f.tenant_id=r.tenant_id AND (${ctx.rol === "admin"} OR t.created_by_id=${ctx.userId}::uuid)),'email',t.email) FROM rental_people t JOIN rental_contracts c ON c.tenant_person_id=t.id WHERE c.id=r.contract_id) AS tenant,
+        (SELECT jsonb_build_object('id',o.id,'nombre',o.nombre,'telefono',o.telefono,'whatsapp',(SELECT CASE WHEN f.same_phone THEN o.telefono ELSE f.whatsapp END FROM fic_profiles f WHERE f.person_id=o.id AND f.tenant_id=r.tenant_id AND (${ctx.rol === "admin"} OR o.created_by_id=${ctx.userId}::uuid)),'email',o.email)
           FROM rental_contracts c JOIN rental_people o ON o.id=c.owner_person_id WHERE c.id=r.contract_id) AS owner
       FROM rental_requests r WHERE r.id=${id}::uuid`;
     const [others] = people?.requester_id
@@ -295,7 +298,7 @@ requestRoutes.post("/rental-requests/:id/read", async (req, res) => {
   });
   res.sendStatus(204);
 });
-requestRoutes.post(paths("/:id/messages"), async (req, res) => {
+requestRoutes.post("/rental-requests/:id/messages", async (req, res) => {
   const id = uuid.parse(req.params.id),
     input = message.parse(req.body),
     ctx = context(req);
@@ -311,9 +314,73 @@ requestRoutes.post(paths("/:id/messages"), async (req, res) => {
   await notify(result.email, result.item);
   res.sendStatus(204);
 });
+const amountFields = z.object({
+  work_id: uuid.optional(), date: z.string().date().optional(), amount: z.string().regex(/^\d{1,12}(\.\d{1,2})?$/).refine(v => Number(v) > 0),
+  currency: z.enum(["ARS","USD"]).default("ARS"), provider: z.string().trim().min(1).max(160),
+  payer: z.enum(["por_definir","inquilino","propietario","inmobiliaria"]),
+});
+const entryType = z.discriminatedUnion("section", [
+  z.object({ section: z.literal("nota") }),
+  z.object({ section: z.literal("informacion") }),
+  z.object({ section: z.literal("avance"), shared: z.boolean().default(false), status: statuses.optional(),
+    next_step: z.string().trim().min(1).max(500).optional(), follow_up: z.string().date().optional() }),
+  z.object({ section: z.literal("trabajo") }),
+  amountFields.extend({ section: z.literal("presupuesto") }),
+  amountFields.extend({ section: z.literal("gasto"), quote_id: uuid.optional() }),
+  z.object({ section: z.literal("seleccion"), work_id: uuid, quote_id: uuid }),
+]);
+requestRoutes.post("/rental-requests/:id/entries", async (req, res) => {
+  const id = uuid.parse(req.params.id), ctx = context(req);
+  const entry = entryType.parse(req.body);
+  const operationId = uuid.parse(req.body.operation_id);
+  const input = message.extend({body: z.string().trim().min(1).max(5000)}).parse(req.body);
+  const result = await runWithRentalContext(ctx, async tx => {
+    const [item] = await tx.$queryRaw<Item[]>`SELECT * FROM rental_requests WHERE id=${id}::uuid FOR UPDATE`;
+    if (!item) throw missing();
+    const [existing] = await tx.$queryRaw<{id:string}[]>`SELECT id FROM rental_request_messages WHERE request_id=${id}::uuid AND author_user_id=${ctx.userId}::uuid AND event->>'operation_id'=${operationId}`;
+    if (existing) return {item, email:null};
+    if (["resuelta","cancelada"].includes(item.status)) throw new ApiError("CONFLICT", "Reabrí la solicitud para registrar cambios.");
+    if ((entry.section === "presupuesto" || entry.section === "gasto") && !entry.work_id) {
+      const [work] = await tx.$queryRaw<{id:string}[]>`INSERT INTO rental_request_messages
+        (tenant_id,request_id,author_user_id,kind,body,internal,event,created_at)
+        VALUES (${ctx.tenantId}::uuid,${id}::uuid,${ctx.userId}::uuid,'evento',${input.body},true,
+          '{"section":"trabajo"}'::jsonb,clock_timestamp()) RETURNING id`;
+      entry.work_id = work!.id;
+    }
+    if ("work_id" in entry) {
+      const [work] = await tx.$queryRaw<{id:string}[]>`SELECT id FROM rental_request_messages WHERE request_id=${id}::uuid AND id=${entry.work_id}::uuid AND event->>'section'='trabajo'`;
+      if (!work) throw missing();
+      if (entry.section === "seleccion" || entry.section === "gasto") {
+        const [selected] = await tx.$queryRaw<{quote:string}[]>`SELECT event->>'quote_id' AS quote FROM rental_request_messages WHERE request_id=${id}::uuid AND event->>'work_id'=${entry.work_id} AND event->>'section'='seleccion' ORDER BY created_at DESC,id DESC LIMIT 1`;
+        if (entry.section === "gasto" && (entry.quote_id ?? null) !== (selected?.quote ?? null))
+          throw new ApiError("CONFLICT", "La selección cambió. Actualizá la ficha.");
+        if (entry.quote_id) {
+          const [quote] = await tx.$queryRaw<{id:string}[]>`SELECT id FROM rental_request_messages WHERE id=${entry.quote_id}::uuid AND request_id=${id}::uuid AND event->>'work_id'=${entry.work_id} AND event->>'section'='presupuesto'`;
+          if (!quote) throw missing();
+        }
+      }
+    }
+    if (entry.section === "avance") {
+      const sets: Prisma.Sql[] = [];
+      if (entry.status && entry.status !== item.status) {
+        sets.push(Prisma.sql`status=${entry.status}`, Prisma.sql`resolved_at=${["resuelta","cancelada"].includes(entry.status) ? new Date() : null}::timestamptz`);
+      }
+      if (entry.next_step) sets.push(Prisma.sql`next_step=${entry.next_step}`);
+      if (entry.follow_up) sets.push(Prisma.sql`follow_up=${entry.follow_up}::date`);
+      if (sets.length) await tx.$executeRaw`UPDATE rental_requests SET ${Prisma.join(sets)} WHERE id=${id}::uuid`;
+    }
+    const internal = entry.section !== "avance" || !entry.shared;
+    return { item, email: await append(tx, ctx, id, {...input, internal}, {...entry, operation_id: operationId}) };
+  });
+  await notify(result.email, result.item);
+  res.sendStatus(204);
+});
 const patch = z
   .object({
     status: statuses,
+    next_step: z.string().trim().max(500).nullable(),
+    follow_up: z.string().date().nullable(),
+    reason: z.string().trim().max(2000),
     priority: priorities,
     assignee_user_id: uuid.nullable(),
     provider_name: z.string().trim().max(160),
@@ -348,18 +415,22 @@ requestRoutes.patch("/rental-requests/:id", async (req, res) => {
       }))
     )
       throw new ApiError("VALIDATION_ERROR", "Responsable inválido.");
-    const sets = Object.entries(input).map(
+    if (input.status && input.status !== current.status && ["resuelta", "esperando_cliente"].includes(input.status) && !input.reason)
+      throw new ApiError("VALIDATION_ERROR", "Indicá el resultado o qué se está esperando.");
+    const statusChanged = !!input.status && input.status !== current.status;
+    const { reason, ...changes } = input;
+    const sets = Object.entries(changes).map(
       ([k, v]) =>
-        Prisma.sql`${Prisma.raw(k)}=${v}${Prisma.raw(k === "assignee_user_id" ? "::uuid" : k === "cost" ? "::numeric" : k === "cost_currency" ? "::moneda_enum" : "")}`,
+        Prisma.sql`${Prisma.raw(k)}=${v}${Prisma.raw(k === "follow_up" ? "::date" : k === "assignee_user_id" ? "::uuid" : k === "cost" ? "::numeric" : k === "cost_currency" ? "::moneda_enum" : "")}`,
     );
     if (!sets.length) return;
-    if (input.status)
+    if (statusChanged && input.status)
       sets.push(
         Prisma.sql`resolved_at=${["resuelta", "cancelada"].includes(input.status) ? new Date() : null}::timestamptz`,
       );
     await tx.$executeRaw`UPDATE rental_requests SET ${Prisma.join(sets)} WHERE id=${id}::uuid`;
     await tx.$executeRaw`INSERT INTO rental_request_messages(tenant_id,request_id,author_user_id,kind,body,internal,event)
-    VALUES(${ctx.tenantId}::uuid,${id}::uuid,${ctx.userId}::uuid,'evento',${input.status ? "Estado: " + input.status.replaceAll("_", " ") : "Se actualizaron los detalles"},${!input.status},${JSON.stringify(input)}::jsonb)`;
+    VALUES(${ctx.tenantId}::uuid,${id}::uuid,${ctx.userId}::uuid,'evento',${statusChanged ? "Estado: " + ({nueva:"Nueva",en_curso:"En gestión",esperando_cliente:"En espera",resuelta:"Resuelta",cancelada:"Cancelada"}[input.status!]) : "Se actualizó el seguimiento"},${!statusChanged},${JSON.stringify({ ...changes, section: "gestion", reason })}::jsonb)`;
   });
   res.sendStatus(204);
 });
@@ -373,7 +444,7 @@ const fileMeta = z.object({
   /** "audio": grabación del micrófono (MP4 o WebM sin video). */
   tipo: z.enum(["audio"]).optional(),
 });
-requestRoutes.post(paths("/archivos/ticket"), (req, res) => {
+requestRoutes.post("/rental-requests/archivos/ticket", (req, res) => {
   const info = fileMeta.parse(req.body),
     portal = !!req.portal;
   const base = portal
@@ -395,7 +466,7 @@ requestRoutes.post(paths("/archivos/ticket"), (req, res) => {
     );
 });
 requestRoutes.post(
-  paths("/archivos/cargar"),
+  "/rental-requests/archivos/cargar",
   express.raw({ type: "application/octet-stream", limit: "50mb" }),
   async (req, res) => {
     if (!req.fileTransfer) throw missing();

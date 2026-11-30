@@ -53,8 +53,8 @@ describe.runIf(DB_AVAILABLE)("Alquileres · Resumen (Para hacer y cartera)", () 
       frequencyMonths: 3, firstAdjustmentPeriod: monthStart(today), note: "Condiciones de prueba" } });
     await db.rentalSettlement.create({ data: { tenantId: a.tenant.id, contractId: ending, chargeId: charge, createdById: a.admin.id,
       gross: 420000, commission: 21000, expenses: 0, net: 399000, currency: "ARS", status: "preparada" } });
-    await db.$executeRaw`INSERT INTO rental_requests (tenant_id, property_id, contract_id, type, title, priority, status, created_by_user_id, awaiting_team, last_message_at)
-      VALUES (${a.tenant.id}::uuid, ${adminProperty}::uuid, ${ending}::uuid, 'reclamo', 'Pérdida en el baño', 'normal', 'nueva', ${a.admin.id}::uuid, true, now() - interval '2 days')`;
+    await db.$executeRaw`INSERT INTO rental_requests (tenant_id, property_id, contract_id, type, title, priority, status, created_by_user_id, follow_up, last_message_at)
+      VALUES (${a.tenant.id}::uuid, ${adminProperty}::uuid, ${ending}::uuid, 'reclamo', 'Pérdida en el baño', 'normal', 'nueva', ${a.admin.id}::uuid, ${daysFrom(-1)}::date, now() - interval '2 days')`;
 
     // El vendedor tiene un contrato largo en su inmueble.
     sellerContract = (await sellerA.post("rental-contracts", body(sellerProperty, daysFrom(-10), daysFrom(400))).expect(201)).body.contract.id;
