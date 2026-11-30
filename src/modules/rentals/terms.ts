@@ -52,19 +52,26 @@ export function nextAdjustment(terms: RentalTerms | null, latest: Date | null, e
 export async function termsOverview(tx: Tx, id: string) {
   const contract = await tx.rentalContract.findUnique({ where: { id } });
   if (!contract) throw new ApiError("NOT_FOUND", "El contrato no existe.");
-  const [versions, adjustments] = await Promise.all([
+  const [versions, adjustments, lastRent] = await Promise.all([
     tx.rentalTerms.findMany({ where: { contractId: id }, orderBy: [...termsOrder] }),
-    tx.rentalAdjustment.findMany({ where: { contractId: id }, orderBy: { effectivePeriod: "desc" } })
+    tx.rentalAdjustment.findMany({ where: { contractId: id }, orderBy: { effectivePeriod: "desc" } }),
+    tx.rentalCharge.findFirst({ where: { contractId: id, concept: "alquiler" }, orderBy: { period: "desc" }, select: { period: true } })
   ]);
-  const applicable = termsAt(versions, currentPeriod());
+  const thisMonth = currentPeriod();
+  const applicable = termsAt(versions, thisMonth);
   const candidate = contract.status === "finalizado" ? null : nextAdjustment(applicable, adjustments[0]?.effectivePeriod ?? null, contract.endDate);
   // A scheduled future version supersedes the current rule before its next review.
   const next = candidate && termsAt(versions, candidate)?.id === applicable?.id ? candidate : null;
   const base = adjustments[0]?.amount ?? contract.monthlyRent;
   const suggestedAmount = next && applicable?.adjustmentMethod === "fijo" && applicable.fixedPercent !== null
     ? base.mul(new Prisma.Decimal(1).plus(applicable.fixedPercent.div(100))).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toFixed(2) : null;
-  return { versions, applicable, nextAdjustmentPeriod: next, suggestedAmount, currentPeriod: currentPeriod(),
-    overdue: Boolean(next && next <= currentPeriod()), status: contract.status };
+  const firstOpen = new Date(Math.max(thisMonth.valueOf(), periodDate(contract.startDate.toISOString().slice(0, 7)).valueOf()));
+  for (const previous of [lastRent?.period, adjustments[0]?.effectivePeriod]) {
+    if (previous && firstOpen <= previous) firstOpen.setTime(Date.UTC(previous.getUTCFullYear(), previous.getUTCMonth() + 1, 1));
+  }
+  return { versions, applicable, firstOpenRentMonth: firstOpen.toISOString().slice(0, 7),
+    nextScheduledAdjustment: adjustments.filter((item) => item.effectivePeriod > thisMonth).at(-1) ?? null, nextAdjustmentPeriod: next, suggestedAmount, currentPeriod: thisMonth,
+    overdue: Boolean(next && next <= thisMonth), status: contract.status };
 }
 
 rentalTermsRoutes.get("/rental-contracts/:id/terms", async (req, res) => {

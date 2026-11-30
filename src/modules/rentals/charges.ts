@@ -1,4 +1,5 @@
-import { commissionProposal, termsAt, termsOrder } from "./terms.js";
+import { withActivity } from "./activity.js";
+import { currentPeriod, commissionProposal, termsAt, termsOrder } from "./terms.js";
 import { normalizeMethod, recordBatch, voidBatch } from "./payments.js";
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
@@ -18,7 +19,7 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine((value) => !Number.isNaN(Date.parse(`${value}T00:00:00Z`))
     && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value, "Fecha inválida.");
 const money = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/)
-  .refine((value) => new Prisma.Decimal(value).greaterThan(0), "El importe debe ser positivo.");
+  .refine((value) => Number(value) > 0, "El importe debe ser positivo.");
 const period = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const paymentSchema = z.object({
   idempotency_key: uuid,
@@ -38,6 +39,12 @@ function context(auth: AccessClaims) {
 function summary<T extends { amount: Prisma.Decimal; payments: { amount: Prisma.Decimal; voidedAt: Date | null }[] }>(charge: T) {
   const paid = charge.payments.reduce((sum, payment) => payment.voidedAt ? sum : sum.plus(payment.amount), new Prisma.Decimal(0));
   return { ...charge, paid: paid.toFixed(2), balance: charge.amount.minus(paid).toFixed(2) };
+}
+
+function chargeDueDate(first: Date, contract: { dueDay: number; startDate: Date }) {
+  const lastDay = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  const due = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), Math.min(contract.dueDay, lastDay)));
+  return due < contract.startDate ? contract.startDate : due;
 }
 
 rentalChargeRoutes.get("/rental-contracts/:id/charges", async (req, res) => {
@@ -62,6 +69,7 @@ rentalChargeRoutes.post("/rental-contracts/:id/charges", async (req, res) => {
   const input = z.object({ period, concept: z.string().trim().min(1).max(80).optional(), amount: money.optional() }).strict().parse(req.body);
   const requestedPeriod = input.period;
   if (!!input.concept !== !!input.amount || input.concept?.toLowerCase() === "alquiler") throw new ApiError("VALIDATION_ERROR", "Ingresá concepto e importe del cargo extra.");
+  if (input.concept?.toLowerCase() === "expensas") throw new ApiError("VALIDATION_ERROR", "Cargá las expensas desde Expensas del edificio.");
   const concept = input.concept ?? "alquiler";
   const auth = req.auth!;
   const result = await runWithRentalContext(context(auth), async (tx) => {
@@ -82,14 +90,65 @@ rentalChargeRoutes.post("/rental-contracts/:id/charges", async (req, res) => {
     const adjustment = await tx.rentalAdjustment.findFirst({ where: {
       contractId: id, effectivePeriod: { lte: first }
     }, orderBy: { effectivePeriod: "desc" }, select: { amount: true } });
-    const due = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), Math.min(contract.dueDay, last.getUTCDate())));
-    const dueDate = due < contract.startDate ? contract.startDate : due;
+    const dueDate = chargeDueDate(first, contract);
     const charge = await tx.rentalCharge.create({ data: {
       tenantId: auth.tenantId!, contractId: id, createdById: auth.userId,
       period: first, dueDate, amount: input.amount ?? adjustment?.amount ?? contract.monthlyRent, currency: contract.currency,
       concept
     } });
     return { charge, created: true };
+  });
+  res.status(result.created ? 201 : 200).json(result);
+});
+
+// El consorcio informa cada liquidación por período. Los conceptos históricos
+// escritos desde Extras se reconocen también cuando usan otras mayúsculas.
+rentalChargeRoutes.get("/rental-contracts/:id/building-expenses", async (req, res) => {
+  const id = uuid.parse(req.params.id);
+  const data = await runWithRentalContext(context(req.auth!), async (tx) => {
+    const contract = await tx.rentalContract.findUnique({ where: { id }, select: { id: true } });
+    if (!contract) throw new ApiError("NOT_FOUND", "El contrato no existe.");
+    return tx.$queryRaw<{ period: string; amount: string; locked: boolean }[]>`
+      SELECT ch.period::text, ch.amount::text,
+        (EXISTS (SELECT FROM rental_payments p WHERE p.charge_id = ch.id)
+          OR count(*) OVER (PARTITION BY ch.period) > 1) AS locked
+      FROM rental_charges ch WHERE ch.contract_id = ${id}::uuid AND lower(trim(ch.concept)) = 'expensas'
+        AND ch.period >= ${currentPeriod().toISOString().slice(0, 10)}::date ORDER BY ch.period`;
+  });
+  res.json({ data });
+});
+
+rentalChargeRoutes.post("/rental-contracts/:id/building-expenses", async (req, res) => {
+  const id = uuid.parse(req.params.id);
+  const input = z.object({ period, amount: money, expected_amount: money.nullable() }).strict().parse(req.body);
+  const auth = req.auth!;
+  const result = await runWithRentalContext(context(auth), async (tx) => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_contracts WHERE id = ${id}::uuid FOR UPDATE`;
+    if (!locked.length) throw new ApiError("NOT_FOUND", "El contrato no existe.");
+    const contract = await tx.rentalContract.findUniqueOrThrow({ where: { id } });
+    if (contract.status !== "vigente") throw new ApiError("CONFLICT", "El contrato debe estar vigente.");
+    const first = new Date(input.period + "-01T00:00:00Z");
+    if (first < currentPeriod() || input.period < contract.startDate.toISOString().slice(0, 7) || first > contract.endDate)
+      throw new ApiError("VALIDATION_ERROR", "Elegí un mes vigente del contrato a partir del mes actual.");
+    const matches = await tx.$queryRaw<{ id: string; amount: Prisma.Decimal }[]>`
+      SELECT id, amount FROM rental_charges WHERE contract_id = ${id}::uuid AND period = ${input.period + "-01"}::date AND lower(trim(concept)) = 'expensas'`;
+    if (matches.length > 1) throw new ApiError("CONFLICT", "Hay varias expensas históricas para este período. Revisá los cargos en Pagos.");
+    const previous = matches[0];
+    if (previous?.amount.equals(input.amount)) return { created: false };
+    if (previous ? !input.expected_amount || !previous.amount.equals(input.expected_amount) : input.expected_amount !== null)
+      throw new ApiError("CONFLICT", "El importe cambió. Actualizá la ficha para revisarlo.");
+    if (previous && await tx.rentalPayment.count({ where: { chargeId: previous.id } }))
+      throw new ApiError("CONFLICT", "Estas expensas ya tienen cobros registrados.");
+    await withActivity(tx, { table: "rental_charges", action: previous ? "cargo.editado" : "cargo.generado",
+      summary: `${previous ? "Actualizó" : "Cargó"} las expensas del edificio de ${input.period}` });
+    if (previous) {
+      await tx.rentalCharge.update({ where: { id: previous.id }, data: { amount: input.amount } });
+    } else {
+      await tx.rentalCharge.create({ data: { tenantId: auth.tenantId!, contractId: id, createdById: auth.userId,
+        concept: "Expensas", period: first, dueDate: chargeDueDate(first, contract),
+        amount: input.amount, currency: contract.currency } });
+    }
+    return { created: !previous };
   });
   res.status(result.created ? 201 : 200).json(result);
 });

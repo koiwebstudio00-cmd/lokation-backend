@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
+import { currentPeriod } from "../src/modules/rentals/terms.js";
 import { buildApp } from "../src/app.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
   const app = buildApp();
+  const now = currentPeriod();
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  const future = next.toISOString().slice(0, 7);
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let b: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let contractA: string;
@@ -17,6 +21,7 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
   let adminB: ReturnType<typeof request.agent>;
   let agentA: ReturnType<typeof request.agent>;
   let csrfA: string;
+  let csrfAgent: string;
 
   beforeAll(async () => {
     await truncateAll();
@@ -30,7 +35,7 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
       const renter = await db.rentalPerson.create({ data: { tenantId, createdById: adminId, nombre: `Inquilino ${slug}`, roles: ["inquilino"] } });
       const contract = await db.rentalContract.create({ data: { tenantId, propertyId: property.id,
         ownerPersonId: owner.id, tenantPersonId: renter.id, createdById: adminId,
-        startDate: new Date("2026-01-15"), endDate: new Date("2027-12-31"),
+        startDate: new Date("2026-01-15"), endDate: new Date(Date.UTC(Math.max(2027, next.getUTCFullYear() + 1), 11, 31)),
         monthlyRent: "400000.25", currency: "ARS", dueDay: 10, status: "vigente" } });
       return contract.id;
     };
@@ -41,7 +46,7 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
     agentA = request.agent(app);
     csrfA = (await adminA.post("/v1/auth/login").send({ email: a.admin.email, password: TEST_PASSWORD })).body.csrf_token;
     await adminB.post("/v1/auth/login").send({ email: b.admin.email, password: TEST_PASSWORD });
-    await agentA.post("/v1/auth/login").send({ email: a.agente.email, password: TEST_PASSWORD });
+    csrfAgent = (await agentA.post("/v1/auth/login").send({ email: a.agente.email, password: TEST_PASSWORD })).body.csrf_token;
   });
 
   it("genera un cargo mensual idempotente y respeta la vigencia", async () => {
@@ -121,13 +126,13 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
     expect(feb.body.charge.amount).toBe("400000.25");
     const adjustmentPath = `/v1/rental-contracts/${contractA}/adjustments`;
     const adjustment = await adminA.post(adjustmentPath).set("x-csrf-token", csrfA).send({
-      effective_period: "2026-03", amount: "450000.50", reason: "Ajuste acordado en contrato"
+      effective_period: future, amount: "450000.50", reason: "Ajuste acordado en contrato"
     });
     expect(adjustment.status).toBe(201);
     expect((await adminA.post(adjustmentPath).set("x-csrf-token", csrfA).send({
       effective_period: "2026-02", amount: "430000", reason: "Retroactivo no permitido"
     })).status).toBe(409);
-    expect(Number((await adminA.post(chargesPath).set("x-csrf-token", csrfA).send({ period: "2026-03" }))
+    expect(Number((await adminA.post(chargesPath).set("x-csrf-token", csrfA).send({ period: future }))
       .body.charge.amount)).toBe(450000.5);
     const settlementPath = `/v1/rental-charges/${feb.body.charge.id}/settlements`;
     expect((await adminA.post(settlementPath).set("x-csrf-token", csrfA)
@@ -152,10 +157,10 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
     expect((await adminA.post(`/v1/rental-settlements/${settlementId}/cancel`).set("x-csrf-token", csrfA)
       .send({ reason: "No se permite" })).status).toBe(409);
     const marchCharge = (await adminA.get(chargesPath)).body.data.find((item: { period: string }) =>
-      item.period.startsWith("2026-03"));
+      item.period.startsWith(future));
     const marchPayment = await adminA.post(`/v1/rental-charges/${marchCharge.id}/payments`)
       .set("x-csrf-token", csrfA).send({ idempotency_key: randomUUID(), amount: "450000.50",
-        paid_at: "2026-03-20", method: "transferencia" });
+        paid_at: future + "-20", method: "transferencia" });
     expect(marchPayment.status).toBe(201);
     const marchSettlementPath = `/v1/rental-charges/${marchCharge.id}/settlements`;
     const prepared = await adminA.post(marchSettlementPath).set("x-csrf-token", csrfA)
@@ -169,5 +174,46 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
       .send({ commission: "5000", expenses: "0" })).status).toBe(201);
     expect((await adminB.get(`/v1/rental-contracts/${contractA}/settlements`)).status).toBe(404);
     expect((await agentA.get(adjustmentPath)).status).toBe(200);
+  });
+
+  it("valida el mes y el importe de un ajuste aun sin cargos emitidos", async () => {
+    const path = `/v1/rental-contracts/${contractB}/adjustments`;
+    const csrf = (await adminB.post("/v1/auth/login").send({ email: b.admin.email, password: TEST_PASSWORD })).body.csrf_token;
+    const previous = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+    const adjust = (period: string, amount: string) => adminB.post(path).set("x-csrf-token", csrf)
+      .send({ effective_period: period, amount, reason: "Revisión mensual" });
+    expect((await adjust(previous, "500")).status).toBe(409);
+    for (const amount of ["450000abc", "0", "-5", "1.999"]) expect((await adjust(future, amount)).status).toBe(400);
+  });
+
+  it("separa las expensas mensuales, reconoce cargos anteriores y protege cobros y tenants", async () => {
+    const period = now.toISOString().slice(0, 7);
+    const base = `/v1/rental-contracts/${contractA}`;
+    const path = base + "/building-expenses";
+    const save = (amount: string, expected: string | null, month = period) => adminA.post(path).set("x-csrf-token", csrfA)
+      .send({ period: month, amount, expected_amount: expected });
+    expect((await adminB.get(path)).status).toBe(404);
+    expect((await adminA.post(`/v1/rental-contracts/${contractB}/building-expenses`).set("x-csrf-token", csrfA)
+      .send({ period, amount: "20", expected_amount: null })).status).toBe(404);
+    expect((await save("99", null, "2025-12")).status).toBe(400);
+    expect((await save("abc", null)).status).toBe(400);
+    expect((await adminA.post(base + "/charges").set("x-csrf-token", csrfA)
+      .send({ period, amount: "100", concept: "Expensas" })).status).toBe(400);
+    const prior = await adminDb().rentalCharge.create({ data: { contractId: contractA, tenantId: a.tenant.id, createdById: a.admin.id,
+      concept: "EXPENSAS", period: now, dueDate: now, currency: "ARS", amount: "100" } });
+    expect((await save("150.25", "100")).status).toBe(200);
+    expect((await save("150.25", "100")).status).toBe(200);
+    expect((await save("160", "100")).status).toBe(409);
+    expect((await save("175", null, future)).status).toBe(201);
+    expect((await agentA.post(path).set("x-csrf-token", csrfAgent)
+      .send({ period: future, amount: "185", expected_amount: "175" })).status).toBe(200);
+    expect((await adminA.get(path)).body.data).toHaveLength(2);
+    expect((await agentA.get(path)).body.data[0]).toMatchObject({ amount: "150.25", locked: false });
+    expect((await adminA.post(`/v1/rental-charges/${prior.id}/payments`).set("x-csrf-token", csrfA)
+      .send({ idempotency_key: randomUUID(), amount: "150.25", paid_at: period + "-01", method: "transferencia" })).status).toBe(201);
+    expect((await save("180", "150.25")).status).toBe(409);
+    expect((await adminA.get(path)).body.data[0].locked).toBe(true);
+    expect((await adminA.post(`/v1/rental-charges/${prior.id}/settlements`).set("x-csrf-token", csrfA)
+      .send({ commission: "0", expenses: "0" })).status).toBe(409);
   });
 });

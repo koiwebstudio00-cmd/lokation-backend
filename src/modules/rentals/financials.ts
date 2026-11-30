@@ -1,4 +1,4 @@
-import { commissionProposal, termsOrder } from "./terms.js";
+import { commissionProposal, currentPeriod, termsOrder } from "./terms.js";
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -20,7 +20,7 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
   return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
 }, "Fecha inválida.");
 const nonnegativeMoney = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/);
-const positiveMoney = nonnegativeMoney.refine((value) => new Prisma.Decimal(value).greaterThan(0));
+const positiveMoney = nonnegativeMoney.refine((value) => Number(value) > 0);
 const adjustmentSchema = z.object({
   effective_period: period,
   amount: positiveMoney,
@@ -76,6 +76,7 @@ rentalFinancialRoutes.post("/rental-contracts/:id/adjustments", async (req, res)
       const contract = await tx.rentalContract.findUniqueOrThrow({ where: { id } });
       if (contract.status !== "vigente") throw new ApiError("CONFLICT", "Sólo se ajusta un contrato vigente.");
       const effectivePeriod = new Date(`${body.effective_period}-01T00:00:00Z`);
+      if (effectivePeriod < currentPeriod()) throw new ApiError("CONFLICT", "Elegí el mes actual o uno posterior.");
       const lastDay = new Date(Date.UTC(effectivePeriod.getUTCFullYear(), effectivePeriod.getUTCMonth() + 1, 0));
       if (effectivePeriod > contract.endDate || lastDay < contract.startDate) {
         throw new ApiError("VALIDATION_ERROR", "El período queda fuera del contrato.");
@@ -127,6 +128,7 @@ rentalFinancialRoutes.post("/rental-charges/:id/settlements", async (req, res) =
       await lockCharge(tx, id);
       const charge = await tx.rentalCharge.findUniqueOrThrow({ where: { id },
         include: { payments: { where: { voidedAt: null }, select: { amount: true } } } });
+      if (charge.concept.trim().toLowerCase() === "expensas") throw new ApiError("CONFLICT", "Las expensas corresponden al edificio.");
       await tx.$queryRaw`SELECT id FROM rental_contracts WHERE id = ${charge.contractId}::uuid FOR UPDATE`;
       const terms = await tx.rentalTerms.findFirst({ where: { contractId: charge.contractId, effectivePeriod: { lte: charge.period } }, orderBy: [...termsOrder] });
       const paid = charge.payments.reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0));
