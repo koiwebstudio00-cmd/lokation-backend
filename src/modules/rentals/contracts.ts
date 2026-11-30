@@ -327,11 +327,14 @@ async function ensureRole(tx: Tx, auth: AccessClaims, id: string, role: "propiet
 rentalContractRoutes.get("/rental-contracts/:id", async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const contract = await runWithRentalContext(context(req.auth!), (tx) => tx.rentalContract.findUnique({
-    where: { id }, include: { ...details, owner: { select: { id: true, nombre: true, createdById: true } }, tenantPerson: { select: { id: true, nombre: true, createdById: true } }, terms: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: [{ effectivePeriod: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 1 }, adjustments: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: { effectivePeriod: "desc" }, take: 1 } }
+    where: { id }, include: { ...details,
+      property: { select: { ...details.property.select, images: { select: { url: true },
+        orderBy: [{ esPortada: "desc" }, { orden: "asc" }, { id: "asc" }], take: 1 } } },
+      owner: { select: { id: true, nombre: true, createdById: true } }, tenantPerson: { select: { id: true, nombre: true, createdById: true } }, terms: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: [{ effectivePeriod: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 1 }, adjustments: { where: { effectivePeriod: { lte: new Date(`${todayLocal().slice(0, 7)}-01T00:00:00Z`) } }, orderBy: { effectivePeriod: "desc" }, take: 1 } }
   }));
   if (!contract) throw new ApiError("NOT_FOUND", "El contrato no existe.");
   const [account] = await runWithRentalContext(context(req.auth!), tx => tx.$queryRaw<{outstanding:string;nextDue:string|null}[]>`SELECT coalesce(sum(balance),0)::text AS outstanding,min(due_date) FILTER(WHERE balance>0)::text AS "nextDue" FROM rental_charge_balances WHERE contract_id=${id}::uuid`);
-  const { adjustments, owner, tenantPerson, ...record } = contract;
+  const { adjustments, owner, tenantPerson, property: { images, ...property }, ...record } = contract;
   const party = ({ id, nombre, createdById }: typeof owner) => ({ id, nombre, canOpenProfile: req.auth!.rol === "admin" || createdById === req.auth!.userId });
   // Datos de lectura de la ficha (plan §6.3): titularidad vigente, garantes,
   // pagador, responsable y categoría de honorarios de la propiedad.
@@ -360,7 +363,7 @@ rentalContractRoutes.get("/rental-contracts/:id", async (req, res) => {
     return { owners, guarantors, contacts, payer: payers[0] ?? null, responsible: responsible[0] ?? null, fee: fee[0] ?? null, deposit: deposit[0]?.deposit ?? null,
       depositCurrency: deposit[0]?.deposit_currency ?? null };
   });
-  res.json({ contract: { ...record,...account, owner: party(owner), tenantPerson: party(tenantPerson),
+  res.json({ contract: { ...record, ...account, property: { ...property, portada: images[0]?.url ?? null }, owner: party(owner), tenantPerson: party(tenantPerson),
     currentRent: adjustments[0]?.amount ?? contract.monthlyRent, currentRentSince: adjustments[0]?.effectivePeriod ?? contract.startDate,
     contacts: extra.contacts, owners: extra.owners, guarantors: extra.guarantors.map((g) => ({ id: g.id, nombre: g.nombre,
       canOpenProfile: req.auth!.rol === "admin" || g.created_by_id === req.auth!.userId })),

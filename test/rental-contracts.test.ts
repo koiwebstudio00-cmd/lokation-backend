@@ -67,6 +67,19 @@ describe.runIf(DB_AVAILABLE)("Borradores de contrato de alquiler", () => {
     expect((await adminA.get(`/v1/rental-contracts/${contractId}`)).status).toBe(200);
   });
 
+  it("muestra la portada del inmueble o la primera foto disponible en el resumen", async () => {
+    const path = `/v1/rental-contracts/${contractId}`;
+    const image = (orden: number) => ({ tenantId: a.tenant.id, propertyId: rentalA, orden,
+      storageKey: `test/contrato/${orden}.webp`, url: `/media/test/contrato/${orden}.webp` });
+    expect((await adminA.get(path).expect(200)).body.contract.property.portada).toBeNull();
+    const gallery = adminDb().propertyImage;
+    await gallery.createMany({ data: [image(2), image(1)] });
+    expect((await adminA.get(path).expect(200)).body.contract.property.portada).toBe(image(1).url);
+    await gallery.update({ where: { storageKey: image(2).storageKey }, data: { esPortada: true } });
+    expect((await agentA.get(path).expect(200)).body.contract.property.portada).toBe(image(2).url);
+    await adminB.get(path).expect(404);
+  });
+
   it("rechaza fechas, importes, roles y propiedades incompatibles", async () => {
     const send = (input: object) => adminA.post("/v1/rental-contracts").set("x-csrf-token", csrfA).send(input);
     expect((await send({ ...body(), end_date: "2026-10-01" })).status).toBe(400);
