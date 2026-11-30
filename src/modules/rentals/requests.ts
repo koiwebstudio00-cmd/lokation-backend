@@ -6,6 +6,7 @@ import { ApiError } from "../../lib/errors.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { requirePortal } from "./portal.js";
 import { runWithRentalContext } from "./management-context.js";
+import { searchFilter } from "./search.js";
 import type { RlsContext, Tx } from "../../lib/prisma.js";
 import { sealTransfer } from "../../lib/file-transfer-tickets.js";
 import { ACCESS_COOKIE } from "../../lib/cookies.js";
@@ -145,9 +146,16 @@ requestRoutes.get(prefix, async (req, res) => {
     );
   if (q.awaiting_team)
     filters.push(Prisma.sql`r.awaiting_team=${q.awaiting_team === "true"}`);
+  // Nombre de quien la pidió o del inquilino, DNI o CUIT, propiedad (título o
+  // dirección), y también código y título de la solicitud.
   if (q.q)
     filters.push(
-      Prisma.sql`(r.code ILIKE ${"%" + q.q + "%"} OR r.title ILIKE ${"%" + q.q + "%"} OR p.titulo ILIKE ${"%" + q.q + "%"} OR ${requester} ILIKE ${"%" + q.q + "%"})`,
+      searchFilter(
+        q.q,
+        Prisma.sql`concat_ws(' ', r.code, r.title, p.titulo, p.direccion, ${requester},
+          (SELECT t.nombre FROM rental_contracts c JOIN rental_people t ON t.id=c.tenant_person_id WHERE c.id=r.contract_id))`,
+        [requesterId, Prisma.sql`(SELECT c.tenant_person_id FROM rental_contracts c WHERE c.id=r.contract_id)`],
+      ),
     );
   if (q.person_id) filters.push(Prisma.sql`${requesterId}=${q.person_id}::uuid`);
   const result = await runWithRentalContext(ctx, async (tx) => {

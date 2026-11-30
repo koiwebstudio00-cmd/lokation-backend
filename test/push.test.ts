@@ -1,7 +1,7 @@
 // Avisos push al celular (PWA). Plan: docs/PLAN_FORM_UNICO_Y_PWA.md (repo raíz), fase 5.
 import bcrypt from "bcrypt";
 import request from "supertest";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { armarPayload, PushDispositivoMuerto, type PushDestino, type PushMensaje } from "../src/lib/push.js";
 import { runWithContext } from "../src/lib/prisma.js";
@@ -68,6 +68,24 @@ describe.runIf(DB_AVAILABLE)("Push al celular", () => {
     adminB = await login(b.admin.email);
   });
 
+  beforeEach(async () => {
+    const db = adminDb();
+    await db.$transaction([
+      db.pushSaliente.deleteMany(),
+      db.pushSubscription.deleteMany(),
+      db.user.updateMany({ where: { notifPush: true }, data: { notifPush: false } })
+    ]);
+  });
+
+  // PostgreSQL encola con microsegundos. El reloj del worker usa milisegundos.
+  // Tomamos el siguiente tick del mismo reloj después de confirmar los avisos.
+  async function tickDespuesDeEncolar() {
+    const [row] = await adminDb().$queryRaw<{ tick: Date }[]>`
+      SELECT date_trunc('milliseconds', clock_timestamp()) + interval '1 millisecond' AS tick
+    `;
+    return row!.tick;
+  }
+
   it("sin dispositivo no se activa ni se encola nada", async () => {
     const estado = (await vendedorA.get("push").expect(200)).body;
     expect(estado).toMatchObject({ notif_push: false, push_activo: false, dispositivos: [] });
@@ -90,6 +108,7 @@ describe.runIf(DB_AVAILABLE)("Push al celular", () => {
   });
 
   it("apagar los avisos deja de encolar, aunque el dispositivo siga", async () => {
+    await vendedorA.post("push/dispositivos", sub("vendedor")).expect(201);
     await vendedorA.patch("push/preferencias", { push: false }).expect(200);
     const antes = (await colaDe(a.agente.id)).length;
     await consultaNueva(a, a.agente.id);
@@ -98,19 +117,23 @@ describe.runIf(DB_AVAILABLE)("Push al celular", () => {
   });
 
   it("los avisos de plataforma (sin inmobiliaria) no van por push", async () => {
+    await vendedorA.post("push/dispositivos", sub("vendedor")).expect(201);
     await adminDb().notification.create({ data: { userId: a.agente.id, title: "Plataforma", body: "x", href: "/" } });
     const cola = await colaDe(a.agente.id);
     expect(cola.every((p) => p.titulo !== "Plataforma")).toBe(true);
   });
 
   it("cada persona ve solo sus dispositivos y su cola", async () => {
+    await vendedorA.post("push/dispositivos", sub("vendedor")).expect(201);
     await adminA.post("push/dispositivos", sub("admin-a")).expect(201);
+    await consultaNueva(a, a.agente.id);
     const propios = (await adminA.get("push")).body.dispositivos;
     expect(propios).toHaveLength(1);
     const desdeAdmin = await runWithContext({ rol: "admin", tenantId: a.tenant.id, userId: a.admin.id }, (tx) =>
       Promise.all([tx.pushSubscription.findMany(), tx.pushSaliente.findMany()])
     );
     expect(desdeAdmin[0].every((s) => s.userId === a.admin.id)).toBe(true);
+    expect(desdeAdmin[1]).toHaveLength(1);
     expect(desdeAdmin[1].every((s) => s.userId === a.admin.id)).toBe(true);
     const desdeB = await runWithContext({ rol: "admin", tenantId: b.tenant.id, userId: b.admin.id }, (tx) =>
       Promise.all([tx.pushSubscription.findMany(), tx.pushSaliente.findMany()])
@@ -135,6 +158,7 @@ describe.runIf(DB_AVAILABLE)("Push al celular", () => {
   });
 
   it("el mismo celular con otra cuenta, incluso de otra inmobiliaria, pasa a ser de quien lo registra", async () => {
+    await vendedorA.post("push/dispositivos", sub("vendedor")).expect(201);
     await adminB.post("push/dispositivos", sub("vendedor")).expect(201);
     expect((await vendedorA.get("push")).body.dispositivos).toEqual([]);
     expect((await adminB.get("push")).body.dispositivos).toHaveLength(1);
@@ -150,7 +174,8 @@ describe.runIf(DB_AVAILABLE)("Push al celular", () => {
   });
 
   it("el worker manda a todos los dispositivos, borra los muertos y marca el resultado", async () => {
-    await adminDb().pushSaliente.updateMany({ data: { estado: "enviado" } });
+    await vendedorA.post("push/dispositivos", sub("vendedor")).expect(201);
+    await adminA.post("push/dispositivos", sub("admin-a")).expect(201);
     await vendedorA.post("push/dispositivos", sub("vendedor-2")).expect(201);
     const lead = await consultaNueva(a, a.agente.id);
     const enviados: { destino: PushDestino; mensaje: PushMensaje }[] = [];
@@ -159,7 +184,7 @@ describe.runIf(DB_AVAILABLE)("Push al celular", () => {
       enviados.push({ destino, mensaje });
     };
     // Una consulta nueva avisa al vendedor asignado y al admin (que tiene un dispositivo).
-    expect(await processPushOnce({ enviar })).toBe(2);
+    expect(await processPushOnce({ now: await tickDespuesDeEncolar(), enviar })).toBe(2);
     const alVendedor = enviados.filter((e) => e.destino.endpoint.includes("/vendedor"));
     expect(alVendedor.map((e) => e.destino.endpoint)).toEqual([sub("vendedor").endpoint]);
     expect(alVendedor[0]!.mensaje.url).toMatch(new RegExp(`/consultas/${lead.id}$`));
@@ -169,28 +194,35 @@ describe.runIf(DB_AVAILABLE)("Push al celular", () => {
   });
 
   it("si falla por un error transitorio reintenta; sin dispositivos queda fallido", async () => {
+    await vendedorA.post("push/dispositivos", sub("vendedor")).expect(201);
     await consultaNueva(a, a.agente.id);
     const fallar = async () => {
       throw new Error("timeout");
     };
-    expect(await processPushOnce({ enviar: fallar })).toBe(0);
+    const now = await tickDespuesDeEncolar();
+    expect(await processPushOnce({ now, enviar: fallar })).toBe(0);
     const pendiente = (await colaDe(a.agente.id)).at(-1)!;
     expect(pendiente).toMatchObject({ estado: "pendiente", intentos: 1, error: "timeout" });
+    expect(pendiente.proximoIntento.getTime()).toBe(now.getTime() + 60_000);
+    await processPushOnce({ now: new Date(pendiente.proximoIntento.getTime() - 1), enviar: fallar });
+    expect((await colaDe(a.agente.id))[0]!.intentos).toBe(1);
     await adminDb().pushSubscription.deleteMany({ where: { userId: a.agente.id } });
-    await processPushOnce({ now: new Date(Date.now() + 60 * 60_000), enviar: fallar });
+    await processPushOnce({ now: pendiente.proximoIntento, enviar: fallar });
     expect((await colaDe(a.agente.id)).at(-1)!.estado).toBe("fallido");
   });
 
   it("aviso de prueba propio y su resultado", async () => {
+    await adminA.post("push/dispositivos", sub("admin-a")).expect(201);
     await adminA.post("push/prueba").expect(200);
     const { envio_id } = (await adminA.post("push/prueba").expect(200)).body;
-    await processPushOnce({ enviar: async () => undefined });
+    await processPushOnce({ now: await tickDespuesDeEncolar(), enviar: async () => undefined });
     expect((await adminA.get(`push/envios/${envio_id}`).expect(200)).body.envio.estado).toBe("enviado");
     await vendedorA.get(`push/envios/${envio_id}`).expect(404);
     await vendedorA.post("push/prueba").expect(400);
   });
 
   it("quitar por endpoint (cierre de sesión) da de baja el dispositivo", async () => {
+    await adminA.post("push/dispositivos", sub("admin-a")).expect(201);
     expect((await adminA.post("push/dispositivos/baja", { endpoint: sub("admin-a").endpoint }).expect(200)).body).toEqual({ quitado: true });
     expect((await adminA.get("push")).body.push_activo).toBe(false);
   });

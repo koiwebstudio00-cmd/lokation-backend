@@ -2,7 +2,7 @@
 // Corre con el rol privilegiado: DATABASE_URL_MIGRATE (bypassa RLS a propósito).
 // Uso: npm run seed
 import "dotenv/config";
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import bcrypt from "bcrypt";
 import { seedCaptations } from "./seed-captations.js";
 import { seedCommunity } from "./seed-community.js";
@@ -270,15 +270,25 @@ async function main() {
         period: new Date("2026-10-01T00:00:00Z"), dueDate: new Date("2026-10-10T00:00:00Z"),
         amount: financeContract.monthlyRent, currency: "ARS", concept: "alquiler" }
     });
-    const demoPaymentKey = `00000000-0000-4000-8000-00000000000${suffix}`;
-    await prisma.rentalPayment.upsert({
-      where: { tenantId_idempotencyKey: { tenantId: tenant.id, idempotencyKey: demoPaymentKey } },
-      update: {},
-      create: { tenantId: tenant.id, chargeId: financeCharge.id, createdById: admin.id,
-        idempotencyKey: demoPaymentKey, amount: index === 0 ? "150000.00" : "200000.00",
-        paidAt: new Date("2026-10-10T00:00:00Z"), method: "transferencia",
-        reference: `DEMO-${suffix.toUpperCase()}-001`, note: "Cobro ficticio parcial" }
-    });
+    // Cada cobro va en su lote, como deja la migración a los cobros anteriores.
+    const demoPayment = async (chargeId: string, key: string, amount: Prisma.Decimal | string, paidAt: Date,
+      reference: string, note: string) => {
+      const batch = await prisma.rentalPaymentBatch.upsert({
+        where: { tenantId_idempotencyKey: { tenantId: tenant.id, idempotencyKey: key } },
+        update: {},
+        create: { tenantId: tenant.id, contractId: financeContract.id, createdById: admin.id, idempotencyKey: key,
+          amount, currency: "ARS", paidAt, method: "transferencia", reference, note }
+      });
+      await prisma.rentalPayment.upsert({
+        where: { tenantId_idempotencyKey: { tenantId: tenant.id, idempotencyKey: key } },
+        update: {},
+        create: { tenantId: tenant.id, chargeId, createdById: admin.id, batchId: batch.id, idempotencyKey: key,
+          amount, paidAt, method: "transferencia", reference, note }
+      });
+    };
+    await demoPayment(financeCharge.id, `00000000-0000-4000-8000-00000000000${suffix}`,
+      index === 0 ? "150000.00" : "200000.00", new Date("2026-10-10T00:00:00Z"),
+      `DEMO-${suffix.toUpperCase()}-001`, "Cobro ficticio parcial");
     const settledCharge = await prisma.rentalCharge.upsert({
       where: { contractId_period_concept: { contractId: financeContract.id,
         period: new Date("2026-09-01T00:00:00Z"), concept: "alquiler" } },
@@ -287,15 +297,9 @@ async function main() {
         period: new Date("2026-09-01T00:00:00Z"), dueDate: new Date("2026-09-10T00:00:00Z"),
         amount: financeContract.monthlyRent, currency: "ARS", concept: "alquiler" }
     });
-    const fullPaymentKey = `00000000-0000-4000-8000-00000000001${suffix}`;
-    await prisma.rentalPayment.upsert({
-      where: { tenantId_idempotencyKey: { tenantId: tenant.id, idempotencyKey: fullPaymentKey } },
-      update: {},
-      create: { tenantId: tenant.id, chargeId: settledCharge.id, createdById: admin.id,
-        idempotencyKey: fullPaymentKey, amount: financeContract.monthlyRent,
-        paidAt: new Date("2026-09-10T00:00:00Z"), method: "transferencia",
-        reference: `DEMO-${suffix.toUpperCase()}-COMPLETO`, note: "Cobro ficticio completo" }
-    });
+    await demoPayment(settledCharge.id, `00000000-0000-4000-8000-00000000001${suffix}`,
+      financeContract.monthlyRent, new Date("2026-09-10T00:00:00Z"),
+      `DEMO-${suffix.toUpperCase()}-COMPLETO`, "Cobro ficticio completo");
     await prisma.rentalAdjustment.upsert({
       where: { contractId_effectivePeriod: { contractId: financeContract.id,
         effectivePeriod: new Date("2026-11-01T00:00:00Z") } },

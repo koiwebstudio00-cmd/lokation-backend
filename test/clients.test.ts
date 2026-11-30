@@ -62,6 +62,19 @@ describe.runIf(DB_AVAILABLE)("Clientes unificados", () => {
     const created = await adminA.post("/v1/clients").set("x-csrf-token", csrf).send({ nombre: "Comprador nuevo", roles: ["comprador"] });
     expect(created.status).toBe(201);
   });
+  it("mantiene en Personas los contactos comerciales con sus consultas y permisos originales", async () => {
+    const person = (await adminA.post("/v1/clients").set("x-csrf-token", csrf)
+      .send({ nombre: "Contacto histórico", roles: ["contacto"] }).expect(201)).body.person;
+    const search = "/v1/rental-people?q=histórico";
+    expect((await adminA.get(search).expect(200)).body.data).toMatchObject([{ id: person.id, roles: ["contacto"] }]);
+    expect((await adminA.get(search + "&role=alquiler").expect(200)).body.data).toHaveLength(0);
+    expect((await adminB.get(search).expect(200)).body.data).toHaveLength(0);
+    expect((await agentA.get(search).expect(200)).body.data).toHaveLength(0);
+    await adminA.post(`/v1/clients/${person.id}/operations`).set("x-csrf-token", csrf).send({ lead_id: leadId }).expect(201);
+    const detail = (await adminA.get(`/v1/rental-people/${person.id}`).expect(200)).body.person;
+    expect(detail.commercialLinks).toMatchObject([{ lead: { id: leadId } }]);
+    await adminA.delete(`/v1/clients/${person.id}/operations/${leadId}`).set("x-csrf-token", csrf).expect(200);
+  });
   it("vincula de forma idempotente, permite volver desde operación y conserva el original al desvincular", async () => {
     for (let i = 0; i < 2; i++) expect((await adminA.post(`/v1/clients/${personId}/operations`).set("x-csrf-token", csrf).send({ lead_id: leadId })).status).toBe(201);
     expect((await adminA.get(`/v1/clients/${personId}`)).body.person.commercialLinks).toHaveLength(1);

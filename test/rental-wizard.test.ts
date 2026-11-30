@@ -26,7 +26,8 @@ describe.runIf(DB_AVAILABLE)("Alquileres · asistente Nuevo alquiler", () => {
   let adminA: Session, sellerA: Session, adminB: Session;
 
   const wizard = (extra: object = {}) => ({
-    nueva_propiedad: { titulo: "Depto 3 ambientes Centro", direccion: "San Martín 1250, 3.º B", tipo: "departamento", publicar: false },
+    nueva_propiedad: { titulo: "Depto 3 ambientes Centro", direccion: "San Martín 1250, 3.º B", tipo: "departamento",
+      ciudad: "San Miguel de Tucumán", zona: "Centro", publicar: false },
     titularidad: { effective_date: daysFrom(-1), shares: [
       { nueva: { nombre: "Dueña Uno", dni: "20111222", email: "duena1@wizard.test" }, percentage: 60, contact: true },
       { nueva: { nombre: "Dueño Dos" }, percentage: 40, contact: false },
@@ -63,7 +64,10 @@ describe.runIf(DB_AVAILABLE)("Alquileres · asistente Nuevo alquiler", () => {
     expect(contract.status).toBe("vigente");
     const db = adminDb();
     const property = await db.property.findUniqueOrThrow({ where: { id: contract.propertyId } });
-    expect(property).toMatchObject({ administrationOnly: true, managed: true, estado: "alquilada", userId: a.admin.id });
+    expect(property).toMatchObject({ administrationOnly: true, managed: true, estado: "alquilada", userId: a.admin.id,
+      ciudad: "San Miguel de Tucumán", zona: "Centro", moneda: "ARS" });
+    // El precio de la propiedad arranca con el alquiler del contrato.
+    expect(Number(property.precio)).toBe(420000);
     const detail = (await adminA.get(`rental-contracts/${contract.id}`).expect(200)).body.contract;
     expect(detail.owners.map((o: { nombre: string; percentage: string; contact: boolean }) => [o.nombre, Number(o.percentage), o.contact]))
       .toEqual([["Dueña Uno", 60, true], ["Dueño Dos", 40, false]]);
@@ -123,5 +127,52 @@ describe.runIf(DB_AVAILABLE)("Alquileres · asistente Nuevo alquiler", () => {
     expect(hidden).toMatchObject({ administrationOnly: true, estado: "privado", managed: true });
     const shown = (await adminA.post("rental-properties", { titulo: "Depto QA", direccion: "Belgrano 90", tipo: "departamento", publicar: true }).expect(201)).body.property;
     expect(shown).toMatchObject({ administrationOnly: false, estado: "pausado" });
+  });
+
+  it("guarda el depósito en otra moneda que el alquiler y lista la propiedad con su portada", async () => {
+    const created = await adminA.post("rental-contracts", wizard({
+      nueva_propiedad: { titulo: "Depto en dólares", direccion: "Mendoza 300", tipo: "departamento", zona: "Norte", publicar: false },
+      currency: "USD", monthly_rent: "500.00", deposito: "600000.00", deposito_moneda: "ARS",
+    })).expect(201);
+    const detail = (await adminA.get(`rental-contracts/${created.body.contract.id}`).expect(200)).body.contract;
+    expect(detail.currency).toBe("USD");
+    expect(detail).toMatchObject({ deposit: "600000", depositCurrency: "ARS" });
+    const propertyId = created.body.contract.propertyId as string;
+    await adminDb().propertyImage.create({ data: { tenantId: a.tenant.id, propertyId, storageKey: `wizard/${propertyId}.jpg`,
+      url: "https://img.test/portada.jpg", esPortada: true } });
+    const list = (await adminA.get("rental-properties?scope=eligible&q=dólares").expect(200)).body.data;
+    expect(list[0]).toMatchObject({ id: propertyId, portada: "https://img.test/portada.jpg", zona: "Norte" });
+    expect(list[0]).not.toHaveProperty("images");
+    // Otra inmobiliaria no la ve en su listado.
+    expect((await adminB.get("rental-properties?scope=eligible&q=dólares").expect(200)).body.data).toEqual([]);
+  });
+
+  it("carga un propietario nuevo para una propiedad que ya tenía titularidad", async () => {
+    const { activar: _a, ...draft } = wizard({ nuevo_inquilino: { nombre: "Inquilino Borrador" } });
+    const first = (await adminA.post("rental-contracts", draft).expect(201)).body.contract;
+    const propertyId = first.propertyId as string;
+    const before = (await adminA.get(`rental-contracts/${first.id}`).expect(200)).body.contract;
+    expect(before.owners).toHaveLength(2);
+    // Lo que lee el asistente al elegir la propiedad: titularidad vigente y contratos.
+    const info = (await adminA.get(`rental-properties/${propertyId}/rental`).expect(200)).body;
+    expect(info.owners.map((o: { nombre: string; contact: boolean }) => [o.nombre, o.contact]))
+      .toEqual([["Dueña Uno", true], ["Dueño Dos", false]]);
+    expect(info.contracts.map((c: { status: string }) => c.status)).toEqual(["sin_activar"]);
+    expect(info).toHaveProperty("fee");
+    // Otra inmobiliaria y un vendedor que no es responsable no la ven.
+    await adminB.get(`rental-properties/${propertyId}/rental`).expect(404);
+    await sellerA.get(`rental-properties/${propertyId}/rental`).expect(404);
+    const second = (await adminA.post("rental-contracts", {
+      ...draft,
+      nueva_propiedad: undefined,
+      property_id: propertyId,
+      titularidad: { effective_date: today, shares: [{ nueva: { nombre: "Dueña Nueva", dni: "27333444" }, percentage: 100, contact: true }] },
+      nuevo_inquilino: { nombre: "Otro Inquilino" },
+    }).expect(201)).body.contract;
+    const detail = (await adminA.get(`rental-contracts/${second.id}`).expect(200)).body.contract;
+    expect(detail.owner.nombre).toBe("Dueña Nueva");
+    expect(detail.owners.map((o: { nombre: string; percentage: string }) => [o.nombre, Number(o.percentage)])).toEqual([["Dueña Nueva", 100]]);
+    const nueva = await adminDb().rentalPerson.findFirstOrThrow({ where: { tenantId: a.tenant.id, nombre: "Dueña Nueva" } });
+    expect(nueva.roles).toEqual(["propietario"]);
   });
 });

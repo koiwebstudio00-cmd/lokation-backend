@@ -141,5 +141,19 @@ describe.runIf(DB_AVAILABLE)("Alquileres · Pagos recibidos y edición de cobros
     expect(await settlements({ medio: "efectivo" })).toBe(0);
     expect(await settlements({ medio: "transferencia", estado: "pagada" })).toBe(1);
     expect(await settlements({ desde: daysFrom(1) })).toBe(0);
+    // Detalle del panel: quién lo preparó y quién lo pagó, sin pedir nada más.
+    const [row] = (await adminA.get("rental-settlements?estado=pagada").expect(200)).body.data;
+    expect(row).toMatchObject({ created_by: a.admin.nombre, paid_by: a.admin.nombre, cancelled_by: null, note: null });
+  });
+
+  it("busca solicitudes por nombre, DNI o propiedad", async () => {
+    const id = (await adminA.post("rental-requests", { contract_id: contract, type: "consulta", title: "Pérdida de agua", body: "Revisar" })
+      .expect(201)).body.item.id as string;
+    const found = async (s: Session, q: string) =>
+      ((await s.get("rental-requests?" + new URLSearchParams({ q })).expect(200)).body.data as { id: string }[]).some((r) => r.id === id);
+    for (const q of ["Tomás", "30.123.456", "30123456", "recibidos-admin", "Calle recibidos-admin"]) expect(await found(adminA, q), q).toBe(true);
+    expect(await found(adminA, "99887766")).toBe(false);
+    // Otra inmobiliaria no la encuentra, ni por DNI.
+    expect(await found(adminB, "30123456")).toBe(false);
   });
 });

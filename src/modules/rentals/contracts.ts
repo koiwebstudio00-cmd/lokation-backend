@@ -34,7 +34,7 @@ const contractFields = z.object({
   end_date: dateField,
   monthly_rent: money,
   currency: z.enum(["ARS", "USD"]),
-  due_day: z.number().int().min(1).max(28)
+  due_day: z.number().int().min(1).max(30)
 }).strict();
 
 export const createContractSchema = contractFields.refine((data) => data.end_date > data.start_date, {
@@ -220,6 +220,9 @@ const newProperty = z.object({
   direccion: z.string().trim().min(3, "Ingresá la dirección.").max(300),
   // `monoambiente` (pantallas viejas) se guarda como departamento.
   tipo: z.enum(TIPOS_FILTRO).transform(tipoDeAlta),
+  // Localidad y barrio: para ubicarla en listados, reportes y el mensaje al equipo.
+  ciudad: z.string().trim().max(120).optional(),
+  zona: z.string().trim().max(120).optional(),
   publicar: z.boolean().default(false)
 }).strict();
 const wizardShare = z.object({
@@ -239,23 +242,28 @@ const createExtras = z.object({
   nueva_propiedad: newProperty.optional(),
   titularidad: wizardOwnership.optional(),
   deposito: money.optional(),
+  deposito_moneda: z.enum(["ARS", "USD"]).optional(),
   activar: z.object({ note: z.string().trim().min(5).max(1000) }).strict().optional()
 });
 
 rentalContractRoutes.post("/rental-contracts", async (req, res) => {
-  const { guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, activar, ...fields } = req.body ?? {};
-  const extras = createExtras.parse({ guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, activar });
+  const { guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, deposito_moneda, activar, ...fields } = req.body ?? {};
+  const extras = createExtras.parse({ guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, deposito_moneda, activar });
   const auth = req.auth!;
   let contract;
   try {
     contract = await runWithRentalContext(context(auth), async (tx) => {
       let propertyId = fields.property_id as string | undefined;
       if (extras.nueva_propiedad) {
-        const { publicar, ...data } = extras.nueva_propiedad;
+        const { publicar, ciudad, zona, ...data } = extras.nueva_propiedad;
+        // El precio publicado arranca con el alquiler del contrato (antes quedaba en 0).
+        const rent = Number(fields.monthly_rent);
         const created = await tx.property.create({ data: { ...data,
+          ciudad: ciudad || null, zona: zona || null,
           tenantId: auth.tenantId!, userId: auth.userId, slug: `administracion-${randomUUID()}`,
           managed: true, administrationOnly: !publicar, estado: publicar ? "pausado" : "privado",
-          operacion: "alquiler", precio: 0, moneda: "ARS" }, select: { id: true } });
+          operacion: "alquiler", precio: Number.isFinite(rent) && rent > 0 ? rent : 0,
+          moneda: fields.currency === "USD" ? "USD" : "ARS" }, select: { id: true } });
         propertyId = created.id;
       }
       // Titularidad: personas existentes o nuevas, con el interlocutor como propietario del contrato.
@@ -290,7 +298,8 @@ rentalContractRoutes.post("/rental-contracts", async (req, res) => {
         await tx.rentalGuarantor.create({ data: { tenantId: auth.tenantId!, contractId: draft.id, personId: id } });
       }
       if (extras.payer) await setPayer(tx, auth, draft.id, extras.payer);
-      if (extras.deposito) await tx.$executeRaw`UPDATE rental_contracts SET deposit=${extras.deposito}::numeric WHERE id=${draft.id}::uuid`;
+      if (extras.deposito) await tx.$executeRaw`UPDATE rental_contracts SET deposit=${extras.deposito}::numeric,
+        deposit_currency=${extras.deposito_moneda ?? fields.currency ?? "ARS"}::moneda_enum WHERE id=${draft.id}::uuid`;
       if (extras.condiciones) {
         const t = extras.condiciones;
         await tx.rentalTerms.create({ data: { tenantId: auth.tenantId!, createdById: auth.userId, contractId: draft.id,
@@ -337,9 +346,10 @@ rentalContractRoutes.get("/rental-contracts/:id", async (req, res) => {
       tx.$queryRaw<{ id: string; nombre: string }[]>`SELECT u.id, u.nombre FROM properties p JOIN users u ON u.id = p.user_id WHERE p.id = ${contract.propertyId}::uuid`,
       tx.$queryRaw<{ percentage: string | null; category: string | null }[]>`SELECT rental_property_fee(${contract.propertyId}::uuid)::text AS percentage,
         (SELECT c.name FROM properties p JOIN rental_fee_categories c ON c.id = p.rental_fee_category_id WHERE p.id = ${contract.propertyId}::uuid) AS category`,
-      tx.$queryRaw<{ deposit: string | null }[]>`SELECT deposit::text FROM rental_contracts WHERE id = ${id}::uuid`
+      tx.$queryRaw<{ deposit: string | null; deposit_currency: string | null }[]>`SELECT deposit::text, deposit_currency::text FROM rental_contracts WHERE id = ${id}::uuid`
     ]);
-    return { owners, guarantors, payer: payers[0] ?? null, responsible: responsible[0] ?? null, fee: fee[0] ?? null, deposit: deposit[0]?.deposit ?? null };
+    return { owners, guarantors, payer: payers[0] ?? null, responsible: responsible[0] ?? null, fee: fee[0] ?? null, deposit: deposit[0]?.deposit ?? null,
+      depositCurrency: deposit[0]?.deposit_currency ?? null };
   });
   res.json({ contract: { ...record,...account, owner: party(owner), tenantPerson: party(tenantPerson),
     currentRent: adjustments[0]?.amount ?? contract.monthlyRent, currentRentSince: adjustments[0]?.effectivePeriod ?? contract.startDate,
@@ -348,7 +358,8 @@ rentalContractRoutes.get("/rental-contracts/:id", async (req, res) => {
     // Sin pagador cargado, paga el inquilino.
     payer: extra.payer ?? { person_id: contract.tenantPersonId, nombre: tenantPerson.nombre, isTenant: true },
     responsible: extra.responsible, fee: extra.fee,
-    deposit: extra.deposit === null ? null : new Prisma.Decimal(extra.deposit).toString() } });
+    deposit: extra.deposit === null ? null : new Prisma.Decimal(extra.deposit).toString(),
+    depositCurrency: extra.deposit === null ? null : extra.depositCurrency ?? contract.currency } });
 });
 
 rentalContractRoutes.patch("/rental-contracts/:id", async (req, res) => {

@@ -1,4 +1,5 @@
 import express, { Router } from "express";
+import { searchFilter } from "./search.js";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -394,13 +395,6 @@ rentalPaymentRoutes.get("/rental-payment-batches/:id", async (req, res) => {
  * DNI o CUIT exacto de las personas indicadas (plan 2 §3.3). El documento no
  * se devuelve en la lista.
  */
-function searchFilter(q: string, text: Prisma.Sql, people: Prisma.Sql[]) {
-  const like = Prisma.sql`${text} ILIKE ${"%" + q + "%"}`;
-  const digits = q.replace(/\D/g, "");
-  if (digits.length < 7) return like;
-  return Prisma.sql`(${like} OR EXISTS (SELECT FROM fic_profiles fp WHERE fp.person_id IN (${Prisma.join(people)})
-    AND (regexp_replace(coalesce(fp.dni, ''), '\\D', '', 'g') = ${digits} OR regexp_replace(coalesce(fp.cuit, ''), '\\D', '', 'g') = ${digits})))`;
-}
 
 const RECEIVED_STATES = ["cobrado", "parcial", "pendiente", "vencido", "revertido"] as const;
 const receivedQuery = z.object({
@@ -533,12 +527,16 @@ rentalPaymentRoutes.get("/rental-settlements", async (req, res) => {
     const [rows, [count]] = await Promise.all([
       tx.$queryRaw<Record<string, unknown>[]>`SELECT s.id, s.contract_id, ch.period, ch.concept, p.titulo AS property, o.nombre AS owner,
           s.gross::text, s.commission::text, s.expenses::text, s.net::text, s.currency::text, s.status, s.paid_at, s.payment_method,
-          s.payment_reference, s.cancel_reason, s.created_at,
+          s.payment_reference, s.cancel_reason, s.created_at, s.note, s.cancelled_at,
+          -- Para el detalle del panel: quién lo preparó, quién lo pagó y quién lo canceló.
+          cu.nombre AS created_by, pu.nombre AS paid_by, xu.nombre AS cancelled_by,
           (SELECT coalesce(json_agg(json_build_object('id', a.id, 'name', a.name, 'mime', a.mime, 'kind', a.kind) ORDER BY a.created_at), '[]'::json)
             FROM rental_payment_attachments a WHERE a.settlement_id = s.id) AS attachments
         FROM rental_settlements s JOIN rental_charges ch ON ch.id = s.charge_id JOIN rental_contracts c ON c.id = s.contract_id
         JOIN properties p ON p.id = c.property_id LEFT JOIN rental_people o ON o.id = c.owner_person_id
         LEFT JOIN rental_people t ON t.id = c.tenant_person_id
+        LEFT JOIN users cu ON cu.id = s.created_by_id LEFT JOIN users pu ON pu.id = s.paid_by_id
+        LEFT JOIN users xu ON xu.id = s.cancelled_by_id
         WHERE ${where} ORDER BY ch.period DESC, s.created_at DESC, s.id LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`,
       tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM rental_settlements s JOIN rental_charges ch ON ch.id = s.charge_id
         JOIN rental_contracts c ON c.id = s.contract_id JOIN properties p ON p.id = c.property_id
