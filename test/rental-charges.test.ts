@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { currentPeriod } from "../src/modules/rentals/terms.js";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   const now = currentPeriod();
   const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
   const future = next.toISOString().slice(0, 7);

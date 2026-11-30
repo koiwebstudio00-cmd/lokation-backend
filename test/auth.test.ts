@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { randomToken, sha256, addDays, addHours } from "../src/lib/tokens.js";
 import {
   adminDb,
@@ -12,7 +12,7 @@ import {
 } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Auth por API", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let agenteEmail = "";
   let agenteId = "";
 

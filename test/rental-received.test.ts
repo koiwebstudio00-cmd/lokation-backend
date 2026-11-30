@@ -1,7 +1,7 @@
 import bcrypt from "bcrypt";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 /**
@@ -11,7 +11,7 @@ import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll 
  * Admin, Vendedor propio y ajeno.
  */
 describe.runIf(DB_AVAILABLE)("Alquileres · Pagos recibidos y edición de cobros", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   const today = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
   const daysFrom = (days: number) => new Date(Date.parse(`${today}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
   const monthOf = (days: number) => daysFrom(days).slice(0, 7);

@@ -3,10 +3,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { encodeCBOR } from "@levischuck/tiny-cbor";
 import * as OTPAuth from "otpauth";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedSuperAdmin, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 import { runWithContext } from "../src/lib/prisma.js";
-const app = buildApp();
+const app = buildTestApp();
 const password = "New-secure-password-123!";
 async function login(email: string, pass = TEST_PASSWORD, otp?: string) {
   const agent = request.agent(app); const res = await agent.post("/v1/auth/login").send({ email, password: pass, otp });

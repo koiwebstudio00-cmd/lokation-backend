@@ -1,7 +1,7 @@
 import request from "supertest";
 import { runWithContext } from "../src/lib/prisma.js";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import {
   adminDb,
   DB_AVAILABLE,
@@ -14,7 +14,7 @@ import {
 
 type Agent = ReturnType<typeof request.agent>;
 
-async function login(app: ReturnType<typeof buildApp>, email: string) {
+async function login(app: ReturnType<typeof buildTestApp>, email: string) {
   const agent = request.agent(app);
   const res = await agent.post("/v1/auth/login").send({ email, password: TEST_PASSWORD });
   expect(res.status).toBe(200);
@@ -22,7 +22,7 @@ async function login(app: ReturnType<typeof buildApp>, email: string) {
 }
 
 describe.runIf(DB_AVAILABLE)("Feedback (sugerencias y reportes)", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let A: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let B: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let adminA: { agent: Agent; csrf: string };

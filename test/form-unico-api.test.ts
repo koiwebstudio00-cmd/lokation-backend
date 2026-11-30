@@ -7,13 +7,13 @@
 import bcrypt from "bcrypt";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, completa, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 type Seed = Awaited<ReturnType<typeof seedTenantWithUsers>>;
 
 describe.runIf(DB_AVAILABLE)("Formulario único: API", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let a: Seed;
   let b: Seed;
   let community: { id: string; email: string };

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { nextAdjustment, termsSchema, commissionProposal } from "../src/modules/rentals/terms.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll, createPaymentFixture } from "./helpers.js";
@@ -13,7 +13,7 @@ it("valida porcentajes y reglas coherentes", () => {
   expect(termsSchema.safeParse({...conditions,adjustment_method:"ICL",fixed_percent:null}).success).toBe(true);
 });
 describe.runIf(DB_AVAILABLE)("Condiciones económicas", () => {
-  const app = buildApp(), admin = request.agent(app), other = request.agent(app), agent = request.agent(app);
+  const app = buildTestApp(), admin = request.agent(app), other = request.agent(app), agent = request.agent(app);
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>, b: typeof a;
   let csrf: string, csrfB: string, contractId: string, termId: string;
   const save = (body: object) => admin.post(`/v1/rental-contracts/${contractId}/terms`).set("x-csrf-token",csrf).send(body);

@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 type Agent = ReturnType<typeof request.agent>;
 
 describe.runIf(DB_AVAILABLE)("Aislamiento HTTP entre inmobiliarias", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let A: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let B: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let adminA: { agent: Agent; csrf: string };

@@ -2,7 +2,7 @@ import bcrypt from "bcrypt";
 import request from "supertest";
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 /**
@@ -10,7 +10,7 @@ import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll 
  * (B-6), listados de pagos (B-7) y medio de pago cerrado (B-10).
  */
 describe.runIf(DB_AVAILABLE)("Alquileres · cobros, comprobantes y pagos", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   const today = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
   const PDF = Buffer.from("%PDF-1.4\n% comprobante de prueba\n%%EOF\n");
   type Session = Awaited<ReturnType<typeof login>>;

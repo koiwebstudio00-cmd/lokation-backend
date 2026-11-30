@@ -2,7 +2,7 @@
 import bcrypt from "bcrypt";
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { armarPayload, PushDispositivoMuerto, type PushDestino, type PushMensaje } from "../src/lib/push.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { processPushOnce } from "../src/modules/push/worker.js";
@@ -26,7 +26,7 @@ describe("Push: payload (sin BD)", () => {
 });
 
 describe.runIf(DB_AVAILABLE)("Push al celular", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let a: Seed;
   let b: Seed;
   let communityEmail = "";

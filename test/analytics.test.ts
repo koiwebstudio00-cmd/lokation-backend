@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { previousPeriod } from "../src/modules/analytics/routes.js";
 import {
   adminDb,
@@ -12,14 +12,14 @@ import {
 
 type Agent = ReturnType<typeof request.agent>;
 
-async function loginAgent(app: ReturnType<typeof buildApp>, email: string) {
+async function loginAgent(app: ReturnType<typeof buildTestApp>, email: string) {
   const agent = request.agent(app);
   await agent.post("/v1/auth/login").send({ email, password: TEST_PASSWORD });
   return agent;
 }
 
 describe.runIf(DB_AVAILABLE)("Analíticas", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let adminA: Agent;
   let agenteA: Agent;
   let sellerId = "";

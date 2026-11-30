@@ -1,11 +1,11 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { signAgentServiceToken } from "../src/lib/agent-service-token.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, truncateAll } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Credencial interna del servicio de IA", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let b: Awaited<ReturnType<typeof seedTenantWithUsers>>;
 

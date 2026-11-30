@@ -1,10 +1,10 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 describe.runIf(DB_AVAILABLE)("Propiedades administradas", () => {
-  const app = buildApp(); const admin = request.agent(app), other = request.agent(app);
+  const app = buildTestApp(); const admin = request.agent(app), other = request.agent(app);
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let b: typeof a; let csrf: string; let propertyId: string;
   beforeAll(async () => {

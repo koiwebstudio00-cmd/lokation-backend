@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { processDeliveriesOnce } from "../src/modules/webhooks/worker.js";
 import { setTenantEstado } from "../src/modules/tenants/service.js";
 import {
@@ -23,7 +23,7 @@ interface Received {
 }
 
 describe.runIf(DB_AVAILABLE)("Webhooks: outbox, entrega firmada y reintentos", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let adminA: { agent: Agent; csrf: string };
   let receiver: Server;
   let receiverUrl = "";

@@ -1,13 +1,13 @@
 import request from 'supertest';
 import {randomUUID} from 'node:crypto';
 import {beforeAll,describe,expect,it,vi} from 'vitest';
-import {buildApp} from '../src/app.js';
+import {buildTestApp} from './http-app.js';
 import {runWithContext} from '../src/lib/prisma.js';
 import {newDocumentKey,saveRentalPdf,readRentalPdf,deleteRentalPdf} from '../src/lib/rental-documents-storage.js';
 import {purgeExpiredVaultFiles} from '../src/modules/rentals/trash.worker.js';
 import {adminDb,DB_AVAILABLE,seedTenantWithUsers,TEST_PASSWORD,truncateAll} from './helpers.js';
 describe.runIf(DB_AVAILABLE)('Vault retention',()=>{
- const app=buildApp(),admin=request.agent(app);let a:Awaited<ReturnType<typeof seedTenantWithUsers>>,b:typeof a,csrf:string;
+ const app=buildTestApp(),admin=request.agent(app);let a:Awaited<ReturnType<typeof seedTenantWithUsers>>,b:typeof a,csrf:string;
  const pdf=Buffer.from('%PDF-1.4\nRetention fixture\n%%EOF\n');
  beforeAll(async()=>{await truncateAll();a=await seedTenantWithUsers('retention-a');b=await seedTenantWithUsers('retention-b');csrf=(await admin.post('/v1/auth/login').send({email:a.admin.email,password:TEST_PASSWORD})).body.csrf_token;});
  async function doc(seed:typeof a,days:number|null,claimed=false){const key=newDocumentKey(seed.tenant.id,randomUUID());await saveRentalPdf(key,pdf);return adminDb().rentalDocument.create({data:{tenantId:seed.tenant.id,uploadedById:seed.admin.id,title:'Retention QA',kind:'otro',visibility:'interna',storageKey:key,size:pdf.length,deletedAt:days===null?null:new Date(Date.now()-days*86400000),purgeClaimedAt:claimed?new Date(Date.now()-6*60000):null}});}

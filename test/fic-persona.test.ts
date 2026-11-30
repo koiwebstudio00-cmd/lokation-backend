@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, describe, it, expect } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import {
   adminDb,
   DB_AVAILABLE,
@@ -10,7 +10,7 @@ import {
 } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("FIC-01", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   async function login(email: string) {
     const session = request.agent(app);
     const { body } = await session

@@ -1,9 +1,9 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, truncateAll } from "./helpers.js";
 describe.runIf(DB_AVAILABLE)("Consulta desde ficha pública", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let b: typeof a;
   let property: { id: string; slug: string };

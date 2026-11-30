@@ -1,10 +1,10 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll, completa } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("FIC: alcance del vendedor", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   async function login(email: string) {
     const client = request.agent(app);
     const { body } = await client.post("/v1/auth/login").send({ email, password: TEST_PASSWORD }).expect(200);

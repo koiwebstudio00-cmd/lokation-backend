@@ -1,11 +1,11 @@
 import { sha256 } from "../src/lib/tokens.js";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll, createPaymentFixture } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Portal de alquileres por inmobiliaria", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let b: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let contractA: string;

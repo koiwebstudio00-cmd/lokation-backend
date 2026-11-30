@@ -3,7 +3,7 @@
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcrypt";
 import request from "supertest";
-import type { Express } from "express";
+import type { Server } from "node:http";
 
 export const DB_AVAILABLE = Boolean(process.env.DATABASE_URL_TEST);
 
@@ -72,7 +72,7 @@ export async function seedSuperAdmin() {
 const TEST_WEBP = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA", "base64");
 
 /** Hace el PUT a las URLs firmadas que devuelve presign, como haría el navegador. */
-export async function uploadPresigned(app: Express, uploads: { upload_url: string }[]) {
+export async function uploadPresigned(app: Server, uploads: { upload_url: string }[]) {
   for (const { upload_url } of uploads) {
     const url = new URL(upload_url);
     const res = await request(app).put(url.pathname + url.search).set("Content-Type", "image/webp").send(TEST_WEBP);

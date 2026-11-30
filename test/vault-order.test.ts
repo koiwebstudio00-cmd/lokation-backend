@@ -1,10 +1,10 @@
 import request from "supertest";
 import {beforeAll,describe,expect,it} from "vitest";
-import {buildApp} from "../src/app.js";
+import {buildTestApp} from "./http-app.js";
 import {adminDb,DB_AVAILABLE,seedTenantWithUsers,TEST_PASSWORD,truncateAll} from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Bóveda: ordenamiento, filtros y fecha de modificación",()=>{
- const app=buildApp(),admin=request.agent(app),agent=request.agent(app);let a:Awaited<ReturnType<typeof seedTenantWithUsers>>,csrf:string,csrfAgent:string,folder:string,doc:string;
+ const app=buildTestApp(),admin=request.agent(app),agent=request.agent(app);let a:Awaited<ReturnType<typeof seedTenantWithUsers>>,csrf:string,csrfAgent:string,folder:string,doc:string;
  beforeAll(async()=>{
   await truncateAll();a=await seedTenantWithUsers("vault-order");const b=await seedTenantWithUsers("vault-order-other");
   csrf=(await admin.post('/v1/auth/login').send({email:a.admin.email,password:TEST_PASSWORD})).body.csrf_token;

@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 import { identityTerms, normalizeSearchText, resolvePropertyType, zoneAlternatives } from "../src/modules/agent/property-search.js";
 import { runWithContext } from "../src/lib/prisma.js";
@@ -26,7 +26,7 @@ describe("Normalizacion de busqueda", () => {
 });
 
 describe.runIf(DB_AVAILABLE)("Busqueda e identificacion del agente con RLS", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let key = "", keyB = "", exportKey = "";
   let target = "", far = "", mono = "", sold = "";

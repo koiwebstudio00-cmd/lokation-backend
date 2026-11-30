@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import {
   DB_AVAILABLE,
   seedSuperAdmin,
@@ -9,7 +9,7 @@ import {
   truncateAll
 } from "./helpers.js";
 
-async function loginAgent(app: ReturnType<typeof buildApp>, email: string, password = TEST_PASSWORD) {
+async function loginAgent(app: ReturnType<typeof buildTestApp>, email: string, password = TEST_PASSWORD) {
   const agent = request.agent(app);
   const res = await agent.post("/v1/auth/login").send({ email, password });
   expect(res.status).toBe(200);
@@ -17,7 +17,7 @@ async function loginAgent(app: ReturnType<typeof buildApp>, email: string, passw
 }
 
 describe.runIf(DB_AVAILABLE)("Usuarios por API", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let A: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let B: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let superAdmin: Awaited<ReturnType<typeof seedSuperAdmin>>;

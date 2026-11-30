@@ -1,10 +1,10 @@
 import request from 'supertest';
 import {beforeAll,describe,it,expect} from 'vitest';
-import {buildApp} from '../src/app.js';
+import {buildTestApp} from './http-app.js';
 import {runWithContext} from '../src/lib/prisma.js';
 import {adminDb,DB_AVAILABLE,seedTenantWithUsers,TEST_PASSWORD,truncateAll} from './helpers.js';
 describe.runIf(DB_AVAILABLE)('Community: permisos y aislamiento',()=>{
- const app=buildApp(),admin=request.agent(app),community=request.agent(app);
+ const app=buildTestApp(),admin=request.agent(app),community=request.agent(app);
  let a:Awaited<ReturnType<typeof seedTenantWithUsers>>,b:typeof a,cs:string,ca:string,uid:string,own:string,shared:string,privateId:string,folder:string;
  const pdf=Buffer.from('%PDF-1.4\nCommunity QA\n%%EOF\n');
  const post=(path:string,body:object)=>community.post(path).set('x-csrf-token',cs).send(body);

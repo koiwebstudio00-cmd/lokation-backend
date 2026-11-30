@@ -1,11 +1,11 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Legajos por contrato", () => {
-  const app = buildApp(), admin = request.agent(app), other = request.agent(app), agent = request.agent(app);
+  const app = buildTestApp(), admin = request.agent(app), other = request.agent(app), agent = request.agent(app);
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>, b: typeof a;
   let csrf: string, csrfB: string, contractId: string, renter: string, guarantor: string, outsider: string, foreign: string, documentId: string;
   const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n");

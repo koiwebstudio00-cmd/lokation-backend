@@ -1,7 +1,7 @@
 import bcrypt from "bcrypt";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 /**
@@ -10,7 +10,7 @@ import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll 
  * alcance del Vendedor (propias y partes de sus contratos, nunca de otros).
  */
 describe.runIf(DB_AVAILABLE)("Alquileres · personas", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   const today = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
   type Session = Awaited<ReturnType<typeof login>>;
   async function login(email: string) {

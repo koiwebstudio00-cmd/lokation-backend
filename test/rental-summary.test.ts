@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 /**
@@ -8,7 +8,7 @@ import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll 
  * del Resumen. Dos inmobiliarias; Admin ve todo y el Vendedor solo lo suyo.
  */
 describe.runIf(DB_AVAILABLE)("Alquileres · Resumen (Para hacer y cartera)", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   const today = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
   const daysFrom = (days: number) => new Date(Date.parse(`${today}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
   const monthStart = (date: string) => new Date(`${date.slice(0, 7)}-01T00:00:00Z`);

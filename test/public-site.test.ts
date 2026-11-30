@@ -1,12 +1,12 @@
 import { config } from "../src/config.js";
 import request from "supertest";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedSuperAdmin, seedTenantWithUsers,
   TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Alta y sitio público por inmobiliaria", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let b: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let adminA: ReturnType<typeof request.agent>;

@@ -12,7 +12,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { config } from "../src/config.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { processChannelEventsOnce } from "../src/modules/integrations/zernioWebhook.worker.js";
@@ -83,7 +83,7 @@ function eventoWhatsappSaliente(
 const yaSeEnfrio = () => ({ ahora: new Date(Date.now() + 60_000) });
 
 describe.runIf(DB_AVAILABLE)("Zernio: creación idempotente del profile", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let admin: ReturnType<typeof request.agent>;
   let csrf = "";
   let tenantId = "";
@@ -321,7 +321,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: RLS de channel_accounts", () => {
 });
 
 describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y worker", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let A: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   const ACCOUNT_ID = "acc_webhook_1";
   let channelAccountId = "";

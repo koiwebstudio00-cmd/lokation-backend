@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import {
   adminDb,
   DB_AVAILABLE,
@@ -12,7 +12,7 @@ import {
 } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   const db = adminDb;
   const today = new Date().toISOString().slice(0, 10);
   const year = Number(today.slice(0, 4));

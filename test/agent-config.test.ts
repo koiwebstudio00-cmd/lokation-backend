@@ -1,10 +1,10 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Configuración del agente por inmobiliaria", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let adminA: ReturnType<typeof request.agent>;
   let adminB: ReturnType<typeof request.agent>;
   let csrfA = "";

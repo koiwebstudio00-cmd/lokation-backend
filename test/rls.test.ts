@@ -2,7 +2,7 @@
 // Usan runWithContext (conexión app_rt) contra la BD de test.
 import { beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import {
   DB_AVAILABLE,
@@ -13,6 +13,7 @@ import {
 } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Aislamiento RLS", () => {
+  const app = buildTestApp();
   let A: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let B: Awaited<ReturnType<typeof seedTenantWithUsers>>;
 
@@ -123,7 +124,6 @@ describe.runIf(DB_AVAILABLE)("Aislamiento RLS", () => {
   });
 
   it("API: un admin de A no ve el tenant B en /tenants/current ni su equipo", async () => {
-    const app = buildApp();
     const agent = request.agent(app);
     await agent
       .post("/v1/auth/login")
@@ -137,7 +137,6 @@ describe.runIf(DB_AVAILABLE)("Aislamiento RLS", () => {
   });
 
   it("API: /tenants es solo para super_admin", async () => {
-    const app = buildApp();
     const agent = request.agent(app);
     await agent
       .post("/v1/auth/login")

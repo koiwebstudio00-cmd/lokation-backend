@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
+import { serveTestApp } from "./http-app.js";
 import request from "supertest";
 import { config } from "../src/config.js";
 import { localStorageRouter } from "../src/lib/local-storage.js";
@@ -11,8 +12,7 @@ import { deleteObjects, newAttachmentKey, newImageKey, presignUpload, publicUrl,
 const tenantId = "11111111-1111-1111-1111-111111111111";
 const propertyId = "22222222-2222-2222-2222-222222222222";
 const webp = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA", "base64");
-const app = express();
-app.use("/media", localStorageRouter());
+const app = serveTestApp(express().use("/media", localStorageRouter()));
 const previous = config.LOCAL_STORAGE_DIR;
 
 beforeAll(async () => { config.LOCAL_STORAGE_DIR = await mkdtemp(join(tmpdir(), "cubiko-storage-")); });

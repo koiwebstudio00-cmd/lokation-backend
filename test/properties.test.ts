@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import {
   DB_AVAILABLE,
@@ -13,7 +13,7 @@ import {
 
 type Agent = ReturnType<typeof request.agent>;
 
-async function loginAgent(app: ReturnType<typeof buildApp>, email: string) {
+async function loginAgent(app: ReturnType<typeof buildTestApp>, email: string) {
   const agent = request.agent(app);
   const res = await agent.post("/v1/auth/login").send({ email, password: TEST_PASSWORD });
   return { agent, csrf: res.body.csrf_token as string };
@@ -34,7 +34,7 @@ const patch = (a: Agent, csrf: string, url: string, body: object) =>
   a.patch(url).set("x-csrf-token", csrf).send(body);
 
 describe.runIf(DB_AVAILABLE)("Propiedades: CRUD sin fricción e imágenes", () => {
-  const app = buildApp();
+  const app = buildTestApp();
   let A: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let B: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let agenteA: { agent: Agent; csrf: string };

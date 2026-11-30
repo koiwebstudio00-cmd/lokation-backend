@@ -3,14 +3,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
+import { serveTestApp } from "./http-app.js";
 import request from "supertest";
 import { config } from "../src/config.js";
 import { localPath, localUploadUrl, localStorageRouter, deleteLocalObjects, assertLocalObject } from "../src/lib/local-storage.js";
 const previous = config.LOCAL_STORAGE_DIR;
 const key = "11111111-1111-1111-1111-111111111111/22222222-2222-2222-2222-222222222222/33333333-3333-3333-3333-333333333333.webp";
 const data = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA", "base64");
-const app = express();
-app.use("/media", localStorageRouter());
+const app = serveTestApp(express().use("/media", localStorageRouter()));
 function uploadPath() { const url = new URL(localUploadUrl(key)); return url.pathname + url.search; }
 beforeAll(async () => { config.LOCAL_STORAGE_DIR = await mkdtemp(join(tmpdir(), "ubikka-media-")); });
 afterAll(async () => { await rm(config.LOCAL_STORAGE_DIR, { recursive: true, force: true }); config.LOCAL_STORAGE_DIR = previous; });

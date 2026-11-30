@@ -3,14 +3,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { OAuth2Client } from "google-auth-library";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./http-app.js";
 import { setupTotp } from "../src/modules/platform/security.js";
 import { config } from "../src/config.js";
 import { sha256 } from "../src/lib/tokens.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { adminDb, DB_AVAILABLE, seedSuperAdmin, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
-const app = buildApp();
+const app = buildTestApp();
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const audience = "ubikka-test.apps.googleusercontent.com";
 const originalClient = config.GOOGLE_CLIENT_ID;

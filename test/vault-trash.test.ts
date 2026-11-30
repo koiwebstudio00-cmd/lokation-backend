@@ -1,10 +1,10 @@
 import request from 'supertest';
 import {beforeAll,describe,expect,it} from 'vitest';
-import {buildApp} from '../src/app.js';
+import {buildTestApp} from './http-app.js';
 import {runWithContext} from '../src/lib/prisma.js';
 import {adminDb,DB_AVAILABLE,seedTenantWithUsers,TEST_PASSWORD,truncateAll} from './helpers.js';
 describe.runIf(DB_AVAILABLE)('Vault batch and trash',()=>{
- const app=buildApp(),admin=request.agent(app),agent=request.agent(app),other=request.agent(app);
+ const app=buildTestApp(),admin=request.agent(app),agent=request.agent(app),other=request.agent(app);
  let a:Awaited<ReturnType<typeof seedTenantWithUsers>>,csrf:string,csrfAgent:string,csrfOther:string,folder:string,destination:string,foreign:string;
  const ids:string[]=[];
  const pdf=Buffer.from('%PDF-1.4\nQA trash\n%%EOF\n');

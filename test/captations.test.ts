@@ -1,10 +1,10 @@
 import request from 'supertest';
 import {beforeAll,describe,it,expect} from 'vitest';
-import {buildApp} from '../src/app.js';
+import {buildTestApp} from './http-app.js';
 import {runWithContext} from '../src/lib/prisma.js';
 import {adminDb,DB_AVAILABLE,seedTenantWithUsers,TEST_PASSWORD,truncateAll} from './helpers.js';
 describe.runIf(DB_AVAILABLE)('Captaciones: permisos, vínculos y persistencia',()=>{
- const app=buildApp(),admin=request.agent(app),agent=request.agent(app),other=request.agent(app),community=request.agent(app);
+ const app=buildTestApp(),admin=request.agent(app),agent=request.agent(app),other=request.agent(app),community=request.agent(app);
  let a:Awaited<ReturnType<typeof seedTenantWithUsers>>,b:typeof a,ca:string,cs:string,cb:string,id:string,foreignId:string;
  const body={title:'Departamento a captar',address:'Calle QA 123',city:'Ciudad QA',zone:'Centro',type:'departamento',operation:'alquiler',details:{currency:'ARS',price:400000,publication:'no_publicar',keys:'En oficina'}};
  beforeAll(async()=>{
