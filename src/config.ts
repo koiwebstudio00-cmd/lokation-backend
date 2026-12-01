@@ -34,6 +34,8 @@ const envSchema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   EMAIL_FROM: z.string().default("Plataforma <no-reply@localhost>"),
+  // Casilla de Koi que recibe los reportes de error y problemas del panel.
+  SUPPORT_EMAIL: z.string().email().optional().or(z.literal("").transform(() => undefined)),
   // Archivos en el disco persistente del VPS: imágenes públicas servidas en
   // /media y documentos privados en LOCAL_STORAGE_DIR/private.
   LOCAL_STORAGE_DIR: z.string().default("./storage"),

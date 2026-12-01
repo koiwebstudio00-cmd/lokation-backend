@@ -140,6 +140,22 @@ Resumen del resto (mismo patrón; SQL completo en la migración inicial):
 | `handoffs` | quien ve la conversación; worker interno | agent | agent y worker | nadie |
 | `refresh_tokens` / `password_resets` | **sin acceso para `app_rt` vía RLS de dueño propio** — solo el módulo auth con queries dedicadas (policy `user_id = ctx_user_id()` para revocación de sesiones propias) | — | — | — |
 
+### Sugerencias y reportes (`feedback_*`)
+
+Canal de soporte entre cada inmobiliaria y Koi. Migraciones `feedback_soporte` y `feedback_avisos`.
+
+| Acción | `admin`, `agente`, `community` | `super_admin` (Koi) |
+|---|---|---|
+| Ver publicaciones, capturas y respuestas | Solo de su tenant | Todas |
+| Publicar | Sí, como autor | No |
+| Responder | En su tenant (`autor_tenant_id = ctx_tenant_id()`) | Sí (`autor_tenant_id` NULL = soporte) |
+| Borrar respuesta | Solo la propia | Cualquiera |
+| Cambiar estado | Solo el autor y solo a `resuelta` (trigger `feedback_autor_solo_resuelve`) | Cualquiera |
+| Borrar publicación | No | Sí |
+| `feedback_actividad` | No | Lectura |
+
+Las respuestas que otra inmobiliaria dejó cuando el canal era compartido no se borraron: la policy las oculta y Koi las sigue viendo. Avisos: triggers sobre `notifications` (Koi recibe publicaciones y respuestas; el autor, respuestas y cambios de estado de Koi). `community` solo ve avisos con `href` `/sugerencias-y-reportes/…`. Cobertura: `test/feedback.test.ts`, `test/community.test.ts`.
+
 ## 5. Publicación sin fricción
 
 **No hay flujo de aprobación.** Decisión de producto (validada con el MVP de Lamelas): la propiedad queda visible en el sitio público desde el alta. No existen estados de publicación ni triggers de transición — el único estado es el comercial (`disponible|reservado|proximamente|pausado|vendida|alquilada`), que no restringe visibilidad (la web pública igual filtra `estado=disponible`).

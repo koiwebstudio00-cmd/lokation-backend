@@ -54,7 +54,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     const allowed = /^\/auth(?:\/|$)/.test(path)
       || /^\/users\/me(?:\/password)?$/.test(path)
       || (req.method === "GET" && /^\/properties(?:\/|$)/.test(path))
-      || /^\/(tasks|feedback|rental-documents|vault-folders|file-transfers)(?:\/|$)/.test(path);
+      || /^\/(tasks|feedback|notifications|rental-documents|vault-folders|file-transfers)(?:\/|$)/.test(path);
     if (!allowed) throw new ApiError("FORBIDDEN", "Tu rol Community no tiene acceso a esta funcionalidad.");
   }
 

@@ -18,7 +18,7 @@ describe.runIf(DB_AVAILABLE)('Community: permisos y aislamiento',()=>{
  });
  it('permite sesión y bloquea módulos administrativos, consultas y notificaciones antiguas',async()=>{
   expect((await community.get('/v1/auth/me').expect(200)).body.user.rol).toBe('community');
-  for(const path of ['/v1/leads','/v1/users','/v1/analytics','/v1/rental-contracts','/v1/clients','/v1/conversations','/v1/notifications','/v1/vault-activity'])await community.get(path).expect(403);
+  for(const path of ['/v1/leads','/v1/users','/v1/analytics','/v1/rental-contracts','/v1/clients','/v1/conversations','/v1/vault-activity'])await community.get(path).expect(403);
  });
  it('lee propiedades propias y ajenas del tenant pero nunca modifica ni obtiene acceso de fotos',async()=>{
   const prop=await adminDb().property.create({data:{tenantId:a.tenant.id,userId:uid,titulo:'Propiedad anterior',administrationOnly:true,slug:'community-own',operacion:'venta',tipo:'casa',precio:100,moneda:'USD'}});
@@ -67,12 +67,21 @@ describe.runIf(DB_AVAILABLE)('Community: permisos y aislamiento',()=>{
   await patch(`/v1/tasks/${task.id}`,{assignedToId:uid}).expect(400);await post('/v1/tasks',{title:'No crear',assignedToId:uid}).expect(403);
   await expect(runWithContext({rol:'community',tenantId:a.tenant.id,userId:uid},tx=>tx.teamTask.update({where:{id:task.id},data:{title:'No SQL'}}))).rejects.toThrow();
  });
- it('crea feedback y participa en publicaciones de otros usuarios',async()=>{
+ it('ve solo los avisos de Sugerencias y reportes, no los avisos viejos de otro rol',async()=>{
+  await adminDb().notification.createMany({data:[
+   {tenantId:a.tenant.id,userId:uid,title:'Consulta vieja',body:'x',href:'/consultas/1'},
+   {tenantId:a.tenant.id,userId:uid,title:'Soporte respondió',body:'x',href:'/sugerencias-y-reportes/1'}]});
+  const res=(await community.get('/v1/notifications').expect(200)).body;
+  expect(res.total).toBe(1);expect(res.items[0].href).toBe('/sugerencias-y-reportes/1');
+ });
+ it('crea feedback, participa en las de su inmobiliaria y da por resuelta solo la propia',async()=>{
   const ownFeedback=(await post('/v1/feedback',{tipo:'sugerencia',titulo:'Idea community',descripcion:'Contenido de prueba'}).expect(201)).body.item.id;
   const foreign=(await admin.post('/v1/feedback').set('x-csrf-token',ca).send({tipo:'sugerencia',titulo:'Privada',descripcion:'Solo admin'}).expect(201)).body.item.id;
   await community.get(`/v1/feedback/${ownFeedback}`).expect(200);await community.get(`/v1/feedback/${foreign}`).expect(200);
   await post(`/v1/feedback/${foreign}/comentarios`,{cuerpo:'Seguimiento compartido'}).expect(201);
-  await patch(`/v1/feedback/${ownFeedback}`,{estado:'resuelta'}).expect(403);
+  await patch(`/v1/feedback/${foreign}`,{estado:'resuelta'}).expect(403);
+  await patch(`/v1/feedback/${ownFeedback}`,{estado:'en_revision'}).expect(403);
+  await patch(`/v1/feedback/${ownFeedback}`,{estado:'resuelta'}).expect(200);
  });
  it('admin asigna el nuevo rol e invita; un cambio revoca la sesión con rol antiguo',async()=>{
   await admin.post('/v1/invitations').set('x-csrf-token',ca).send({email:'nuevo-community@qa.test',rol:'community'}).expect(201);

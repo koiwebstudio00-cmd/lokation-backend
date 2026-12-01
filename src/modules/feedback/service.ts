@@ -1,7 +1,9 @@
-// Feedback — sugerencias y reportes de error de los usuarios del panel.
-// Un solo módulo con discriminador `tipo`. Solo los reportes ('error') aceptan
-// adjuntos (imágenes en el disco del VPS). RLS es la autorización real (ver migración 0014):
-// Lectura global del panel; moderación exclusiva del superadmin.
+// Sugerencias y reportes: canal de soporte entre las inmobiliarias y Koi.
+// Un solo módulo con discriminador `tipo`. Errores y problemas aceptan
+// capturas (imágenes en el disco del VPS). RLS es la autorización real (ver
+// migración feedback_soporte): cada inmobiliaria ve lo suyo; Koi (super_admin)
+// ve todo, responde, cambia estados y borra. Quien publicó puede darla por
+// resuelta. Avisos y registro de actividad los escriben triggers.
 import { ApiError } from "../../lib/errors.js";
 import { sendMail } from "../../lib/mailer.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
@@ -17,7 +19,7 @@ const ctxOf = (a: AccessClaims) => ({
   rol: a.rol
 });
 
-export type FeedbackTipo = "sugerencia" | "error";
+export type FeedbackTipo = "sugerencia" | "problema" | "error";
 export type FeedbackEstado =
   | "nuevo"
   | "en_revision"
@@ -25,16 +27,40 @@ export type FeedbackEstado =
   | "resuelta"
   | "descartada";
 
-// Autor + contadores: es lo que muestra el listado de un vistazo.
-const ITEM_INCLUDE = {
-  _count: { select: { adjuntos: true, comentarios: true } }
-} as const;
+/** Los errores y problemas aceptan capturas; las sugerencias no. */
+export const TIPOS_CON_ADJUNTOS: FeedbackTipo[] = ["error", "problema"];
 
-function visibleItem<T extends { autorId: string; autorNombre: string; urlContexto: string | null; userAgent: string | null }>(item: T, auth: AccessClaims) {
-  const technical = item.autorId === auth.userId || auth.rol === "super_admin";
-  return { ...item, autor: { id: item.autorId, nombre: item.autorNombre || "Usuario" },
-    urlContexto: technical ? item.urlContexto : null, userAgent: technical ? item.userAgent : null };
+const esKoi = (auth: AccessClaims) => auth.rol === "super_admin";
+
+/** Nombre que ve cada lado cuando responde Koi. */
+const SOPORTE = "Soporte";
+
+// Contadores y fecha de la última respuesta: es lo que muestra el listado.
+// RLS se aplica también acá: los conteos solo incluyen respuestas visibles.
+const itemInclude = (auth: AccessClaims) =>
+  ({
+    _count: { select: { adjuntos: true, comentarios: true } },
+    comentarios: { select: { createdAt: true }, orderBy: { createdAt: "desc" as const }, take: 1 },
+    ...(esKoi(auth) ? { tenant: { select: { id: true, nombre: true } } } : {})
+  }) as const;
+
+type ItemRow = {
+  autorId: string;
+  autorNombre: string;
+  comentarios?: { createdAt: Date }[];
+  tenant?: { id: string; nombre: string };
+};
+
+function visibleItem<T extends ItemRow>(item: T) {
+  const { comentarios, tenant, ...rest } = item;
+  return {
+    ...rest,
+    autor: { id: item.autorId, nombre: item.autorNombre || "Usuario" },
+    ultimaRespuestaAt: comentarios?.[0]?.createdAt ?? null,
+    ...(tenant ? { inmobiliaria: tenant } : {})
+  };
 }
+
 async function authorName(tx: Tx, auth: AccessClaims) {
   return (await tx.user.findUnique({ where: { id: auth.userId }, select: { nombre: true } }))?.nombre ?? "Usuario";
 }
@@ -43,15 +69,22 @@ export interface FeedbackFilters {
   tipo?: FeedbackTipo;
   estado?: FeedbackEstado;
   q?: string;
+  /** Solo Koi: una inmobiliaria. */
+  tenantId?: string;
+  /** Solo Koi: publicaciones que Koi todavía no respondió. */
+  sinResponder?: boolean;
   page: number;
   limit: number;
 }
 
 export async function listFeedback(auth: AccessClaims, f: FeedbackFilters) {
   return runWithContext(ctxOf(auth), async (tx) => {
+    const koi = esKoi(auth);
     const where = {
       ...(f.tipo ? { tipo: f.tipo } : {}),
       ...(f.estado ? { estado: f.estado } : {}),
+      ...(koi && f.tenantId ? { tenantId: f.tenantId } : {}),
+      ...(koi && f.sinResponder ? { comentarios: { none: { autorTenantId: null } } } : {}),
       ...(f.q
         ? {
             OR: [
@@ -64,14 +97,14 @@ export async function listFeedback(auth: AccessClaims, f: FeedbackFilters) {
     const [data, total] = await Promise.all([
       tx.feedbackItem.findMany({
         where,
-        include: ITEM_INCLUDE,
+        include: itemInclude(auth),
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip: (f.page - 1) * f.limit,
         take: f.limit
       }),
       tx.feedbackItem.count({ where })
     ]);
-    return { data: data.map(item => visibleItem(item, auth)), meta: { page: f.page, limit: f.limit, total } };
+    return { data: data.map(visibleItem), meta: { page: f.page, limit: f.limit, total } };
   });
 }
 
@@ -85,12 +118,12 @@ export async function createFeedback(
     userAgent?: string;
   }
 ) {
-  // El super_admin no tiene tenant: no crea feedback, solo lo triagea.
+  // Koi no tiene inmobiliaria: no publica, atiende.
   if (!auth.tenantId) {
-    throw new ApiError("FORBIDDEN", "Solo los usuarios de una inmobiliaria pueden dejar feedback.");
+    throw new ApiError("FORBIDDEN", "Solo los usuarios de una inmobiliaria pueden publicar.");
   }
-  return runWithContext(ctxOf(auth), async (tx) => {
-    const item = await tx.feedbackItem.create({
+  const { item, inmobiliaria } = await runWithContext(ctxOf(auth), async (tx) => {
+    const created = await tx.feedbackItem.create({
       data: {
         tenantId: auth.tenantId!,
         autorId: auth.userId,
@@ -101,59 +134,77 @@ export async function createFeedback(
         urlContexto: data.urlContexto ?? null,
         userAgent: data.userAgent ?? null
       },
-      include: ITEM_INCLUDE
+      include: itemInclude(auth)
     });
-    // Los reportes de error suelen ser urgentes: se avisa a los admins del tenant.
-    if (data.tipo === "error") await notifyAdmins(tx, auth.tenantId!, item);
-    return visibleItem(item, auth);
+    const tenant = await tx.tenant.findUnique({ where: { id: auth.tenantId! }, select: { nombre: true } });
+    return { item: visibleItem(created), inmobiliaria: tenant?.nombre ?? "" };
   });
+  // Fuera de la transacción: un correo lento o caído no frena la publicación.
+  if (data.tipo !== "sugerencia") await avisarPorCorreo(item, inmobiliaria);
+  return item;
 }
 
-async function notifyAdmins(
-  tx: Tx,
-  tenantId: string,
-  item: { id: string; titulo: string; descripcion: string }
+/** Errores y problemas suelen ser urgentes: además de la campana, un correo a Koi. */
+async function avisarPorCorreo(
+  item: { id: string; tipo: FeedbackTipo; titulo: string; descripcion: string; autor: { nombre: string } },
+  inmobiliaria: string
 ) {
-  const admins = await tx.user.findMany({
-    where: { tenantId, rol: "admin", estado: "activo" },
-    select: { email: true }
+  if (!config.SUPPORT_EMAIL) return;
+  const tipo = item.tipo === "error" ? "Error" : "Problema";
+  await sendMail({
+    to: config.SUPPORT_EMAIL,
+    subject: `${tipo} reportado por ${inmobiliaria}: ${item.titulo}`,
+    text:
+      `${item.autor.nombre} (${inmobiliaria}) reportó un ${tipo.toLowerCase()}.\n\n` +
+      `${item.titulo}\n\n${item.descripcion}\n\n` +
+      `Verlo: ${config.SUPER_ADMIN_URL.replace(/\/$/, "")}/sugerencias/${item.id}`
   });
-  for (const a of admins) {
-    await sendMail({
-      to: a.email,
-      subject: `Nuevo reporte de error: ${item.titulo}`,
-      text:
-        `Un usuario reportó un error en el sistema.\n\n` +
-        `${item.titulo}\n\n${item.descripcion}\n\n` +
-        `Verlo: ${config.FRONT_URL}/feedback/${item.id}`
-    });
-  }
 }
 
 export async function getFeedback(auth: AccessClaims, id: string) {
   return runWithContext(ctxOf(auth), async (tx) => {
+    const koi = esKoi(auth);
     const item = await tx.feedbackItem.findUnique({
       where: { id },
       include: {
+        ...itemInclude(auth),
         adjuntos: { orderBy: { orden: "asc" } },
-        // El nombre se conserva en el hilo sin abrir acceso a usuarios de otros tenants.
         comentarios: {
           orderBy: { createdAt: "asc" },
-          select: { id: true, autorId: true, autorNombre: true, cuerpo: true, createdAt: true }
+          select: { id: true, autorId: true, autorNombre: true, autorTenantId: true, cuerpo: true, createdAt: true }
         }
       }
     });
     // RLS filtra: si no es visible, findUnique devuelve null → 404.
     if (!item) throw new ApiError("NOT_FOUND", "El recurso no existe.");
 
+    const { comentarios, ...rest } = item;
+    const ultima = comentarios.at(-1);
+    const actividad = koi
+      ? await tx.feedbackActividad.findMany({
+          where: { feedbackId: id },
+          orderBy: { createdAt: "desc" },
+          take: 50,
+          select: { id: true, actorNombre: true, accion: true, detalle: true, createdAt: true }
+        })
+      : undefined;
+
     return {
-      ...visibleItem(item, auth),
-      comentarios: item.comentarios.map((c) => ({
-        id: c.id,
-        cuerpo: c.cuerpo,
-        createdAt: c.createdAt,
-        autor: { id: c.autorId, nombre: c.autorNombre || "Usuario" }
-      }))
+      ...visibleItem({ ...rest, comentarios: ultima ? [ultima] : [] }),
+      comentarios: comentarios.map((c) => {
+        const soporte = c.autorTenantId === null;
+        return {
+          id: c.id,
+          cuerpo: c.cuerpo,
+          createdAt: c.createdAt,
+          soporte,
+          // La inmobiliaria ve "Soporte"; Koi ve qué operador respondió.
+          autor: soporte && !koi
+            ? { id: "soporte", nombre: SOPORTE }
+            : { id: c.autorId, nombre: c.autorNombre || "Usuario" }
+        };
+      }),
+      ...(actividad ? { actividad } : {})
     };
   });
 }
@@ -164,10 +215,15 @@ export async function updateFeedbackEstado(
   estado: FeedbackEstado
 ) {
   return runWithContext(ctxOf(auth), async (tx) => {
+    const actual = await tx.feedbackItem.findUnique({ where: { id }, select: { autorId: true } });
+    if (!actual) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+    if (!esKoi(auth) && (actual.autorId !== auth.userId || estado !== "resuelta")) {
+      throw new ApiError("FORBIDDEN", "Solo quien publicó puede marcarla como resuelta.");
+    }
     // updateMany (no update) para que RLS devuelva 0 filas en vez de excepción.
     const { count } = await tx.feedbackItem.updateMany({ where: { id }, data: { estado } });
-    if (count === 0) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    return visibleItem((await tx.feedbackItem.findUnique({ where: { id }, include: ITEM_INCLUDE }))!, auth);
+    if (count === 0) throw new ApiError("FORBIDDEN", "No tenés permisos para esta acción.");
+    return visibleItem((await tx.feedbackItem.findUnique({ where: { id }, include: itemInclude(auth) }))!);
   });
 }
 
@@ -192,28 +248,56 @@ export async function addComentario(auth: AccessClaims, feedbackId: string, cuer
       select: { id: true, tenantId: true }
     });
     if (!item) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    // El comentario lleva el tenant del ítem, no el del autor: así el super_admin
-    // (sin tenant) también puede comentar. La policy lo valida.
+    // El comentario lleva el tenant del ítem, no el del autor: así Koi (sin
+    // tenant) también puede responder. autor_tenant_id NULL lo marca como
+    // soporte. La policy valida las dos cosas.
     const comment = await tx.feedbackComentario.create({
-      data: { tenantId: item.tenantId, feedbackId, autorId: auth.userId, autorNombre: await authorName(tx, auth), cuerpo },
+      data: {
+        tenantId: item.tenantId,
+        feedbackId,
+        autorId: auth.userId,
+        autorTenantId: auth.tenantId ?? null,
+        autorNombre: await authorName(tx, auth),
+        cuerpo
+      }
     });
-    return { ...comment, autor: { id: comment.autorId, nombre: comment.autorNombre } };
+    return {
+      id: comment.id,
+      cuerpo: comment.cuerpo,
+      createdAt: comment.createdAt,
+      soporte: comment.autorTenantId === null,
+      autor: { id: comment.autorId, nombre: comment.autorNombre }
+    };
   });
 }
 
-// ── Adjuntos (solo reportes de error) ────────────────────────────────────────
+/** Cada uno borra sus respuestas; Koi, cualquiera. */
+export async function removeComentario(auth: AccessClaims, comentarioId: string) {
+  await runWithContext(ctxOf(auth), async (tx) => {
+    const comment = await tx.feedbackComentario.findUnique({
+      where: { id: comentarioId },
+      select: { autorId: true }
+    });
+    if (!comment) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+    if (!esKoi(auth) && comment.autorId !== auth.userId) {
+      throw new ApiError("FORBIDDEN", "Solo podés borrar tus respuestas.");
+    }
+    const { count } = await tx.feedbackComentario.deleteMany({ where: { id: comentarioId } });
+    if (count === 0) throw new ApiError("FORBIDDEN", "No tenés permisos para esta acción.");
+  });
+}
 
-/** El ítem tiene que ser un reporte visible que el usuario pueda editar. */
+// ── Adjuntos (solo errores y problemas) ──────────────────────────────────────
+
+/** El ítem tiene que aceptar capturas y ser de quien adjunta (o Koi). */
 async function itemParaAdjunto(tx: Tx, auth: AccessClaims, feedbackId: string) {
   const item = await tx.feedbackItem.findUnique({ where: { id: feedbackId } });
   if (!item) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-  if (item.tipo !== "error") {
-    throw new ApiError("VALIDATION_ERROR", "Solo los reportes de error aceptan imágenes.");
+  if (!TIPOS_CON_ADJUNTOS.includes(item.tipo)) {
+    throw new ApiError("VALIDATION_ERROR", "Solo los errores y problemas aceptan imágenes.");
   }
-  const esAutor = item.autorId === auth.userId;
-  const esAdmin = auth.rol === "super_admin";
-  if (!esAutor && !esAdmin) {
-    throw new ApiError("FORBIDDEN", "No podés adjuntar imágenes a este reporte.");
+  if (item.autorId !== auth.userId && !esKoi(auth)) {
+    throw new ApiError("FORBIDDEN", "No podés adjuntar imágenes a esta publicación.");
   }
   return item;
 }
@@ -225,7 +309,7 @@ export async function presignAdjuntos(auth: AccessClaims, feedbackId: string, co
     if (existing + count > MAX_ADJUNTOS) {
       throw new ApiError(
         "LIMIT_EXCEEDED",
-        `Máximo ${MAX_ADJUNTOS} imágenes por reporte (tenés ${existing}).`
+        `Máximo ${MAX_ADJUNTOS} imágenes por publicación (tenés ${existing}).`
       );
     }
     return Promise.all(
@@ -243,12 +327,12 @@ export async function confirmAdjuntos(auth: AccessClaims, feedbackId: string, st
 
     const prefix = `${item.tenantId}/feedback/${feedbackId}/`;
     if (storageKeys.some((k) => !k.startsWith(prefix))) {
-      throw new ApiError("VALIDATION_ERROR", "Alguna key no corresponde a este reporte.");
+      throw new ApiError("VALIDATION_ERROR", "Alguna key no corresponde a esta publicación.");
     }
 
     const existing = await tx.feedbackAdjunto.count({ where: { feedbackId } });
     if (existing + storageKeys.length > MAX_ADJUNTOS) {
-      throw new ApiError("LIMIT_EXCEEDED", `Máximo ${MAX_ADJUNTOS} imágenes por reporte.`);
+      throw new ApiError("LIMIT_EXCEEDED", `Máximo ${MAX_ADJUNTOS} imágenes por publicación.`);
     }
 
     const maxOrden = await tx.feedbackAdjunto.aggregate({

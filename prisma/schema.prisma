@@ -367,6 +367,7 @@ enum DeliveryEstado {
 enum FeedbackTipo {
   sugerencia
   error
+  problema
 
   @@map("feedback_tipo")
 }
@@ -419,6 +420,7 @@ model Tenant {
   feedbackItems         FeedbackItem[]
   feedbackAdjuntos      FeedbackAdjunto[]
   feedbackComentarios   FeedbackComentario[]
+  feedbackActividad     FeedbackActividad[]
   propertyCopyUsage     PropertyCopyUsage[]
   propertyDatosInternos PropertyDatosInternos[]
   pushSubscriptions     PushSubscription[]
@@ -1436,7 +1438,8 @@ model ChannelWebhookEvent {
 }
 
 // ── Feedback (sugerencias y reportes de error del panel) ─────────────────────
-// Ver migración global_feedback. Lectura global del panel; solo superadmin modera.
+// Canal de soporte con Koi (migración feedback_soporte): cada inmobiliaria ve lo
+// suyo; Koi (super_admin) ve todo, responde y modera desde super admin.
 // El autor conserva lo
 // propio. Solo los reportes ('error') tienen adjuntos.
 
@@ -1487,6 +1490,8 @@ model FeedbackComentario {
   tenantId    String   @map("tenant_id") @db.Uuid
   feedbackId  String   @map("feedback_id") @db.Uuid
   autorId     String   @map("autor_id") @db.Uuid
+  /// Inmobiliaria de quien responde. NULL = Koi (soporte).
+  autorTenantId String? @map("autor_tenant_id") @db.Uuid
   cuerpo      String
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
@@ -1496,6 +1501,24 @@ model FeedbackComentario {
 
   @@index([feedbackId, createdAt])
   @@map("feedback_comentarios")
+}
+
+/// Quién hizo qué y cuándo en Sugerencias y reportes. Lo escriben triggers;
+/// solo Koi lo lee. Sin FK a la publicación: sobrevive a su borrado.
+model FeedbackActividad {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  feedbackId  String   @map("feedback_id") @db.Uuid
+  actorId     String?  @map("actor_id") @db.Uuid
+  actorNombre String   @default("") @map("actor_nombre")
+  accion      String
+  detalle     Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([feedbackId, createdAt], map: "idx_feedback_actividad")
+  @@map("feedback_actividad")
 }
 
 model UserSecurity {

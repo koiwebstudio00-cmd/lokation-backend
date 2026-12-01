@@ -3,21 +3,24 @@ import { z } from "zod";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import * as feedback from "./service.js";
 
-// Sugerencias y reportes de error de los usuarios del panel. Todo bajo sesión;
-// RLS habilita lectura global y moderación exclusiva del superadmin. `tipo` viaja como campo, no
-// como ruta, para no duplicar handlers.
+// Sugerencias y reportes: canal de soporte entre las inmobiliarias y Koi. Todo
+// bajo sesión; RLS limita cada inmobiliaria a lo suyo y deja moderar a Koi
+// (super_admin). `tipo` viaja como campo, no como ruta, para no duplicar handlers.
 export const feedbackRoutes = Router();
 
 feedbackRoutes.use("/feedback", requireAuth);
 
 const idParam = () => z.string().uuid();
-const tipo = z.enum(["sugerencia", "error"]);
+const tipo = z.enum(["sugerencia", "problema", "error"]);
 const estado = z.enum(["nuevo", "en_revision", "planificada", "resuelta", "descartada"]);
 
 const filtersSchema = z.object({
   tipo: tipo.optional(),
   estado: estado.optional(),
   q: z.string().trim().min(1).optional(),
+  // Solo los usa Koi; para el resto el servicio los ignora.
+  tenant_id: z.string().uuid().optional(),
+  sin_responder: z.enum(["1", "true"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(24)
 });
@@ -29,6 +32,8 @@ feedbackRoutes.get("/feedback", async (req, res) => {
       tipo: f.tipo,
       estado: f.estado,
       q: f.q,
+      tenantId: f.tenant_id,
+      sinResponder: Boolean(f.sin_responder),
       page: f.page,
       limit: f.limit
     })
@@ -63,12 +68,18 @@ feedbackRoutes.delete("/feedback/adjuntos/:id", async (req, res) => {
   res.json({ ok: true });
 });
 
+feedbackRoutes.delete("/feedback/comentarios/:id", async (req, res) => {
+  await feedback.removeComentario(req.auth!, idParam().parse(req.params.id));
+  res.json({ ok: true });
+});
+
 feedbackRoutes.get("/feedback/:id", async (req, res) => {
   res.json({ item: await feedback.getFeedback(req.auth!, idParam().parse(req.params.id)) });
 });
 
-// Cambiar estado / borrar: triaje. RLS ya lo exige; requireRole es fail-fast.
-feedbackRoutes.patch("/feedback/:id", requireRole("super_admin"), async (req, res) => {
+// Cambiar estado: Koi cualquiera; quien publicó, solo a "resuelta" (lo valida
+// el servicio y lo garantiza RLS). Borrar: solo Koi; requireRole es fail-fast.
+feedbackRoutes.patch("/feedback/:id", async (req, res) => {
   const body = z.object({ estado }).parse(req.body);
   res.json({
     item: await feedback.updateFeedbackEstado(req.auth!, idParam().parse(req.params.id), body.estado)

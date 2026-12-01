@@ -385,6 +385,7 @@ async function main() {
 
     for (const [tipo, titulo] of [
       ["error", `Reporte de prueba ${suffix.toUpperCase()}`],
+      ["problema", `Problema de prueba ${suffix.toUpperCase()}`],
       ["sugerencia", `Sugerencia de prueba ${suffix.toUpperCase()}`]
     ] as const) {
       const existing = await prisma.feedbackItem.findFirst({ where: { tenantId: tenant.id, titulo } });
