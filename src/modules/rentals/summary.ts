@@ -21,34 +21,39 @@ function context(auth: AccessClaims) {
   return { tenantId: auth.tenantId, userId: auth.userId, rol: auth.rol };
 }
 
+export async function rentalIndicators(tx: import("../../lib/prisma.js").Tx, day: string, scope: Prisma.Sql) {
+  const [contracts] = await tx.$queryRaw<{ total: number; vigentes: number; por_comenzar: number; borradores: number }[]>`SELECT
+      count(*)::int AS total,
+      count(*) FILTER (WHERE status = 'vigente')::int AS vigentes,
+      count(*) FILTER (WHERE status = 'vigente' AND start_date > ${day}::date)::int AS por_comenzar,
+      count(*) FILTER (WHERE status = 'borrador')::int AS borradores
+    FROM rental_contracts WHERE deleted_at IS NULL`;
+  const [occupancy] = await tx.$queryRaw<{ managed: number; rented: number }[]>`SELECT count(*)::int AS managed,
+      count(*) FILTER (WHERE EXISTS (SELECT FROM rental_contracts c WHERE c.property_id = p.id AND c.status = 'vigente'
+        AND ${day}::date BETWEEN c.start_date AND c.end_date))::int AS rented
+    FROM properties p WHERE ${scope} AND EXISTS (SELECT FROM rental_contracts c WHERE c.property_id = p.id AND c.deleted_at IS NULL)`;
+  const collected = await tx.$queryRaw<{ currency: string; expected: string; paid: string }[]>`SELECT cur AS currency,
+      coalesce((SELECT sum(amount) FROM rental_charges WHERE currency::text = cur
+        AND due_date >= date_trunc('month', ${day}::date) AND due_date < date_trunc('month', ${day}::date) + interval '1 month'), 0)::text AS expected,
+      coalesce((SELECT sum(pm.amount) FROM rental_payments pm JOIN rental_charges ch ON ch.id = pm.charge_id
+        WHERE pm.voided_at IS NULL AND ch.currency::text = cur
+        AND pm.paid_at >= date_trunc('month', ${day}::date) AND pm.paid_at < date_trunc('month', ${day}::date) + interval '1 month'), 0)::text AS paid
+    FROM (SELECT DISTINCT currency::text AS cur FROM rental_charges
+      WHERE due_date >= date_trunc('month', ${day}::date) - interval '5 months') m ORDER BY cur`;
+  const receivable = await tx.$queryRaw<{ currency: string; balance: string; overdue: number; due_soon: number }[]>`SELECT currency::text,
+      sum(balance)::text AS balance,
+      count(*) FILTER (WHERE due_date < ${day}::date)::int AS overdue,
+      count(*) FILTER (WHERE due_date BETWEEN ${day}::date AND ${day}::date + 7)::int AS due_soon
+    FROM rental_charge_balances WHERE balance > 0 GROUP BY currency ORDER BY currency`;
+  return { contracts: contracts!, occupancy: occupancy!, collected, receivable };
+}
+
 rentalSummaryRoutes.get("/rental-summary", async (req, res) => {
   const auth = req.auth!;
   const day = rentalDay();
   const scope = Prisma.sql`(${auth.rol} = 'admin' OR p.user_id = ${auth.userId}::uuid)`;
   const result = await runWithRentalContext(context(auth), async (tx) => {
-    const [contracts] = await tx.$queryRaw<{ total: number; vigentes: number; por_comenzar: number; borradores: number }[]>`SELECT
-        count(*)::int AS total,
-        count(*) FILTER (WHERE status = 'vigente')::int AS vigentes,
-        count(*) FILTER (WHERE status = 'vigente' AND start_date > ${day}::date)::int AS por_comenzar,
-        count(*) FILTER (WHERE status = 'borrador')::int AS borradores
-      FROM rental_contracts WHERE deleted_at IS NULL`;
-    const [occupancy] = await tx.$queryRaw<{ managed: number; rented: number }[]>`SELECT count(*)::int AS managed,
-        count(*) FILTER (WHERE EXISTS (SELECT FROM rental_contracts c WHERE c.property_id = p.id AND c.status = 'vigente'
-          AND ${day}::date BETWEEN c.start_date AND c.end_date))::int AS rented
-      FROM properties p WHERE ${scope} AND EXISTS (SELECT FROM rental_contracts c WHERE c.property_id = p.id AND c.deleted_at IS NULL)`;
-    const collected = await tx.$queryRaw<{ currency: string; expected: string; paid: string }[]>`SELECT cur AS currency,
-        coalesce((SELECT sum(amount) FROM rental_charges WHERE currency::text = cur
-          AND due_date >= date_trunc('month', ${day}::date) AND due_date < date_trunc('month', ${day}::date) + interval '1 month'), 0)::text AS expected,
-        coalesce((SELECT sum(pm.amount) FROM rental_payments pm JOIN rental_charges ch ON ch.id = pm.charge_id
-          WHERE pm.voided_at IS NULL AND ch.currency::text = cur
-          AND pm.paid_at >= date_trunc('month', ${day}::date) AND pm.paid_at < date_trunc('month', ${day}::date) + interval '1 month'), 0)::text AS paid
-      FROM (SELECT DISTINCT currency::text AS cur FROM rental_charges
-        WHERE due_date >= date_trunc('month', ${day}::date) - interval '5 months') m ORDER BY cur`;
-    const receivable = await tx.$queryRaw<{ currency: string; balance: string; overdue: number; due_soon: number }[]>`SELECT currency::text,
-        sum(balance)::text AS balance,
-        count(*) FILTER (WHERE due_date < ${day}::date)::int AS overdue,
-        count(*) FILTER (WHERE due_date BETWEEN ${day}::date AND ${day}::date + 7)::int AS due_soon
-      FROM rental_charge_balances WHERE balance > 0 GROUP BY currency ORDER BY currency`;
+    const { contracts, occupancy, collected, receivable } = await rentalIndicators(tx, day, scope);
     const [requests] = await tx.$queryRaw<{ open: number; urgent: number; awaiting: number }[]>`SELECT
         count(*)::int AS open, count(*) FILTER (WHERE priority = 'urgente')::int AS urgent,
         count(*) FILTER (WHERE follow_up <= ${day}::date)::int AS awaiting

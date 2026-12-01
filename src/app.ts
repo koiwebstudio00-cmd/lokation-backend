@@ -1,3 +1,5 @@
+import { mcpConnectionRoutes } from "./modules/mcp/connections.js";
+import { mcpDiscoveryRoutes } from "./modules/mcp/discovery.js";
 import { ficRoutes } from "./modules/rentals/fic.js";
 import { captationRoutes } from "./modules/captations/routes.js";
 import { fileTransferRoutes } from "./modules/rentals/file-transfers.js";
@@ -117,11 +119,13 @@ export function buildApp() {
   v1.use(conversationRoutes);
   v1.use(agentRoutes);
   v1.use(analyticsRoutes);
+  v1.use(mcpConnectionRoutes);
   v1.use(integrationRoutes);
   v1.use(channelRoutes);
   v1.use(exportRoutes);
   app.use("/v1", v1);
 
+  app.use(mcpDiscoveryRoutes(config));
   app.use(notFoundHandler);
   app.use(errorHandler);
 

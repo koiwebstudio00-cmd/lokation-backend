@@ -48,7 +48,7 @@ export function getPrisma(): PrismaClient {
 export async function runWithContext<T>(
   ctx: RlsContext,
   fn: (tx: Tx) => Promise<T>,
-  options?: { maxWait?: number; timeout?: number }
+  options?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel }
 ): Promise<T> {
   return getPrisma().$transaction(async (tx: Tx) => {
     await tx.$executeRaw`

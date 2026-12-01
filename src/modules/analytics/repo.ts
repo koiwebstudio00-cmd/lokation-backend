@@ -549,7 +549,7 @@ export interface IdlePropertyRow {
 
 // Disponibles que no recibieron ninguna consulta en el período, las más
 // antiguas primero: candidatas a revisar precio, fotos o descripción.
-export function idleProperties(tx: Tx, f: AnalyticsFilters, limit = 20) {
+export function idleProperties(tx: Tx, f: AnalyticsFilters, limit = 20, offset = 0) {
   return tx.$queryRaw<IdlePropertyRow[]>(Prisma.sql`
     select p.id as "propertyId", p.titulo, p.zona, p.operacion::text as operacion,
       p.tipo::text as tipo, p.created_at as "createdAt",
@@ -562,8 +562,8 @@ export function idleProperties(tx: Tx, f: AnalyticsFilters, limit = 20) {
           and l.created_at >= (${f.from}::date::timestamp at time zone ${f.timezone})
           and l.created_at < ((${f.to}::date + 1)::timestamp at time zone ${f.timezone})
       )
-    order by p.created_at asc
-    limit ${limit}
+    order by p.created_at asc, p.id asc
+    limit ${limit} offset ${offset}
   `);
 }
 

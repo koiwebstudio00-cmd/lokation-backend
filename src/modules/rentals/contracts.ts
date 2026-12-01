@@ -5,7 +5,7 @@ import { createPerson, newPerson, payerSchema, setPayer } from "./contract-peopl
 import { displayStatus, owners as ownersOf, ownershipSchema, saveOwners } from "./portfolio.js";
 import { termsOrder, termsSchema } from "./terms.js";
 import { randomUUID } from "node:crypto";
-import { config } from "../../config.js";
+import { todayLocal, expiresWithin } from "./contract-expiry.js";
 import { TIPOS_FILTRO, tipoDeAlta } from "../../lib/property-opciones.js";
 import { ETIQUETAS } from "../properties/completitud.js";
 import { faltantesParaEstado } from "../properties/service.js";
@@ -78,9 +78,6 @@ async function validateParties(tx: Tx, body: z.infer<typeof contractFields>, aut
 }
 
 function dateOnly(date: Date) { return date.toISOString().slice(0, 10); }
-function todayLocal() {
-  return new Date(Date.now() + config.TZ_OFFSET_HORAS * 3_600_000).toISOString().slice(0, 10);
-}
 function snapshot(contract: {
   propertyId: string; ownerPersonId: string; tenantPersonId: string;
   startDate: Date; endDate: Date; monthlyRent: Prisma.Decimal;
@@ -147,7 +144,7 @@ rentalContractRoutes.get("/rental-contracts", async (req, res) => {
       SELECT string_agg(rp.nombre, ' ') FROM rental_owner_shares s JOIN rental_people rp ON rp.id = s.person_id
       WHERE s.version_id = cv.id)) ILIKE ${"%" + q.q + "%"}`);
   if (q.property_id) secondary.push(Prisma.sql`c.property_id = ${q.property_id}::uuid`);
-  if (q.vence_en_dias !== undefined) secondary.push(Prisma.sql`c.status = 'vigente' AND c.end_date BETWEEN ${day}::date AND ${day}::date + ${q.vence_en_dias}::int`);
+  if (q.vence_en_dias !== undefined) secondary.push(expiresWithin(day, q.vence_en_dias));
   if (q.renovar) secondary.push(Prisma.sql`NOT EXISTS (SELECT FROM rental_contracts next WHERE next.renewed_from_id = c.id AND next.deleted_at IS NULL)`);
   if (q.deuda) secondary.push(Prisma.sql`EXISTS (SELECT FROM rental_charge_balances b WHERE b.contract_id = c.id AND b.due_date < ${day}::date AND b.balance > 0)`);
   if (q.pago_del_mes) secondary.push(q.pago_del_mes === "al_dia" ? Prisma.sql`${paymentStatus(day)} = 'pagado'`
@@ -246,6 +243,20 @@ const createExtras = z.object({
   activar: z.object({ note: z.string().trim().min(5).max(1000) }).strict().optional()
 });
 
+export async function createDraftTx(tx: Tx, auth: AccessClaims, input: unknown, ownership?: z.infer<typeof ownershipSchema>) {
+  const body = createContractSchema.parse(input);
+  const { property, owner, tenantPerson } = await validateParties(tx, body, auth);
+  await tx.property.update({ where: { id: property.id }, data: { managed: true } });
+  if (ownership) await saveOwners(tx, auth, property.id, ownership);
+  return tx.rentalContract.create({ data: {
+    tenantId: auth.tenantId!, createdById: auth.userId,
+    propertyId: property.id, ownerPersonId: owner.id, tenantPersonId: tenantPerson.id,
+    startDate: new Date(`${body.start_date}T00:00:00Z`),
+    endDate: new Date(`${body.end_date}T00:00:00Z`),
+    monthlyRent: body.monthly_rent, currency: body.currency, dueDay: body.due_day
+  }, select: { id: true } });
+}
+
 rentalContractRoutes.post("/rental-contracts", async (req, res) => {
   const { guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, deposito_moneda, activar, ...fields } = req.body ?? {};
   const extras = createExtras.parse({ guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, deposito_moneda, activar });
@@ -280,20 +291,11 @@ rentalContractRoutes.post("/rental-contracts", async (req, res) => {
       const ownerId = fields.owner_person_id ?? ownership?.shares.find((s) => s.contact)?.person_id;
       const tenantId = extras.nuevo_inquilino ? await createPerson(tx, auth, extras.nuevo_inquilino, "inquilino") : fields.tenant_person_id;
       const body = createContractSchema.parse({ ...fields, property_id: propertyId, owner_person_id: ownerId, tenant_person_id: tenantId });
-      const { property, owner, tenantPerson } = await validateParties(tx, body, auth);
-      await tx.property.update({ where: { id: property.id }, data: { managed: true } });
-      if (ownership) await saveOwners(tx, auth, property.id, ownership);
-      const draft = await tx.rentalContract.create({ data: {
-        tenantId: auth.tenantId!, createdById: auth.userId,
-        propertyId: property.id, ownerPersonId: owner.id, tenantPersonId: tenantPerson.id,
-        startDate: new Date(`${body.start_date}T00:00:00Z`),
-        endDate: new Date(`${body.end_date}T00:00:00Z`),
-        monthlyRent: body.monthly_rent, currency: body.currency, dueDay: body.due_day
-      }, select: { id: true } });
+      const draft = await createDraftTx(tx, auth, body, ownership);
       const guarantors = new Set(extras.guarantor_ids);
       for (const person of extras.nuevos_garantes) guarantors.add(await createPerson(tx, auth, person, "garante"));
       for (const id of guarantors) {
-        if (id === tenantPerson.id) throw new ApiError("VALIDATION_ERROR", "El inquilino no puede ser su propio garante.");
+        if (id === body.tenant_person_id) throw new ApiError("VALIDATION_ERROR", "El inquilino no puede ser su propio garante.");
         await ensureRole(tx, auth, id, "garante");
         await tx.rentalGuarantor.create({ data: { tenantId: auth.tenantId!, contractId: draft.id, personId: id } });
       }
@@ -374,33 +376,35 @@ rentalContractRoutes.get("/rental-contracts/:id", async (req, res) => {
     depositCurrency: extra.deposit === null ? null : extra.depositCurrency ?? contract.currency } });
 });
 
+export async function editDraftTx(tx: Tx, auth: AccessClaims, id: string, changes: z.infer<typeof editContractSchema>) {
+  const current = await tx.rentalContract.findUnique({ where: { id } });
+  if (!current) throw new ApiError("NOT_FOUND", "El contrato no existe.");
+  if (current.status !== "borrador" || current.deletedAt) throw new ApiError("CONFLICT", "Sólo se puede editar un borrador.");
+  const merged = createContractSchema.parse({ ...snapshot(current), ...changes });
+  await validateParties(tx, merged, auth, current);
+  await tx.property.update({ where: { id: merged.property_id }, data: { managed: true } });
+  await withActivity(tx, { table: "rental_contracts", action: "contrato.editado", summary: "Editó el borrador" });
+  const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador", deletedAt: null }, data: {
+    propertyId: merged.property_id, ownerPersonId: merged.owner_person_id,
+    tenantPersonId: merged.tenant_person_id,
+    startDate: new Date(`${merged.start_date}T00:00:00Z`),
+    endDate: new Date(`${merged.end_date}T00:00:00Z`),
+    monthlyRent: merged.monthly_rent, currency: merged.currency, dueDay: merged.due_day
+  } });
+  if (!count) throw new ApiError("CONFLICT", "El borrador cambió mientras lo editabas.");
+  return tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
+}
+
 rentalContractRoutes.patch("/rental-contracts/:id", async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const changes = editContractSchema.parse(req.body);
   const auth = req.auth!;
-  const contract = await runWithRentalContext(context(auth), async (tx) => {
-    const current = await tx.rentalContract.findUnique({ where: { id } });
-    if (!current) throw new ApiError("NOT_FOUND", "El contrato no existe.");
-    if (current.status !== "borrador" || current.deletedAt) throw new ApiError("CONFLICT", "Sólo se puede editar un borrador.");
-    const merged = createContractSchema.parse({ ...snapshot(current), ...changes });
-    await validateParties(tx, merged, auth, current);
-    await tx.property.update({ where: { id: merged.property_id }, data: { managed: true } });
-    await withActivity(tx, { table: "rental_contracts", action: "contrato.editado", summary: "Editó el borrador" });
-    const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador", deletedAt: null }, data: {
-      propertyId: merged.property_id, ownerPersonId: merged.owner_person_id,
-      tenantPersonId: merged.tenant_person_id,
-      startDate: new Date(`${merged.start_date}T00:00:00Z`),
-      endDate: new Date(`${merged.end_date}T00:00:00Z`),
-      monthlyRent: merged.monthly_rent, currency: merged.currency, dueDay: merged.due_day
-    } });
-    if (!count) throw new ApiError("CONFLICT", "El borrador cambió mientras lo editabas.");
-    return tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
-  });
+  const contract = await runWithRentalContext(context(auth), tx => editDraftTx(tx, auth, id, changes));
   res.json({ contract });
 });
 
 /** Activa un borrador dentro de una transacción (lo usan la activación y «Crear y activar»). */
-async function activateDraft(tx: Tx, auth: AccessClaims, id: string, note: string) {
+export async function activateDraft(tx: Tx, auth: AccessClaims, id: string, note: string) {
   const current = await tx.rentalContract.findUnique({ where: { id } });
   if (!current) throw new ApiError("NOT_FOUND", "El contrato no existe.");
   if (current.status !== "borrador") throw new ApiError("CONFLICT", "El contrato ya no es un borrador.");

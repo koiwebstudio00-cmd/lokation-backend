@@ -32,22 +32,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
   // El JWT puede seguir vigente después de suspender un tenant o desactivar
   // un usuario. Validamos su estado actual en cada request autenticado.
   const claims = req.auth;
-  const user = await runWithContext({ rol: "auth" }, (tx) =>
-    tx.user.findUnique({
-      where: { id: claims.userId },
-      select: { authVersion: true, deletedAt: true, estado: true, rol: true, tenantId: true, tenant: { select: { estado: true, authVersion: true } } }
-    })
-  );
-  if (!user || user.deletedAt || user.authVersion !== (claims.userAuthVersion ?? 0) || user.estado !== "activo" || user.rol !== claims.rol ||
-      (user.tenantId ?? undefined) !== claims.tenantId) {
-    throw new ApiError("UNAUTHORIZED", "Sesión expirada o inválida.");
-  }
-  if (user.tenant?.estado === "suspendido") {
-    throw new ApiError("FORBIDDEN", "La cuenta de la inmobiliaria está suspendida.");
-  }
-  if (user.tenant && user.tenant.authVersion !== claims.authVersion) {
-    throw new ApiError("UNAUTHORIZED", "Sesión expirada o inválida.");
-  }
+  await assertCurrentAccount(claims);
 
   if (claims.rol === "community") {
     const path = (req.originalUrl.split("?")[0] ?? "").replace(/^\/v1/, "");
@@ -77,4 +62,23 @@ export function requireRole(...roles: AccessClaims["rol"][]) {
     }
     next();
   };
+}
+
+export async function assertCurrentAccount(claims: AccessClaims) {
+  const user = await runWithContext({ rol: "auth" }, (tx) =>
+    tx.user.findUnique({
+      where: { id: claims.userId },
+      select: { authVersion: true, deletedAt: true, estado: true, rol: true, tenantId: true, tenant: { select: { estado: true, authVersion: true } } }
+    })
+  );
+  if (!user || user.deletedAt || user.authVersion !== (claims.userAuthVersion ?? 0) || user.estado !== "activo" || user.rol !== claims.rol ||
+      (user.tenantId ?? undefined) !== claims.tenantId) {
+    throw new ApiError("UNAUTHORIZED", "Sesión expirada o inválida.");
+  }
+  if (user.tenant?.estado === "suspendido") {
+    throw new ApiError("FORBIDDEN", "La cuenta de la inmobiliaria está suspendida.");
+  }
+  if (user.tenant && user.tenant.authVersion !== claims.authVersion) {
+    throw new ApiError("UNAUTHORIZED", "Sesión expirada o inválida.");
+  }
 }

@@ -382,6 +382,9 @@ enum FeedbackEstado {
 }
 
 model Tenant {
+  mcpDraftsEnabled Boolean @default(false) @map("mcp_drafts_enabled")
+  mcpActionsEnabled Boolean @default(false) @map("mcp_actions_enabled")
+  mcpReadsEnabled Boolean @default(false) @map("mcp_reads_enabled")
   captations Captation[]
 
   id                    String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -447,7 +450,63 @@ model Tenant {
   @@map("tenants")
 }
 
+model McpOperation {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  connectionId String   @map("connection_id") @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  requestKey   String   @map("request_key") @db.Uuid
+  tool         String
+  fingerprint  String
+  payload      Json
+  preview      Json?
+  result       Json?
+  status       String   @default("pending")
+  expiresAt    DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  @@unique([userId, tenantId, requestKey])
+  @@index([tenantId, userId, createdAt])
+  @@map("mcp_operations")
+}
+
+model McpToolCall {
+  errorCode String? @map("error_code")
+  operationId String? @map("operation_id") @db.Uuid
+  id           String   @id @db.Uuid
+  connectionId String   @map("connection_id") @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  clientId     String   @map("client_id")
+  tool         String
+  outcome      String
+  durationMs   Int      @map("duration_ms")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([tenantId, createdAt])
+  @@map("mcp_tool_calls")
+}
+
+model McpConnection {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  issuer            String
+  resource          String
+  clientId          String    @map("client_id")
+  clientName        String    @map("client_name")
+  scopes            String[]
+  userAuthVersion   Int       @map("user_auth_version")
+  tenantAuthVersion Int       @map("tenant_auth_version")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(6)
+  user              User      @relation(fields: [userId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: Restrict)
+
+  @@index([userId, tenantId])
+  @@map("mcp_connections")
+}
+
 model User {
+  mcpConnections McpConnection[]
   fic_payers_fic_payers_created_by_tenant_idTousers fic_payers[] @relation("fic_payers_created_by_tenant_idTousers")
   fic_payers_fic_payers_ended_by_tenant_idTousers   fic_payers[] @relation("fic_payers_ended_by_tenant_idTousers")
   assignedCaptations                                Captation[]  @relation("captationAssignee")

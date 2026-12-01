@@ -200,6 +200,7 @@ const USAGE = `CLI de administración — Ubikka
   npm run admin -- create-superadmin --email <email> [--nombre "..."] [--password <pass>]
   npm run admin -- set-rol --email <email> --rol admin|agente
   npm run admin -- set-password --email <email> [--password <pass>]
+  npm run admin -- mcp-pilot --tenant <slug> --mode status|off|read|drafts|actions
   npm run admin -- zernio-adopt --tenant <slug> --profile <id> --account <id> --mode coexistence
 
 Sin --password se genera una contraseña fuerte y se imprime una sola vez.`;
@@ -215,6 +216,17 @@ async function main(): Promise<void> {
       return setRol(flags);
     case "set-password":
       return setPassword(flags);
+    case "mcp-pilot": {
+      const slug = requireFlag(flags, "tenant");
+      const mode = requireFlag(flags, "mode");
+      if (!["off","read","drafts","actions","status"].includes(mode)) throw new Error("Modo MCP inválido.");
+      const select = {slug:true,mcpReadsEnabled:true,mcpDraftsEnabled:true,mcpActionsEnabled:true};
+      const tenant = mode === "status" ? await prisma.tenant.findUniqueOrThrow({where:{slug},select})
+        : await prisma.tenant.update({where:{slug},data:{mcpReadsEnabled:mode!=="off",
+          mcpDraftsEnabled:mode==="drafts"||mode==="actions",mcpActionsEnabled:mode==="actions"},select});
+      console.log(JSON.stringify(tenant));
+      return;
+    }
     case "zernio-adopt":
       return runZernioAdoptCli(prisma, flags);
     default:

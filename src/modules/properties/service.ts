@@ -275,35 +275,47 @@ export async function createProperty(
   },
   extras: PropertyExtras = {}
 ) {
-  return runWithContext(ctxOf(auth), async (tx) => {
-    await assertResponsable(tx, auth, extras.userId);
-    const administrativa = data.administrationOnly
-      ? { estado: "privado" as const, managed: true }
-      : {};
-    const estado = administrativa.estado ?? data.estado ?? "disponible";
-    assertCompletitud(null, {
-      estado,
-      faltantes: faltantes({ ...data, datosInternos: extras.datosInternos ?? null })
-    });
-    const property = await tx.property.create({
-      data: {
-        ...data,
-        ...administrativa,
-        estado,
-        tenantId: auth.tenantId!,
-        userId: extras.userId ?? auth.userId
-      }
-    });
-    if (tieneDatos(extras.datosInternos)) {
-      await tx.propertyDatosInternos.create({
-        data: { ...extras.datosInternos, propertyId: property.id, tenantId: auth.tenantId! }
-      });
-    }
-    if (property.estado !== "borrador") {
-      await emitEvent(tx, "property.created", publicPropertyPayload(property));
-    }
-    return property;
+  return runWithContext(ctxOf(auth), tx => createPropertyTx(tx, auth, data, extras));
+}
+
+export async function createPropertyTx(tx: Tx,
+  auth: AccessClaims,
+  data: PropertyUpdate & {
+    titulo: string;
+    operacion: "venta" | "alquiler" | "ambos";
+    tipo: TipoAlta;
+    precio: number;
+    administrationOnly?: boolean;
+  },
+  extras: PropertyExtras = {}
+) {
+  await assertResponsable(tx, auth, extras.userId);
+  const administrativa = data.administrationOnly
+    ? { estado: "privado" as const, managed: true }
+    : {};
+  const estado = administrativa.estado ?? data.estado ?? "disponible";
+  assertCompletitud(null, {
+    estado,
+    faltantes: faltantes({ ...data, datosInternos: extras.datosInternos ?? null })
   });
+  const property = await tx.property.create({
+    data: {
+      ...data,
+      ...administrativa,
+      estado,
+      tenantId: auth.tenantId!,
+      userId: extras.userId ?? auth.userId
+    }
+  });
+  if (tieneDatos(extras.datosInternos)) {
+    await tx.propertyDatosInternos.create({
+      data: { ...extras.datosInternos, propertyId: property.id, tenantId: auth.tenantId! }
+    });
+  }
+  if (property.estado !== "borrador") {
+    await emitEvent(tx, "property.created", publicPropertyPayload(property));
+  }
+  return property;
 }
 
 export async function getProperty(auth: AccessClaims, id: string) {
@@ -416,34 +428,41 @@ export async function updateProperty(
   data: PropertyUpdate,
   extras: PropertyExtras = {}
 ) {
-  return runWithContext(ctxOf(auth), async (tx) => {
-    await assertResponsable(tx, auth, extras.userId);
-    const before = await tx.property.findUnique({ where: { id }, include: DATOS_INTERNOS_INCLUDE });
-    if (!before) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    const internosDespues = { ...before.datosInternos, ...extras.datosInternos };
-    assertCompletitud(
-      { estado: before.estado, faltantes: faltantes(before) },
-      {
-        estado: data.estado ?? before.estado,
-        faltantes: faltantes({ ...before, ...data, datosInternos: internosDespues })
-      }
-    );
-    const cambios = { ...data, ...(extras.userId !== undefined ? { userId: extras.userId } : {}) };
-    // RLS: un vendedor que no es dueño actualiza 0 filas (→ 404, como antes).
-    const { count } = await tx.property.updateMany({ where: { id }, data: cambios });
-    if (count === 0) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    if (tieneDatos(extras.datosInternos)) {
-      await tx.propertyDatosInternos.upsert({
-        where: { propertyId: id },
-        create: { ...extras.datosInternos, propertyId: id, tenantId: before.tenantId },
-        update: extras.datosInternos
-      });
+  return runWithContext(ctxOf(auth), tx => updatePropertyTx(tx, auth, id, data, extras));
+}
+
+export async function updatePropertyTx(tx: Tx,
+  auth: AccessClaims,
+  id: string,
+  data: PropertyUpdate,
+  extras: PropertyExtras = {}
+) {
+  await assertResponsable(tx, auth, extras.userId);
+  const before = await tx.property.findUnique({ where: { id }, include: DATOS_INTERNOS_INCLUDE });
+  if (!before) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+  const internosDespues = { ...before.datosInternos, ...extras.datosInternos };
+  assertCompletitud(
+    { estado: before.estado, faltantes: faltantes(before) },
+    {
+      estado: data.estado ?? before.estado,
+      faltantes: faltantes({ ...before, ...data, datosInternos: internosDespues })
     }
-    const property = (await tx.property.findUnique({ where: { id } }))!;
-    // Ni los datos internos ni el responsable se nombran hacia afuera.
-    await emitirCambio(tx, before.estado, property, Object.keys(data));
-    return property;
-  });
+  );
+  const cambios = { ...data, ...(extras.userId !== undefined ? { userId: extras.userId } : {}) };
+  // RLS: un vendedor que no es dueño actualiza 0 filas (→ 404, como antes).
+  const { count } = await tx.property.updateMany({ where: { id }, data: cambios });
+  if (count === 0) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+  if (tieneDatos(extras.datosInternos)) {
+    await tx.propertyDatosInternos.upsert({
+      where: { propertyId: id },
+      create: { ...extras.datosInternos, propertyId: id, tenantId: before.tenantId },
+      update: extras.datosInternos
+    });
+  }
+  const property = (await tx.property.findUnique({ where: { id } }))!;
+  // Ni los datos internos ni el responsable se nombran hacia afuera.
+  await emitirCambio(tx, before.estado, property, Object.keys(data));
+  return property;
 }
 
 export async function deleteProperty(auth: AccessClaims, id: string) {
@@ -478,26 +497,28 @@ export async function faltantesParaEstado(tx: Tx, id: string, estado: EstadoProp
 }
 
 export async function setEstado(auth: AccessClaims, id: string, estado: EstadoPropiedad) {
-  return runWithContext(ctxOf(auth), async (tx) => {
-    const before = await tx.property.findUnique({ where: { id }, include: DATOS_INTERNOS_INCLUDE });
-    if (!before) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    const f = faltantes(before);
-    assertCompletitud({ estado: before.estado, faltantes: f }, { estado, faltantes: f });
-    const { count } = await tx.property.updateMany({ where: { id }, data: { estado } });
-    if (count === 0) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    const property = (await tx.property.findUnique({ where: { id } }))!;
-    if (before.estado === "borrador" && estado !== "borrador") {
-      // Para los suscriptores es un alta: antes no existía.
-      await emitEvent(tx, "property.created", publicPropertyPayload(property));
-    } else if (before.estado !== "borrador") {
-      await emitEvent(tx, "property.estado_changed", {
-        property_id: id,
-        estado_anterior: before.estado,
-        estado
-      });
-    }
-    return property;
-  });
+  return runWithContext(ctxOf(auth), tx => setEstadoTx(tx, auth, id, estado));
+}
+
+export async function setEstadoTx(tx: Tx, auth: AccessClaims, id: string, estado: EstadoPropiedad) {
+  const before = await tx.property.findUnique({ where: { id }, include: DATOS_INTERNOS_INCLUDE });
+  if (!before) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+  const f = faltantes(before);
+  assertCompletitud({ estado: before.estado, faltantes: f }, { estado, faltantes: f });
+  const { count } = await tx.property.updateMany({ where: { id }, data: { estado } });
+  if (count === 0) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+  const property = (await tx.property.findUnique({ where: { id } }))!;
+  if (before.estado === "borrador" && estado !== "borrador") {
+    // Para los suscriptores es un alta: antes no existía.
+    await emitEvent(tx, "property.created", publicPropertyPayload(property));
+  } else if (before.estado !== "borrador") {
+    await emitEvent(tx, "property.estado_changed", {
+      property_id: id,
+      estado_anterior: before.estado,
+      estado
+    });
+  }
+  return property;
 }
 
 export async function setDestacada(auth: AccessClaims, id: string, destacada: boolean) {

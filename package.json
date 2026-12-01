@@ -29,6 +29,7 @@
     "seed:clients": "tsx scripts/seed-clients.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@prisma/client": "^6.10.0",
     "@simplewebauthn/server": "^14.0.3",
     "bcrypt": "^5.1.1",

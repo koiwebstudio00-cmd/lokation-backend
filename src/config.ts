@@ -3,6 +3,10 @@ import { z } from "zod";
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  MCP_OAUTH_CLIENTS: z.string().optional(),
+  MCP_OAUTH_SIGNING_KEY: z.string().optional(),
+  MCP_RESOURCE_URL: z.string().optional(),
+  MCP_OAUTH_ISSUER: z.string().optional(),
   PORT: z.coerce.number().default(3000),
   DATABASE_URL: z.string().min(1),
   SUPER_ADMIN_URL: z.string().url().default("http://localhost:3003"),
