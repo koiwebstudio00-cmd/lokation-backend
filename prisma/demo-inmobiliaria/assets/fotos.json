@@ -1,0 +1,66 @@
+[
+  {
+    "ficha": "P01",
+    "file": "p01.webp",
+    "autor": "Ansar Muhammad",
+    "origen": "https://www.pexels.com/photo/a-living-room-in-an-apartment-23916862/",
+    "licencia": "https://www.pexels.com/license/",
+    "sha256": "45cff0b019321f4a7b0240b17335edd4b7916b1aebae4993d45be24395dbe15c"
+  },
+  {
+    "ficha": "P02",
+    "file": "p02.webp",
+    "autor": "Rodrigo Santos",
+    "origen": "https://www.pexels.com/photo/a-cozy-living-room-of-a-house-4931412/",
+    "licencia": "https://www.pexels.com/license/",
+    "sha256": "cd300f8be70b2fada97771d3cf4ee6727b20421b64693d17ac4d7ccf0bf14919"
+  },
+  {
+    "ficha": "P03",
+    "file": "p03.webp",
+    "autor": "Max Vakhtbovych",
+    "origen": "https://www.pexels.com/photo/apartment-interior-7746646/",
+    "licencia": "https://www.pexels.com/license/",
+    "sha256": "e959aff8300d50b2c7a6f60e9471c33d4245ee8c0581958a061bdc36053f7888"
+  },
+  {
+    "ficha": "P04",
+    "file": "p04.webp",
+    "autor": "PNW Production",
+    "origen": "https://www.pexels.com/photo/living-room-on-a-home-8997726/",
+    "licencia": "https://www.pexels.com/license/",
+    "sha256": "53984ab45fcaedd153d2510ff87105c585cc1223aa9067480cac4cfd2d80fabc"
+  },
+  {
+    "ficha": "P05",
+    "file": "p05.webp",
+    "autor": "Curtis Adams",
+    "origen": "https://www.pexels.com/photo/the-interior-of-a-living-room-of-a-house-7027771/",
+    "licencia": "https://www.pexels.com/license/",
+    "sha256": "4a8c74f3ca65677395fe6122eb6c86a68b60a4f1e6ddd45f71ea957c9222048c"
+  },
+  {
+    "ficha": "P06",
+    "file": "p06.webp",
+    "autor": "Alexander F Ungerer",
+    "origen": "https://www.pexels.com/photo/living-room-and-kitchen-in-an-apartment-19013524/",
+    "licencia": "https://www.pexels.com/license/",
+    "sha256": "b7fde4c4119f766d1c329f9aa1d371ebddeb3149fbd7c879d9d2cd5a04862b74"
+  },
+  {
+    "ficha": "P07",
+    "file": "p07.webp",
+    "autor": "Valentin Ivantsov",
+    "origen": "https://www.pexels.com/photo/spacious-modern-office-interior-with-glass-partitions-40325299/",
+    "licencia": "https://www.pexels.com/license/",
+    "sha256": "49b7c89c8ccf117b7f2a067537f7cc9e0eba15c5cb2e3eafabeb034f46c752a4"
+  },
+  {
+    "ficha": "P08",
+    "file": "p08.webp",
+    "autor": "Max Vakhtbovych",
+    "origen": "https://www.pexels.com/photo/a-home-interior-7745945/",
+    "licencia": "https://www.pexels.com/license/",
+    "sha256": "a95dbf441f0abd3ef75756d54cadb8935c38342715fc7985f98fe0c0db77363f"
+  }
+]

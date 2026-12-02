@@ -7,6 +7,7 @@ import bcrypt from "bcrypt";
 import { seedCaptations } from "./seed-captations.js";
 import { seedCommunity } from "./seed-community.js";
 import { seedClients } from "./seed-clients.js";
+import { ensureOpenDemoInquiry } from "./seed-rental-inquiry.js";
 import { newDocumentKey, saveRentalPdf } from "../src/lib/rental-documents-storage.js";
 
 if (process.env.NODE_ENV === "production") {
@@ -210,7 +211,7 @@ async function main() {
       const item = await prisma.maintenanceRequest.create({ data: {
         tenantId: tenant.id, propertyId: financeProperty.id, contractId: financeContract.id,
         createdById: admin.id, title: `Revisión de calefacción demo ${suffix.toUpperCase()}`,
-        description: "Pedido ficticio vinculado al contrato vigente para seguirlo desde ambos portales.",
+        description: "Pedido ficticio vinculado al contrato vigente para seguirlo desde el portal del inquilino.",
         priority: "normal", status: "en_gestion"
       } });
       await prisma.maintenanceEvent.create({ data: { tenantId: tenant.id, requestId: item.id,
@@ -218,6 +219,13 @@ async function main() {
       await prisma.maintenanceEvent.create({ data: { tenantId: tenant.id, requestId: item.id,
         actorId: admin.id, fromState: "abierta", toState: "en_gestion", note: "Proveedor contactado" } });
     }
+    // La vista de mantenimiento admite el alta, pero el destinatario del portal
+    // vive en rental_requests. Completar también las fixtures locales anteriores.
+    await prisma.$executeRaw`UPDATE rental_requests r SET requested_by_person_id = c.tenant_person_id
+      FROM rental_contracts c WHERE r.contract_id = c.id AND r.tenant_id = c.tenant_id
+        AND r.tenant_id = ${tenant.id}::uuid AND c.id = ${financeContract.id}::uuid
+        AND r.type = 'reparacion' AND r.title = ${`Revisión de calefacción demo ${suffix.toUpperCase()}`}
+        AND r.created_by_user_id = ${admin.id}::uuid AND r.requested_by_person_id IS NULL`;
     for (const service of [
       { type: "luz" as const, provider: "Energía Demo", accountNumber: `LUZ-PORTAL-${suffix.toUpperCase()}`, visibility: "ambos" as const },
       { type: "agua" as const, provider: "Aguas Demo", accountNumber: `AGUA-PORTAL-${suffix.toUpperCase()}`, visibility: "inquilino" as const }
@@ -231,14 +239,7 @@ async function main() {
       } });
     }
     const renterAccount = await prisma.rentalPortalAccount.findUniqueOrThrow({ where: { email: renter.email! } });
-    const demoInquiry = await prisma.rentalInquiry.findFirst({ where: {
-      tenantId: tenant.id, contractId: financeContract.id, title: `Consulta de alquiler demo ${suffix.toUpperCase()}`
-    } });
-    if (!demoInquiry) await prisma.rentalInquiry.create({ data: {
-      tenantId: tenant.id, contractId: financeContract.id, accountId: renterAccount.id,
-      category: "consulta", title: `Consulta de alquiler demo ${suffix.toUpperCase()}`,
-      description: "Quisiera saber cuándo se acredita el pago informado en el portal."
-    } });
+    await ensureOpenDemoInquiry(prisma, tenant.id, financeContract.id, renterAccount.id, suffix);
     const demoComplaint = await prisma.rentalInquiry.findFirst({ where: {
       tenantId: tenant.id, contractId: financeContract.id, title: `Reclamo resuelto demo ${suffix.toUpperCase()}`
     } });
