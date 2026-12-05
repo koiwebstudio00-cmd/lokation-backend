@@ -1,3 +1,4 @@
+import { createReadStream } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -76,6 +77,9 @@ export async function savePrivateFile(key: string, data: Buffer) {
   const path = localPath(key);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, data, { flag: "wx", mode: 0o640 });
+}
+export function openRentalDocument(key: string, signal: AbortSignal) {
+  return createReadStream(localPath(key), { signal });
 }
 export async function readRentalPdf(key: string): Promise<Buffer> {
   if (!keyPattern.test(key)) throw new ApiError("NOT_FOUND", "Documento no disponible.");

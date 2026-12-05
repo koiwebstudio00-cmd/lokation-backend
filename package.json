@@ -46,6 +46,7 @@
     "nodemailer": "^6.9.16",
     "otpauth": "^9.5.2",
     "web-push": "^3.6.7",
+    "yazl": "^3.3.1",
     "zod": "^3.24.0"
   },
   "devDependencies": {
@@ -61,7 +62,9 @@
     "@types/nodemailer": "^6.4.17",
     "@types/supertest": "^6.0.2",
     "@types/web-push": "^3.6.4",
+    "@types/yazl": "^3.3.1",
     "eslint": "^9.20.0",
+    "fflate": "^0.8.3",
     "prisma": "^6.10.0",
     "supertest": "^7.0.0",
     "tsx": "^4.19.0",

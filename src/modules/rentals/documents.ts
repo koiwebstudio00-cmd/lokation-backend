@@ -1,3 +1,4 @@
+import { vaultArchiveRoutes } from "./vault-archive.js";
 import {trashVaultItems} from "./vault-trash.js";
 import { Prisma } from "@prisma/client";
 import { accessSchema, validateAccess, requireFolder, documentCanEdit, lockVault } from "./vault.js";
@@ -13,6 +14,7 @@ import { requireAuth, requireRole } from "../../middleware/auth.js";
 export const rentalDocumentRoutes = Router();
 rentalDocumentRoutes.use("/rental-contracts", requireAuth, requireRole("admin"));
 rentalDocumentRoutes.use("/rental-documents", requireAuth, requireRole("admin", "agente", "community"));
+rentalDocumentRoutes.use("/rental-documents", vaultArchiveRoutes);
 const uuid = z.string().uuid();
 const metadata = z.object({ title: z.string().trim().min(3).max(160),
   kind: z.enum(["contrato", "comprobante", "inventario", "otro"]),
