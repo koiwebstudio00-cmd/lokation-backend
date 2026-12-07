@@ -5,6 +5,10 @@
 
 API y workers de Lokation. Este repositorio Git local se creó a partir del estado de trabajo de un prototipo técnico; el remoto actual es `lokation-backend`.
 
+## Martina y la bandeja de consultas
+
+La [propuesta de Martina](docs/PROPUESTA_MARTINA.md) define la atención y la derivación al vendedor. El [plan de implementación](docs/PLAN_MARTINA_BANDEJA.md) detalla los cambios por repositorio y las pruebas del flujo completo.
+
 Node/Express, Prisma y PostgreSQL. Mantener el aislamiento con tenant_id y RLS, y agregar pruebas con dos tenants cuando cambien permisos. Las migraciones existentes y los contratos HTTP son la base técnica; cualquier referencia a marca, dominios o políticas comerciales del prototipo es heredada.
 
 El `docker-compose.yml` usa el nombre de proyecto `ubikka` y publica PostgreSQL en `localhost:5433`, separado de otros proyectos llamados `backend`. Para preparar datos ficticios locales: `docker compose up -d --wait db`, `npm run db:migrate:deploy` y `npm run seed`.
