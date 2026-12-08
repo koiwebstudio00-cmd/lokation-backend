@@ -132,6 +132,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
     expect(finalConversation.followupStep).toBe(0);
     expect(handoff.motivo).toBe("seguimiento_sin_respuesta");
     expect(handoff.reassignable).toBe(false);
+    expect(handoff.venceAt).toBeNull();
 
     await adminDb().handoff.update({
       where: { id: handoff.id },

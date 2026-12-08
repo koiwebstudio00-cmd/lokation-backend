@@ -422,7 +422,7 @@ export function marcarAsignado(tx: Tx, userId: string) {
 export function insertHandoff(tx: Tx, data: Prisma.HandoffUncheckedCreateInput) {
   return tx.handoff.create({
     data,
-    select: { id: true, resultado: true, asignadoAt: true, vendedorId: true }
+    select: { id: true, resultado: true, asignadoAt: true, venceAt: true, vendedorId: true }
   });
 }
 
@@ -430,7 +430,7 @@ export function findHandoffByOperationKey(tx: Tx, tenantId: string, operationKey
   return tx.handoff.findUnique({
     where: { tenantId_operationKey: { tenantId, operationKey } },
     select: { id: true, conversationId: true, motivo: true, resultado: true,
-      asignadoAt: true, vendedorId: true }
+      asignadoAt: true, venceAt: true, reassignable: true, vendedorId: true }
   });
 }
 
@@ -441,17 +441,22 @@ export function vendedoresPrevios(tx: Tx, conversationId: string) {
   });
 }
 
-export function handoffsPendientes(tx: Tx, tenantId: string) {
+export function handoffsPendientes(tx: Tx, tenantId: string, ahora: Date) {
   return tx.handoff.findMany({
-    where: { tenantId, resultado: "pendiente", reassignable: true },
+    where: {
+      tenantId, resultado: "pendiente", reassignable: true,
+      OR: [{ venceAt: { lte: ahora } }, { venceAt: null }]
+    },
     select: {
       id: true,
       conversationId: true,
       vendedorId: true,
       motivo: true,
-      asignadoAt: true
+      asignadoAt: true,
+      venceAt: true,
+      reassignable: true
     },
-    orderBy: { asignadoAt: "asc" },
+    orderBy: [{ venceAt: { sort: "asc", nulls: "last" } }, { asignadoAt: "asc" }],
     take: 200
   });
 }
@@ -465,6 +470,24 @@ export function cerrarHandoff(
     where: { id, resultado: "pendiente" },
     data: { resultado, ...(resultado === "tomado" ? { tomadoAt: new Date() } : {}) }
   });
+}
+
+/** La toma también modifica el lead, el hilo y el intento. Si están en uso,
+ * la próxima revisión volverá a leer el estado confirmado. */
+export async function bloquearDerivacionPendiente(tx: Tx, id: string) {
+  const [actual] = await tx.$queryRaw<{
+    estado: string;
+    leadId: string;
+    tomadoAt: Date | null;
+  }[]>`
+    select c.estado, l.id as "leadId", l.tomado_at as "tomadoAt"
+    from handoffs h
+    join conversations c on c.id = h.conversation_id and c.tenant_id = h.tenant_id
+    join leads l on l.id = c.lead_id and l.tenant_id = h.tenant_id
+    where h.id = ${id}::uuid and h.resultado = 'pendiente' and h.reasignable
+    for update of l, c, h skip locked
+  `;
+  return actual;
 }
 
 export function handoffPendienteDe(tx: Tx, conversationId: string) {

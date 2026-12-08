@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { emitEvent } from "../../lib/events.js";
 import { ApiError } from "../../lib/errors.js";
+import { vencimientoDeDerivacion } from "../../lib/horario.js";
 import { sendMail } from "../../lib/mailer.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -164,6 +165,10 @@ export interface LeadFilters {
   limit: number;
 }
 
+const derivacionSelect = {
+  id: true, motivo: true, resultado: true, asignadoAt: true, venceAt: true, reassignable: true
+} satisfies Prisma.HandoffSelect;
+
 export async function listLeads(auth: AccessClaims, f: LeadFilters) {
   return runWithContext(ctxOf(auth), async (tx) => {
     const where: Prisma.LeadWhereInput = {
@@ -217,7 +222,7 @@ export async function listLeads(auth: AccessClaims, f: LeadFilters) {
                 where: { resultado: "pendiente" },
                 orderBy: { asignadoAt: "desc" },
                 take: 1,
-                select: { motivo: true, resultado: true, asignadoAt: true }
+                select: derivacionSelect
               }
             }
           }
@@ -243,14 +248,16 @@ export async function listLeads(auth: AccessClaims, f: LeadFilters) {
  * marca "necesita atención": el handoff existe y nadie lo tomó todavía.
  */
 function derivacionDe(
-  conversations: { handoffs: { motivo: string; resultado: string; asignadoAt: Date }[] }[]
+  conversations: { handoffs: Prisma.HandoffGetPayload<{ select: typeof derivacionSelect }>[] }[]
 ) {
   const handoff = conversations[0]?.handoffs[0];
   if (!handoff) return null;
   return {
+    id: handoff.id,
     motivo: handoff.motivo,
     pendiente: handoff.resultado === "pendiente",
-    asignado_at: handoff.asignadoAt
+    asignado_at: handoff.asignadoAt,
+    vence_at: vencimientoDeDerivacion(handoff)
   };
 }
 
@@ -304,7 +311,7 @@ export async function getLead(auth: AccessClaims, id: string) {
               where: { resultado: "pendiente" },
               orderBy: { asignadoAt: "desc" },
               take: 1,
-              select: { motivo: true, resultado: true, asignadoAt: true }
+              select: derivacionSelect
             }
           }
         }

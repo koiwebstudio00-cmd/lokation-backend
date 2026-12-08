@@ -6,7 +6,7 @@
 // n8n pueda caerse y volver sin perder nada.
 import { ApiError } from "../../lib/errors.js";
 import { emitEvent } from "../../lib/events.js";
-import { minutosHabilesEntre } from "../../lib/horario.js";
+import { sumarMinutosHabiles, vencimientoDeDerivacion } from "../../lib/horario.js";
 import { sendMail, type Mail } from "../../lib/mailer.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -519,7 +519,8 @@ export async function derivar(
         const vendedor = await repo.findVendedor(tx, previous.vendedorId);
         const lead = await repo.findLead(tx, conv.leadId);
         return { response: {
-          handoff: { id: previous.id, resultado: previous.resultado, asignado_at: previous.asignadoAt },
+          handoff: { id: previous.id, resultado: previous.resultado, asignado_at: previous.asignadoAt,
+            vence_at: vencimientoDeDerivacion(previous) },
           vendedor,
           conversation: conversacionPayload(conv),
           lead: { id: conv.leadId, estado: lead!.estado, assigned_to: lead!.assignedTo }
@@ -554,7 +555,8 @@ export async function derivar(
         handoff: {
           id: asignado.handoff.id,
           resultado: asignado.handoff.resultado,
-          asignado_at: asignado.handoff.asignadoAt
+          asignado_at: asignado.handoff.asignadoAt,
+          vence_at: asignado.handoff.venceAt
         },
         vendedor: asignado.vendedor,
         conversation: conversacionPayload(asignado.conversation),
@@ -580,7 +582,8 @@ export async function consultarDerivacionDelTurno(
     }
     return {
       handoff: { id: handoff.id, motivo: handoff.motivo,
-        resultado: handoff.resultado, asignado_at: handoff.asignadoAt },
+        resultado: handoff.resultado, asignado_at: handoff.asignadoAt,
+        vence_at: vencimientoDeDerivacion(handoff) },
       conversation: conversacionPayload(conv)
     };
   });
@@ -625,13 +628,17 @@ async function asignar(
     ...(p.clasificacion ? { clasificacion: p.clasificacion } : {})
   });
 
+  const asignadoAt = new Date();
+  const reassignable = p.reassignable ?? true;
   const handoff = await repo.insertHandoff(tx, {
     tenantId: p.tenantId,
     conversationId: p.conversationId,
     vendedorId: p.vendedorId,
     motivo: p.motivo,
     operationKey: p.operationKey,
-    reassignable: p.reassignable ?? true
+    reassignable,
+    asignadoAt,
+    venceAt: reassignable ? sumarMinutosHabiles(asignadoAt, config.HANDOFF_TIMEOUT_MIN) : null
   });
 
   const vendedor = await repo.findVendedor(tx, p.vendedorId);
@@ -753,37 +760,24 @@ export async function setDisponibilidad(tenantId: string, userId: string, activo
 
 // ── Timeout de toma ──────────────────────────────────────────────────────────
 /**
- * Lo llama el cron de n8n cada pocos minutos. Un handoff que nadie tomó en
- * HANDOFF_TIMEOUT_MIN minutos **hábiles** se reasigna al siguiente del reparto,
- * excluyendo a todos los que ya lo tuvieron: si no, el mismo lead podría
- * volver a caerle a quien ya lo dejó pasar.
- *
- * La señal de "lo tomé" vive en el lead. La registran los endpoints de toma del
- * panel y el worker cuando Zernio informa una salida de WhatsApp Business App.
- * Llamadas o contactos desde otro número siguen sin ser observables; por eso el
- * timeout mantiene un margen de 60 minutos hábiles.
+ * Revisa los intentos pendientes del tenant. Cada intento nuevo conserva
+ * el vencimiento que se calculó con el calendario de su asignación.
  */
 export async function procesarVencidos(tenantId: string) {
   const { response, mails } = await runWithContext(agentCtx(tenantId), async (tx) => {
-    const pendientes = await repo.handoffsPendientes(tx, tenantId);
     const ahora = new Date();
+    const pendientes = await repo.handoffsPendientes(tx, tenantId, ahora);
     const reasignados: unknown[] = [];
     const mails: Mail[] = [];
 
     for (const h of pendientes) {
-      if (minutosHabilesEntre(h.asignadoAt, ahora) < config.HANDOFF_TIMEOUT_MIN) continue;
+      const venceAt = vencimientoDeDerivacion(h);
+      if (!venceAt || venceAt > ahora) continue;
 
-      const conv = await repo.findConversacion(tx, h.conversationId);
-      // Si mientras tanto alguien la tomó o se cerró, el handoff se cierra sin
-      // reasignar: el reloj perdió sentido.
-      if (!conv || conv.estado !== "esperando_humano") {
-        await repo.cerrarHandoff(tx, h.id, "rechazado");
-        continue;
-      }
-
-      const lead = await repo.findLead(tx, conv.leadId);
-      if (!lead || lead.tomadoAt) {
-        await repo.cerrarHandoff(tx, h.id, lead?.tomadoAt ? "tomado" : "rechazado");
+      const actual = await repo.bloquearDerivacionPendiente(tx, h.id);
+      if (!actual) continue;
+      if (actual.tomadoAt || actual.estado !== "esperando_humano") {
+        await repo.cerrarHandoff(tx, h.id, actual.tomadoAt ? "tomado" : "rechazado");
         continue;
       }
 
@@ -808,7 +802,7 @@ export async function procesarVencidos(tenantId: string) {
       const asignado = await asignar(tx, {
         tenantId,
         conversationId: h.conversationId,
-        leadId: conv.leadId,
+        leadId: actual.leadId,
         vendedorId: siguiente,
         motivo: h.motivo
       });
@@ -816,7 +810,7 @@ export async function procesarVencidos(tenantId: string) {
 
       reasignados.push({
         conversation_id: h.conversationId,
-        lead_id: conv.leadId,
+        lead_id: actual.leadId,
         anterior: h.vendedorId,
         nuevo: siguiente,
         vendedor: asignado.vendedor,

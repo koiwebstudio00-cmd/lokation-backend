@@ -1,7 +1,7 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildTestApp } from "./http-app.js";
-import { minutosHabilesEntre } from "../src/lib/horario.js";
+import { minutosHabilesEntre, sumarMinutosHabiles } from "../src/lib/horario.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 type Agent = ReturnType<typeof request.agent>;
@@ -446,6 +446,15 @@ describe.runIf(DB_AVAILABLE)("Agente de IA", () => {
     const lead = await adminA.agent.get(`/v1/leads/${leadId}`);
     expect(lead.body.lead.estado).toBe("en_contacto");
     expect(lead.body.lead.assignedTo).toBe(A.agente.id);
+    const saved = await adminDb().handoff.findUniqueOrThrow({ where: { id: res.body.handoff.id } });
+    expect(saved.venceAt!.getTime()).toBeGreaterThan(saved.asignadoAt.getTime());
+    expect(res.body.handoff.vence_at).toBe(saved.venceAt!.toISOString());
+    const seller = await loginAgent(app, A.agente.email);
+    const pending = await seller.agent.get("/v1/leads?atencion=true");
+    const detail = await seller.agent.get(`/v1/leads/${leadId}`);
+    expect(detail.body.lead.derivacion).toMatchObject({ id: saved.id, vence_at: res.body.handoff.vence_at });
+    expect(pending.body.data.find((l: { id: string }) => l.id === leadId).derivacion)
+      .toEqual(detail.body.lead.derivacion);
 
     const notas = lead.body.lead.notes as { nota: string; origen: string; userId: string | null }[];
     const delAgente = notas.find((n) => n.origen === "agente");
@@ -469,11 +478,13 @@ describe.runIf(DB_AVAILABLE)("Agente de IA", () => {
     expect(first.status).toBe(200);
     expect(replay.status).toBe(200);
     expect(replay.body.handoff.id).toBe(first.body.handoff.id);
+    expect(replay.body.handoff.vence_at).toBe(first.body.handoff.vence_at);
     expect(await adminDb().handoff.count({ where: { conversationId: id } })).toBe(1);
     const status = await request(app).get(`${path}?operation_key=${operationKey}`)
       .set("x-api-key", keyAgente);
     expect(status.status).toBe(200);
     expect(status.body.handoff.id).toBe(first.body.handoff.id);
+    expect(status.body.handoff.vence_at).toBe(first.body.handoff.vence_at);
     const foreignStatus = await request(app).get(`${path}?operation_key=${operationKey}`)
       .set("x-api-key", keyB);
     expect(foreignStatus.status).toBe(404);
@@ -620,7 +631,8 @@ describe.runIf(DB_AVAILABLE)("Agente de IA", () => {
     });
     await adminDb().handoff.updateMany({
       where: { conversationId: cid, resultado: "pendiente" },
-      data: { asignadoAt: new Date(Date.now() - 30 * 24 * 3600 * 1000) }
+      // Los pendientes creados antes de la migración conservan el calendario legado.
+      data: { asignadoAt: new Date(Date.now() - 30 * 24 * 3600 * 1000), venceAt: null }
     });
 
     const res = await request(app)
@@ -660,23 +672,50 @@ describe.runIf(DB_AVAILABLE)("Agente de IA", () => {
       .send({ motivo: "visita" });
     const primero = derivado.body.vendedor.id as string;
 
-    // Un mes atrás: pase lo que pase con el horario laboral, está vencido.
+    // Aun si la asignación es antigua, un plazo guardado a futuro sigue vigente.
     await adminDb().handoff.updateMany({
       where: { conversationId: cid },
-      data: { asignadoAt: new Date(Date.now() - 30 * 24 * 3600 * 1000) }
+      data: { asignadoAt: new Date(Date.now() - 30 * 24 * 3600 * 1000),
+        venceAt: new Date(Date.now() + 24 * 3600 * 1000) }
+    });
+    const antes = await request(app).post("/v1/agent/handoffs/vencidos").set("x-api-key", keyAgente);
+    expect(antes.body.reasignados).toHaveLength(0);
+    await adminDb().handoff.update({
+      where: { id: derivado.body.handoff.id }, data: { venceAt: new Date(Date.now() - 1000) }
     });
 
-    const res = await request(app)
-      .post("/v1/agent/handoffs/vencidos")
-      .set("x-api-key", keyAgente);
-    expect(res.body.reasignados).toHaveLength(1);
-    const r = res.body.reasignados[0];
+    const revisar = () => request(app).post("/v1/agent/handoffs/vencidos").set("x-api-key", keyAgente);
+    await adminDb().$transaction(async (tx) => {
+      await tx.$queryRaw`select id from leads where id = ${abrir.body.lead.id}::uuid for update`;
+      const ocupado = await revisar();
+      expect(ocupado.status).toBe(200);
+      expect(ocupado.body.reasignados).toHaveLength(0);
+    });
+    const pasadas = await Promise.all([revisar(), revisar()]);
+    expect(pasadas.map((res) => res.status)).toEqual([200, 200]);
+    const reasignados = pasadas.flatMap((res) => res.body.reasignados);
+    expect(reasignados).toHaveLength(1);
+    const r = reasignados[0];
     expect(r.anterior).toBe(primero);
     expect(r.nuevo).not.toBe(primero);
+    const siguiente = await adminDb().handoff.findUniqueOrThrow({ where: { id: r.handoff_id } });
+    expect(siguiente.venceAt!.getTime()).toBeGreaterThan(siguiente.asignadoAt.getTime());
   });
 });
 
 describe("Horario laboral (sin BD)", () => {
+  it.each([
+    ["2026-07-24T13:00:00Z", 15, "2026-07-24T13:15:00.000Z"],
+    ["2026-07-24T21:45:00Z", 15, "2026-07-24T22:00:00.000Z"],
+    ["2026-07-24T21:55:30Z", 15, "2026-07-27T12:10:30.000Z"],
+    ["2026-07-25T00:00:00Z", 15, "2026-07-27T12:15:00.000Z"],
+    ["2026-07-27T12:00:00Z", 6000, "2026-08-07T22:00:00.000Z"]
+  ] as const)("calcula el vencimiento desde %s con %i minutos hábiles", (inicio, minutos, esperado) => {
+    const desde = new Date(inicio);
+    const vence = sumarMinutosHabiles(desde, minutos);
+    expect(vence.toISOString()).toBe(esperado);
+    expect(minutosHabilesEntre(desde, vence)).toBe(minutos);
+  });
   // Defaults: lunes a viernes de 9 a 19, UTC-3.
   it("no corre el reloj fuera del horario de atención", () => {
     // Sábado 23:40 local → lunes 09:00 local: cero minutos hábiles el finde.

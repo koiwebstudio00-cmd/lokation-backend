@@ -66,6 +66,50 @@ export function minutosHabilesEntre(desde: Date, hasta: Date): number {
   return Math.floor(total);
 }
 
+/** Instante en que se completan los minutos de atención desde la asignación. */
+export function sumarMinutosHabiles(desde: Date, minutos: number): Date {
+  // El contador histórico se expresa en minutos completos.
+  let restante = Math.max(0, Math.ceil(minutos)) * MS_POR_MINUTO;
+  const dias = diasLaborales();
+  const apertura = Math.trunc(config.LABORAL_DESDE) * MS_POR_HORA;
+  const cierre = Math.trunc(config.LABORAL_HASTA) * MS_POR_HORA;
+  if (!restante || !dias.size || cierre <= apertura) return new Date(desde.getTime() + restante);
+
+  const inicio = aLocal(desde);
+  const dia = new Date(inicio);
+  dia.setUTCHours(0, 0, 0, 0);
+  const semanaHabil = dias.size * (cierre - apertura);
+  while (Number.isFinite(dia.getTime())) {
+    if (dias.has(dia.getUTCDay())) {
+      const comienzo = Math.max(inicio.getTime(), dia.getTime() + apertura);
+      const disponible = Math.max(0, dia.getTime() + cierre - comienzo);
+      if (restante <= disponible) {
+        return new Date(comienzo + restante - config.TZ_OFFSET_HORAS * MS_POR_HORA);
+      }
+      restante -= disponible;
+    }
+    dia.setUTCDate(dia.getUTCDate() + 1);
+    // Cada semana completa desde medianoche aporta la misma cantidad. Dejar
+    // el último tramo para que un vencimiento al cierre caiga en ese día.
+    const semanas = Math.max(0, Math.ceil(restante / semanaHabil) - 1);
+    if (semanas > 0) {
+      dia.setUTCDate(dia.getUTCDate() + 7 * semanas);
+      restante -= semanas * semanaHabil;
+    }
+  }
+  throw new RangeError("El vencimiento está fuera del rango de fechas");
+}
+
+/** Las derivaciones antiguas no guardaban su vencimiento. */
+export function vencimientoDeDerivacion(handoff: {
+  asignadoAt: Date;
+  venceAt: Date | null;
+  reassignable: boolean;
+}) {
+  if (!handoff.reassignable) return null;
+  return handoff.venceAt ?? sumarMinutosHabiles(handoff.asignadoAt, config.HANDOFF_TIMEOUT_MIN);
+}
+
 /** ¿Estamos dentro del horario de atención ahora mismo? */
 export function esHorarioLaboral(fecha: Date = new Date()): boolean {
   const local = aLocal(fecha);

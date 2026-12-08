@@ -1374,6 +1374,7 @@ model Handoff {
   operationKey   String?          @map("operation_key")
   resultado      HandoffResultado @default(pendiente)
   asignadoAt     DateTime         @default(now()) @map("asignado_at") @db.Timestamptz(6)
+  venceAt        DateTime?        @map("vence_at") @db.Timestamptz(6)
   tomadoAt       DateTime?        @map("tomado_at") @db.Timestamptz(6)
   reassignable   Boolean          @default(true) @map("reasignable")
 
