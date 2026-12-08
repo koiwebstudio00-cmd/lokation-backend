@@ -15,8 +15,10 @@ import { takeLeadInTx } from "../crm/service.js";
 import * as repo from "./repo.js";
 import { perfilAColumnas, renderResumen, type Resumen } from "./resumen.js";
 import { identityTerms, normalizeSearchText, resolvePropertyType, zoneAlternatives } from "./property-search.js";
-import { TIPOS } from "../../lib/property-opciones.js";
+import { TIPOS_FILTRO } from "../../lib/property-opciones.js";
 import * as followups from "./followup.repo.js";
+import { fichaVigente, resumenConFicha } from "./ficha.js";
+import { baseSitio, compartidasDelLead } from "./propiedades-compartidas.js";
 
 const agentCtx = (tenantId: string) => ({ rol: "agent" as const, tenantId });
 
@@ -96,11 +98,6 @@ function conversacionPayload(c: NonNullable<ConversationRow>) {
 // El link que el agente le manda al lead sale de la config del tenant; si no
 // está cargada, se cae al default de config y, si tampoco hay slug, se omite en
 // vez de inventar un dominio.
-function baseSitio(tenant: { configSitio: unknown } | null): string {
-  const sitio = (tenant?.configSitio as { url_publica?: string } | null)?.url_publica;
-  return (sitio ?? config.SITIO_PUBLICO_URL).replace(/\/+$/, "");
-}
-
 type PropertyRow = NonNullable<Awaited<ReturnType<typeof repo.findPropertyByIdOrSlug>>>;
 
 function propertyPayload(p: PropertyRow, base: string) {
@@ -180,7 +177,7 @@ export async function buscarPropiedades(tenantId: string, f: repo.AgentPropertyF
 }
 
 export async function catalogoPropiedades(tenantId: string) {
-  return runWithContext(agentCtx(tenantId), async (tx) => ({ tipos: TIPOS, ubicaciones: await repo.propertyCatalog(tx) }));
+  return runWithContext(agentCtx(tenantId), async (tx) => ({ tipos: TIPOS_FILTRO, ubicaciones: await repo.propertyCatalog(tx) }));
 }
 
 export async function identificarPropiedad(tenantId: string, reference: string) {
@@ -457,17 +454,21 @@ async function requireConversacion(tx: Tx, id: string) {
 export async function contextoDelModelo(tenantId: string, conversationId: string, k: number) {
   return runWithContext(agentCtx(tenantId), async (tx) => {
     const conv = await requireConversacion(tx, conversationId);
-    const [mensajes, mensajesTotal, mensajesDesdeResumen, lead, ubicaciones] = await Promise.all([
+    const [mensajes, mensajesTotal, mensajesDesdeResumen, lead, ubicaciones, ficha, compartidas] = await Promise.all([
       repo.ultimosMensajes(tx, conversationId, k),
       repo.contarMensajes(tx, conversationId),
       repo.contarMensajesDesde(tx, conversationId, conv.resumenAt),
       repo.findLead(tx, conv.leadId),
-      repo.propertyCatalog(tx)
+      repo.propertyCatalog(tx),
+      fichaVigente(tx, tenantId, conv.leadId),
+      compartidasDelLead(tx, tenantId, conv.leadId, 20)
     ]);
     return {
       conversation: conversacionPayload(conv),
       resumen: conv.resumen,
-      catalogo_propiedades: { tipos: TIPOS, ubicaciones },
+      ficha,
+      propiedades_compartidas: compartidas.data,
+      catalogo_propiedades: { tipos: TIPOS_FILTRO, ubicaciones },
       mensajes: mensajes.map(mensajePayload),
       mensajes_total: mensajesTotal,
       mensajes_desde_resumen: mensajesDesdeResumen,
@@ -611,14 +612,26 @@ async function asignar(
 ) {
   await repo.marcarAsignado(tx, p.vendedorId);
 
+  const ficha = await fichaVigente(tx, p.tenantId, p.leadId);
+  const previa = p.resumen ?? (await requireConversacion(tx, p.conversationId)).resumen;
+  const resumen = previa || Object.keys(ficha).length ? resumenConFicha(previa, ficha) : undefined;
   const conversation = await repo.updateConversacion(tx, p.conversationId, {
     estado: "esperando_humano",
     vendedor: { connect: { id: p.vendedorId } },
     followupStep: 0,
     followupDueAt: null,
     followupClaimedAt: null,
-    ...(p.resumen
-      ? { ...perfilAColumnas(p.resumen), resumen: repo.aJson(p.resumen), resumenAt: new Date() }
+    ...(resumen
+      ? { ...perfilAColumnas(resumen),
+          ...(ficha.operacion === null && { intencion: null }),
+          ...(ficha.tipo_propiedad === null && { tipoPropiedad: [] }),
+          ...(ficha.zonas === null && { zonas: [] }),
+          ...(ficha.ciudad === null && { ciudad: null }),
+          ...(ficha.presupuesto_min === null && { presupuestoMin: null }),
+          ...(ficha.presupuesto_max === null && { presupuestoMax: null }),
+          ...(ficha.moneda === null && { moneda: null }),
+          ...(ficha.dormitorios_min === null && { dormitoriosMin: null }),
+          resumen: repo.aJson(resumen), resumenAt: new Date() }
       : {})
   });
 
@@ -645,7 +658,7 @@ async function asignar(
   const lead = await repo.findLead(tx, p.leadId);
 
   // El brief queda como nota del lead: el vendedor lo encuentra donde ya mira.
-  const brief = p.resumen ? renderResumen(p.resumen) : null;
+  const brief = resumen && Object.keys(resumen).length ? renderResumen(resumen) : null;
   if (brief) await repo.insertNotaDelAgente(tx, p.tenantId, p.leadId, brief);
 
   await emitEvent(tx, "lead.assigned", {

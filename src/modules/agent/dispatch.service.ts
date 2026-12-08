@@ -2,6 +2,7 @@ import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { zernioFetch } from "../../lib/zernio.js";
 import * as outbound from "./outbound.repo.js";
+import { propiedadesEnMensaje } from "./propiedades-compartidas.js";
 
 const FOLLOWUP_DELAY_MS = 2 * 60 * 60 * 1000;
 
@@ -46,7 +47,7 @@ async function target(tx: Tx, input: DispatchInput) {
     tx.tenant.findUnique({ where: { id: input.tenantId },
       select: { estado: true, agentEnabled: true, followupEnabled: true } }),
     tx.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId },
-      select: { id: true, canal: true, estado: true, channelAccountId: true, providerConversationId: true } })
+      select: { id: true, leadId: true, canal: true, estado: true, channelAccountId: true, providerConversationId: true } })
   ]);
   if (!conversation) throw new ApiError("NOT_FOUND", "El recurso no existe.");
   if (tenant?.estado !== "activo" || !tenant.agentEnabled || conversation.canal !== "whatsapp") return null;
@@ -67,6 +68,7 @@ async function target(tx: Tx, input: DispatchInput) {
   if (!channel) return null;
   return {
     accountId: channel.zernioAccountId,
+    leadId: conversation.leadId,
     providerConversationId: conversation.providerConversationId,
     followupEnabled: tenant.followupEnabled
   };
@@ -78,6 +80,7 @@ async function target(tx: Tx, input: DispatchInput) {
  */
 export async function dispatchAgentMessage(input: DispatchInput, send: SendMessage = sendThroughZernio) {
   const ctx = { rol: "worker" as const, tenantId: input.tenantId };
+  const propiedades = await propiedadesEnMensaje(input.tenantId, input.content);
   const prepared = await runWithContext(ctx, async (tx) => {
     const owned = await tx.conversation.findFirst({
       where: { id: input.conversationId, tenantId: input.tenantId }, select: { id: true }
@@ -127,7 +130,7 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
       });
       const messageId = providerMessageId(result);
       await outbound.markSent(tx, attempt.id, messageId);
-      await tx.conversationMessage.create({ data: {
+      const mensaje = await tx.conversationMessage.create({ select: { id: true }, data: {
         tenantId: input.tenantId,
         conversationId: input.conversationId,
         rol: "agente_ia",
@@ -136,6 +139,10 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
         providerMessageId: messageId,
         meta: { outbound_attempt_id: attempt.id, ...(input.handoffId ? { handoff_id: input.handoffId } : {}) }
       } });
+      if (propiedades.length) await tx.leadPropiedadCompartida.createMany({ data: propiedades.map(p => ({
+        tenantId: input.tenantId, leadId: current.leadId, mensajeId: mensaje.id,
+        propiedadId: p.id, slug: p.slug, titulo: p.titulo
+      })) });
       if (!input.handoffId && current.followupEnabled) {
         await tx.conversation.update({ where: { id: input.conversationId }, data: {
           followupStep: 1,

@@ -7,6 +7,8 @@ import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import * as assignment from "./assignment.repo.js";
 import * as repo from "./repo.js";
+import { fichaVigente } from "../agent/ficha.js";
+import { compartidasDelLead } from "../agent/propiedades-compartidas.js";
 
 const ctxOf = (a: AccessClaims) => ({
   userId: a.userId,
@@ -320,6 +322,36 @@ export async function getLead(auth: AccessClaims, id: string) {
     if (!lead) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     const { conversations, ...rest } = lead;
     return { ...rest, derivacion: derivacionDe(conversations) };
+  });
+}
+
+export async function fichaDelLead(auth: AccessClaims, id: string, cursor?: string, cursorPropiedades?: string) {
+  const tenantId = auth.tenantId!;
+  return runWithContext(ctxOf(auth), async tx => {
+    const lead = await tx.lead.findFirst({
+      where: { id, tenantId, ...(auth.rol === "agente" ? { assignedTo: auth.userId } : {}) },
+      select: { id: true }
+    });
+    if (!lead) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+    const [mensaje, campo] = cursor?.split(":") ?? [];
+    const [actual, propiedades, filas] = await Promise.all([
+      fichaVigente(tx, tenantId, id),
+      compartidasDelLead(tx, tenantId, id, 50, cursorPropiedades),
+      tx.leadFichaCambio.findMany({
+        where: { tenantId, leadId: id, ...(mensaje ? { OR: [
+          { mensajeId: { lt: BigInt(mensaje) } }, { mensajeId: BigInt(mensaje), campo: { gt: campo } }
+        ] } : {}) },
+        select: { mensajeId: true, campo: true, valor: true, cita: true,
+          mensaje: { select: { conversationId: true, createdAt: true } } },
+        orderBy: [{ mensajeId: "desc" }, { campo: "asc" }], take: 51
+      })
+    ]);
+    const historial = filas.slice(0, 50).map(fila => ({ mensaje_id: String(fila.mensajeId),
+      conversacion_id: fila.mensaje.conversationId, fecha: fila.mensaje.createdAt,
+      campo: fila.campo, valor: fila.valor, cita: fila.cita }));
+    const ultima = historial.at(-1);
+    return { actual, propiedades_compartidas: propiedades, historial,
+      siguiente: filas.length > 50 && ultima ? `${ultima.mensaje_id}:${ultima.campo}` : null };
   });
 }
 

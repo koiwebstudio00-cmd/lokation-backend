@@ -1,12 +1,14 @@
 # Martina y la atención comercial en tiempo real de Cubiko
 
-Propuesta de desarrollo · Revisión del 7 de diciembre de 2026
+Propuesta de desarrollo · Revisión del 8 de diciembre de 2026
 
 ## 1. Experiencia del lead y del vendedor
 
 Un lead escribe a una inmobiliaria por WhatsApp, Instagram o el chat web. Martina atiende la consulta, pregunta por los criterios de búsqueda y consulta el inventario de esa inmobiliaria. Cuando corresponde la intervención de una persona, Martina solicita la derivación. El backend elige un vendedor habilitado y guarda la asignación, el motivo y el contexto. Ese es el primer momento en que el chat aparece en la bandeja de un vendedor.
 
 El vendedor asignado abre el historial, lee el resumen de Martina y responde desde Cubiko. El lead recibe esa respuesta en la conversación y el canal donde hizo la consulta. Cada mensaje, cambio de responsable, avance comercial y resultado queda registrado en el CRM. La inmobiliaria obtiene tanto el historial de un lead como métricas de atención por canal y vendedor.
+
+La ficha comercial acompaña al lead durante toda su relación con la inmobiliaria. Reúne criterios vigentes y cambios, propiedades ofrecidas, preguntas, descartes y motivos, visitas y próximos pasos. Si el catálogo actual no resuelve su búsqueda, puede quedar abierta para detectar nuevas coincidencias y avisarle por el canal acordado. Cuando un vendedor tomó la atención, la nueva oportunidad llega a ese responsable. El alcance implementado y la validación de este recorrido están en el [plan de desarrollo](PLAN_MARTINA_BANDEJA.md).
 
 **Regla acordada.** La derivación puede pasar al siguiente vendedor si vence el plazo y el asignado todavía no tomó el chat ni respondió. La toma explícita o la primera respuesta aceptada por Cubiko establece al responsable hasta el cierre del lead. Leer el historial, recibir un aviso o estar conectado son acciones que dejan la asignación pendiente.
 

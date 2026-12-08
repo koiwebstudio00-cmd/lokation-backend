@@ -92,6 +92,24 @@ crmRoutes.get("/leads/stats", requireRole("admin"), async (req, res) => {
   res.json(await crm.leadStats(req.auth!));
 });
 
+function cursorDeFicha(sufijo: z.ZodString) {
+  return z.string().max(80).refine(value => {
+    const [mensaje, campo, extra] = value.split(":");
+    return extra === undefined && !!mensaje && /^\d{1,19}$/.test(mensaje) &&
+      BigInt(mensaje) <= 9223372036854775807n && sufijo.safeParse(campo).success;
+  }).optional();
+}
+
+const paginaFicha = z.object({
+  cursor: cursorDeFicha(z.string().regex(/^[a-z_]{1,40}$/)),
+  cursor_propiedades: cursorDeFicha(z.string().uuid())
+});
+
+crmRoutes.get("/leads/:id/ficha", requireRole("admin", "agente"), async (req, res) => {
+  const q = paginaFicha.parse(req.query);
+  res.json(await crm.fichaDelLead(req.auth!, idParam().parse(req.params.id), q.cursor, q.cursor_propiedades));
+});
+
 crmRoutes.post("/leads", async (req, res) => {
   const body = z
     .object({

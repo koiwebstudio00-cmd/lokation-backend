@@ -11,10 +11,10 @@
 // dos cosas en la misma llamada.
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
-import { TIPOS } from "../../lib/property-opciones.js";
+import { TIPOS_FILTRO } from "../../lib/property-opciones.js";
 
 // El tipo que busca el lead usa el mismo set canónico que las propiedades.
-export const TIPOS_PROPIEDAD = TIPOS;
+export const TIPOS_PROPIEDAD = TIPOS_FILTRO;
 
 // El resumen lo produce un LLM, no un cliente confiable: llega con `null` en lo
 // desconocido (structured output), arrays mandados como valor suelto, `moneda`
@@ -63,7 +63,7 @@ export const perfilSchema = z.object({
 });
 
 export const resumenSchema = z.preprocess(
-  limpiar,
+  (v) => limpiar(v) ?? (v && typeof v === "object" && !Array.isArray(v) ? {} : v),
   z.object({
     nombre: z.string().trim().max(200).optional(),
     /// Lo que quiere el lead. Ojo: no es la `operacion` de la propiedad.
@@ -74,6 +74,7 @@ export const resumenSchema = z.preprocess(
     urgencia: z.coerce.string().max(300).optional(),
     /// El oro del vendedor: todo lo que el lead dejó caer al pasar.
     detalles_importantes: flexArray(z.coerce.string().max(300), 20).optional(),
+    requisitos_busqueda: flexArray(z.coerce.string().max(300), 10).optional(),
     estado_conversacion: z.coerce.string().max(300).optional(),
     proximo_paso_sugerido: z.coerce.string().max(300).optional(),
     temperatura: enumSuave(["fria", "tibia", "caliente"], "lower").optional(),
@@ -146,6 +147,9 @@ export function renderResumen(r: Resumen, ahora: Date = new Date()): string {
 
   const zona = [r.perfil?.zonas?.join(", "), r.perfil?.ciudad].filter(Boolean).join(", ");
   if (zona) lineas.push(`Zona: ${zona}`);
+  if (r.perfil?.tipo_propiedad?.length) lineas.push(`Tipo: ${r.perfil.tipo_propiedad.join(", ")}`);
+  if (r.perfil?.dormitorios_min != null) lineas.push(`Dormitorios mínimos: ${r.perfil.dormitorios_min}`);
+  if (r.requisitos_busqueda?.length) lineas.push(`Requisitos: ${r.requisitos_busqueda.join(" · ")}`);
 
   if (r.detalles_importantes?.length) {
     lineas.push("", "Detalles importantes:");

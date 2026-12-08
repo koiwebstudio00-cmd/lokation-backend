@@ -1056,6 +1056,8 @@ model RentalDocument {
 }
 
 model Lead {
+  propiedadesCompartidas LeadPropiedadCompartida[]
+  fichaCambios  LeadFichaCambio[]
   id            String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId      String             @map("tenant_id") @db.Uuid
   propertyId    String?            @map("property_id") @db.Uuid
@@ -1310,6 +1312,8 @@ model Conversation {
 }
 
 model ConversationMessage {
+  propiedadesCompartidas LeadPropiedadCompartida[]
+  fichaCambios      LeadFichaCambio[]
   id                BigInt      @id @default(autoincrement())
   tenantId          String      @map("tenant_id") @db.Uuid
   conversationId    String      @map("conversation_id") @db.Uuid
@@ -1328,6 +1332,37 @@ model ConversationMessage {
 
   @@index([conversationId, createdAt])
   @@map("conversation_messages")
+}
+
+model LeadFichaCambio {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  leadId    String   @map("lead_id") @db.Uuid
+  mensajeId BigInt   @map("mensaje_id")
+  campo     String
+  valor     Json
+  cita      String
+  creadoAt  DateTime @default(now()) @map("creado_at") @db.Timestamptz(6)
+  lead      Lead     @relation(fields: [leadId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  mensaje   ConversationMessage @relation(fields: [mensajeId], references: [id], onDelete: Cascade)
+
+  @@id([mensajeId, campo])
+  @@index([tenantId, leadId, campo, mensajeId(sort: Desc)], map: "lead_ficha_vigente_idx")
+  @@map("lead_ficha_cambios")
+}
+
+model LeadPropiedadCompartida {
+  tenantId    String   @map("tenant_id") @db.Uuid
+  leadId      String   @map("lead_id") @db.Uuid
+  mensajeId   BigInt   @map("mensaje_id")
+  propiedadId String   @map("propiedad_id") @db.Uuid
+  slug        String
+  titulo      String
+  lead        Lead @relation(fields: [leadId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  mensaje     ConversationMessage @relation(fields: [mensajeId], references: [id], onDelete: Cascade)
+
+  @@id([mensajeId, propiedadId])
+  @@index([tenantId, leadId, mensajeId(sort: Desc), propiedadId], map: "propiedades_compartidas_lead_idx")
+  @@map("lead_propiedades_compartidas")
 }
 
 /// Intención durable de envío externo. Un resultado incierto exige revisión:

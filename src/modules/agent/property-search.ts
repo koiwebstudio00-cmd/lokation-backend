@@ -1,4 +1,4 @@
-import { TIPOS, type Tipo } from "../../lib/property-opciones.js";
+import { TIPOS_FILTRO, type Tipo } from "../../lib/property-opciones.js";
 
 export function normalizeSearchText(value: string): string {
   return value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
@@ -23,7 +23,7 @@ export function zoneAlternatives(zone?: string, zones: string[] = []): string[] 
 
 const aliases: Record<string, string> = {
   depto: "departamento", dpto: "departamento", deptos: "departamento",
-  departamentos: "departamento", casas: "casa", monoambientes: "monoambiente",
+  departamentos: "departamento", casas: "casa", quintas: "quinta", monoambientes: "monoambiente",
   dorm: "dormitorios", dormitorio: "dormitorios", habitaciones: "dormitorios",
   comprar: "venta", alquilar: "alquiler", locales: "local", terrenos: "terreno"
 };
@@ -39,7 +39,7 @@ export function resolvePropertyType(value?: string): Tipo | undefined {
   const normalized = normalizeSearchText(value);
   const key = ({ local: "local_comercial", "local comercial": "local_comercial", ph: "casa" } as Record<string, string>)[normalized]
     ?? aliases[normalized] ?? normalized.replaceAll(" ", "_");
-  return TIPOS.find((type) => type === key);
+  return TIPOS_FILTRO.find((type) => type === key);
 }
 
 export function identityTerms(reference: string): string[] {

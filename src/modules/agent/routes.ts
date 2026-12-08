@@ -8,6 +8,7 @@ import { ESTADOS, MASCOTAS, AMOBLADO } from "../../lib/property-opciones.js";
 import * as agent from "./service.js";
 import { dispatchAgentMessage } from "./dispatch.service.js";
 import { resumenSchema } from "./resumen.js";
+import { fichaSchema, registrarFicha } from "./ficha.js";
 import { zoneAlternatives } from "./property-search.js";
 
 // ── Lo que consume n8n con X-Api-Key ─────────────────────────────────────────
@@ -280,6 +281,10 @@ agentRoutes.post(
     res.status(result.status === "cancelled" ? 409 : 200).json(result);
   }
 );
+
+agentRoutes.post("/agent/conversations/:id/ficha", requireApiKey("agent:write"), agentLimiter, async (req, res) => {
+  res.json(await registrarFicha(tenantOf(req), idParam().parse(req.params.id), fichaSchema.parse(req.body)));
+});
 
 agentRoutes.put(
   "/agent/conversations/:id/resumen",
