@@ -141,7 +141,7 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
       } });
       if (propiedades.length) await tx.leadPropiedadCompartida.createMany({ data: propiedades.map(p => ({
         tenantId: input.tenantId, leadId: current.leadId, mensajeId: mensaje.id,
-        propiedadId: p.id, slug: p.slug, titulo: p.titulo
+        propiedadId: p.id, slug: p.slug, titulo: p.titulo, orden: p.orden
       })) });
       if (!input.handoffId && current.followupEnabled) {
         await tx.conversation.update({ where: { id: input.conversationId }, data: {

@@ -124,4 +124,110 @@ describe.runIf(DB_AVAILABLE)("Ficha comercial de Martina", () => {
     expect((await admin.browser.get(`/v1/leads/${lead}/ficha`).expect(200)).body.propiedades_compartidas)
       .toEqual(ficha.propiedades_compartidas);
   });
+  const propiedad = (titulo: string) => adminDb().property.create({ data: {
+    tenantId: a.tenant.id, userId: a.agente.id, titulo, tipo: "casa",
+    operacion: "venta", moneda: "USD", precio: 90000
+  } });
+  const enlace = (p: { slug: string }) => `https://ficha.example/propiedades/${p.slug}`;
+  const ofrecer = (contenido: string, op: string) => dispatchAgentMessage({
+    tenantId: a.tenant.id, conversationId: hilo, operationKey: op, content: contenido
+  }, async () => ({ id: op }));
+  const decir = (id: string, contenido: string) => request(app)
+    .post(`/v1/agent/conversations/${hilo}/messages`).set("x-api-key", key)
+    .send({ mensajes: [{ rol: "lead", contenido, provider_message_id: id, meta: { turn_id: turno } }] }).expect(201);
+  const reaccionar = (reacciones: unknown[], clave = key) => request(app)
+    .post(`/v1/agent/conversations/${hilo}/ficha`).set("x-api-key", clave).send({ turn_id: turno, cambios: [], reacciones });
+  const reaccion = (tipo: string, id: string, cita: string, referencia: string | null, motivo: string | null = null) =>
+    ({ tipo, mensaje_proveedor_id: id, cita, referencia, motivo });
+  const buscar = (params: Record<string, string> = {}) => request(app).get("/v1/agent/properties")
+    .set("x-api-key", key).query({ conversacion_id: hilo, ...params }).expect(200);
+
+  it("conserva la posición del envío, el motivo y la decisión vigente incluso con turnos repetidos o atrasados", async () => {
+    const [uno, dos] = await Promise.all([propiedad("Casa A"), propiedad("Casa B")]);
+    await ofrecer(`${enlace(dos)}. Otra opción: ${enlace(uno)}`, "dos-opciones");
+    const cita1 = "Descarto la primera por el ruido";
+    const cita2 = "La segunda me interesa";
+    await decir("opinion", cita1 + ". " + cita2);
+    const lote = [reaccion("descarte", "opinion", cita1, "la primera", "por el ruido"),
+      reaccion("interes", "opinion", cita2, "segunda")];
+    await Promise.all([reaccionar(lote).expect(200), reaccionar(lote).expect(200)]);
+    const busqueda = (await buscar({ limit: "1" })).body;
+    expect(busqueda.meta.total).toBe(1);
+    expect(busqueda.data[0].id).toBe(uno.id);
+    const vendedor = await sesion(a.agente.email);
+    const url = `/v1/leads/${lead}/ficha`;
+    await vendedor.browser.get(url).expect(404);
+    const admin = await sesion(a.admin.email);
+    const ficha = (await admin.browser.get(url).expect(200)).body;
+    expect(ficha.reacciones_propiedades.data).toHaveLength(2);
+    expect(ficha.propiedades_compartidas.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ propiedad_id: dos.id, orden_en_mensaje: 1, descartada: true }),
+      expect.objectContaining({ propiedad_id: uno.id, orden_en_mensaje: 2, descartada: false })
+    ]));
+    expect(ficha.reacciones_propiedades.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tipo: "descarte", titulo: dos.titulo, cita: cita1, motivo: "por el ruido", propiedad_id: dos.id }),
+      expect.objectContaining({ tipo: "interes", propiedad_id: uno.id })
+    ]));
+    const ofertaInicial = ficha.propiedades_compartidas.data[0];
+    expect(ofertaInicial.propiedad_id).toBe(dos.id);
+    const siguientes = await admin.browser.get(url).query({ cursor_propiedades: `${ofertaInicial.mensaje_id}:${dos.id}` }).expect(200);
+    expect(siguientes.body.propiedades_compartidas.data).toEqual(ficha.propiedades_compartidas.data.slice(1));
+    const primera = ficha.reacciones_propiedades.data[0];
+    const pagina = await admin.browser.get(url).query({ cursor_reacciones: primera.id }).expect(200);
+    expect(pagina.body.reacciones_propiedades.data).toEqual(ficha.reacciones_propiedades.data.slice(1));
+    await admin.browser.get(url).query({ cursor_reacciones: "not-a-number" }).expect(400);
+    const pregunta = "Casa B tiene jardín? Por ahora descarto Casa B";
+    await decir("pregunta", pregunta);
+    await reaccionar([reaccion("consulta", "pregunta", pregunta, "Casa B")]).expect(200);
+    expect((await buscar()).body.meta.total).toBe(1);
+    const retiro = "Quiero volver a considerar Casa B";
+    await decir("vuelve", retiro);
+    await reaccionar([reaccion("reconsideracion", "vuelve", retiro, "Casa B")]).expect(200);
+    // Este descarte es viejo, pero todavía no se había extraído de su mensaje.
+    await reaccionar([reaccion("descarte", "pregunta", pregunta, "Casa B")]).expect(200);
+    expect((await buscar()).body.meta.total).toBe(2);
+    await request(app).post(`/v1/agent/conversations/${hilo}/handoff`).set("x-api-key", key)
+      .send({ motivo: "visita", operation_key: `handoff:${turno}` }).expect(200);
+    expect((await vendedor.browser.get(url).expect(200)).body.reacciones_propiedades.data[0].tipo).toBe("reconsideracion");
+    const nota = await adminDb().leadNote.findFirstOrThrow({ where: { leadId: lead, origen: "agente" } });
+    expect(nota.nota).toContain("Volvió a considerar · Casa B");
+    expect(nota.nota).toContain("por el ruido");
+    await reaccionar(lote).expect(409);
+    const ajeno = await sesion(b.admin.email);
+    await ajeno.browser.get(url).expect(404);
+    expect(await runWithContext({ tenantId: b.tenant.id, rol: "admin", userId: b.admin.id },
+      tx => tx.leadPropiedadReaccion.count())).toBe(0);
+  });
+
+  it("pide aclaración ante dos opciones y valida la fuente, el hilo y la antigüedad de la oferta", async () => {
+    const uno = await propiedad("Casa sin número");
+    const dos = await propiedad("Casa sin número");
+    const anteriores = "Busco casa con patio hasta USD 90000";
+    await ofrecer(enlace(uno), "opcion-uno");
+    const sinReferencia = "Me gusta";
+    expect((await reaccionar([reaccion("interes", "entrada-1", anteriores, null)]).expect(200)).body.aclarar_referencias)
+      .toEqual([anteriores]);
+    await decir("una", sinReferencia);
+    await reaccionar([reaccion("interes", "una", sinReferencia, null)]).expect(200);
+    await ofrecer(enlace(dos), "opcion-dos");
+    const cita = "No quiero Casa sin número";
+    await decir("confusa", cita);
+    for (const referencia of [null, "Casa sin número"]) {
+      expect((await reaccionar([reaccion("descarte", "confusa", cita, referencia)]).expect(200)).body.aclarar_referencias)
+        .toEqual([cita]);
+    }
+    const url = enlace(uno);
+    const ajeno = url.replace("ficha.example", "otra.example");
+    await decir("enlace", `Me gusta ${url}, ¿y ${ajeno}?`);
+    const links = [reaccion("interes", "enlace", `Me gusta ${url}`, url), reaccion("consulta", "enlace", ajeno, ajeno)];
+    expect((await reaccionar(links).expect(200)).body.aclarar_referencias).toEqual([ajeno]);
+    const valida = reaccion("descarte", "confusa", cita, null);
+    await reaccionar([{ ...valida, motivo: "no tiene jardín" }]).expect(400);
+    await reaccionar([{ ...valida, mensaje_proveedor_id: "opcion-uno" }]).expect(400);
+    await reaccionar([valida], otraKey).expect(404);
+    await request(app).get("/v1/agent/properties").set("x-api-key", otraKey).query({ conversacion_id: hilo }).expect(404);
+    expect(await adminDb().leadPropiedadReaccion.count()).toBe(2);
+    expect((await buscar()).body.meta.total).toBe(2);
+  });
+
 });

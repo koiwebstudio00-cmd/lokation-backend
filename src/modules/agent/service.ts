@@ -18,6 +18,7 @@ import { identityTerms, normalizeSearchText, resolvePropertyType, zoneAlternativ
 import { TIPOS_FILTRO } from "../../lib/property-opciones.js";
 import * as followups from "./followup.repo.js";
 import { fichaVigente, resumenConFicha } from "./ficha.js";
+import { reaccionesDelLead, resumenDeReacciones } from "./reacciones.js";
 import { baseSitio, compartidasDelLead } from "./propiedades-compartidas.js";
 
 const agentCtx = (tenantId: string) => ({ rol: "agent" as const, tenantId });
@@ -146,6 +147,7 @@ function propertyPayload(p: PropertyRow, base: string) {
 // ── Tool: buscar_propiedades ─────────────────────────────────────────────────
 export async function buscarPropiedades(tenantId: string, f: repo.AgentPropertyFilters) {
   return runWithContext(agentCtx(tenantId), async (tx) => {
+    if (f.conversationId) await requireConversacion(tx, f.conversationId);
     const [{ data, total }, tenant] = await Promise.all([
       repo.searchProperties(tx, f),
       repo.findTenantSitio(tx, tenantId)
@@ -454,20 +456,22 @@ async function requireConversacion(tx: Tx, id: string) {
 export async function contextoDelModelo(tenantId: string, conversationId: string, k: number) {
   return runWithContext(agentCtx(tenantId), async (tx) => {
     const conv = await requireConversacion(tx, conversationId);
-    const [mensajes, mensajesTotal, mensajesDesdeResumen, lead, ubicaciones, ficha, compartidas] = await Promise.all([
+    const [mensajes, mensajesTotal, mensajesDesdeResumen, lead, ubicaciones, ficha, compartidas, reacciones] = await Promise.all([
       repo.ultimosMensajes(tx, conversationId, k),
       repo.contarMensajes(tx, conversationId),
       repo.contarMensajesDesde(tx, conversationId, conv.resumenAt),
       repo.findLead(tx, conv.leadId),
       repo.propertyCatalog(tx),
       fichaVigente(tx, tenantId, conv.leadId),
-      compartidasDelLead(tx, tenantId, conv.leadId, 20)
+      compartidasDelLead(tx, tenantId, conv.leadId, 20),
+      reaccionesDelLead(tx, tenantId, conv.leadId, 20)
     ]);
     return {
       conversation: conversacionPayload(conv),
       resumen: conv.resumen,
       ficha,
       propiedades_compartidas: compartidas.data,
+      reacciones_propiedades: reacciones.data,
       catalogo_propiedades: { tipos: TIPOS_FILTRO, ubicaciones },
       mensajes: mensajes.map(mensajePayload),
       mensajes_total: mensajesTotal,
@@ -658,7 +662,9 @@ async function asignar(
   const lead = await repo.findLead(tx, p.leadId);
 
   // El brief queda como nota del lead: el vendedor lo encuentra donde ya mira.
-  const brief = resumen && Object.keys(resumen).length ? renderResumen(resumen) : null;
+  const reacciones = await reaccionesDelLead(tx, p.tenantId, p.leadId, 5, { conversacionId: p.conversationId });
+  const brief = [resumen && Object.keys(resumen).length ? renderResumen(resumen) : null,
+    resumenDeReacciones(reacciones.data)].filter(Boolean).join("\n\n");
   if (brief) await repo.insertNotaDelAgente(tx, p.tenantId, p.leadId, brief);
 
   await emitEvent(tx, "lead.assigned", {
@@ -676,7 +682,7 @@ async function asignar(
       text:
         `Te asignamos una consulta que venía atendiendo el agente.\n\n` +
         `Nombre: ${lead.nombre}\nTeléfono: ${lead.telefono ?? "-"}\n\n` +
-        `${brief ?? "(sin resumen todavía)"}\n\n` +
+        `${brief || "(sin resumen todavía)"}\n\n` +
         `Verla y tomarla: ${config.FRONT_URL}/consultas/${p.leadId}`
     }
     : null;

@@ -50,6 +50,7 @@ const queryList = (item: z.ZodString, max: number) => z.preprocess(
 );
 
 const searchSchema = z.preprocess(dropEmpty, z.object({
+  conversacion_id: z.string().uuid().optional(),
   q: z.string().trim().min(1).max(200).optional(),
   operacion: z.enum(["venta", "alquiler"]).optional(),
   // Preserve legacy unknown-type behavior; the service reports ignored types.
@@ -94,6 +95,7 @@ agentRoutes.get(
     const f = searchSchema.parse(req.query);
     res.json(
       await agent.buscarPropiedades(tenantOf(req), {
+        conversationId: f.conversacion_id,
         q: f.q,
         operacion: f.operacion,
         tipo: f.tipo,

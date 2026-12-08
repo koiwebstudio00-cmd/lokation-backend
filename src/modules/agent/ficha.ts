@@ -6,6 +6,8 @@ import { TIPOS_FILTRO } from "../../lib/property-opciones.js";
 import { lock } from "./followup.repo.js";
 import { resumenSchema, type Resumen } from "./resumen.js";
 
+import { reaccionSchema, registrarReacciones } from "./reacciones.js";
+
 const campos = ["nombre", "operacion", "tipo_propiedad", "ciudad", "zonas", "dormitorios_min",
   "presupuesto_min", "presupuesto_max", "moneda", "forma_de_pago", "urgencia",
   "requisitos", "propiedades_interes", "estado_conversacion", "proximo_paso_sugerido"] as const;
@@ -31,7 +33,8 @@ const cambio = z.object({
 });
 export const fichaSchema = z.object({
   turn_id: z.string().regex(/^[a-f0-9]{64}$/),
-  cambios: z.array(cambio).max(40)
+  cambios: z.array(cambio).max(40),
+  reacciones: z.array(reaccionSchema).max(12).optional()
 }).strict();
 
 export async function fichaVigente(tx: Tx, tenantId: string, leadId: string) {
@@ -75,9 +78,11 @@ export async function registrarFicha(tenantId: string, conversationId: string, i
     if (conv.estado !== "bot" || !conv.tenant.agentEnabled || conv.tenant.estado !== "activo") {
       throw new ApiError("CONFLICT", "Martina ya no atiende esta conversación.");
     }
+    const reacciones = input.reacciones ?? [];
+    const fuentes = [...input.cambios, ...reacciones].map(c => c.mensaje_proveedor_id);
     const mensajes = await tx.conversationMessage.findMany({
       where: { tenantId, conversationId, rol: "lead",
-        providerMessageId: { in: input.cambios.map(c => c.mensaje_proveedor_id) },
+        providerMessageId: { in: fuentes },
         meta: { path: ["turn_id"], equals: input.turn_id } },
       select: { id: true, providerMessageId: true, contenido: true }
     });
@@ -95,6 +100,7 @@ export async function registrarFicha(tenantId: string, conversationId: string, i
         cita: c.cita, valor: c.valor ?? Prisma.JsonNull };
     });
     if (filas.length) await tx.leadFichaCambio.createMany({ data: filas, skipDuplicates: true });
-    return { ficha: await fichaVigente(tx, tenantId, conv.leadId) };
+    const aclarar = await registrarReacciones(tx, { tenantId, leadId: conv.leadId, conversacionId: conversationId }, reacciones, evidencias);
+    return { ficha: await fichaVigente(tx, tenantId, conv.leadId), aclarar_referencias: aclarar };
   });
 }

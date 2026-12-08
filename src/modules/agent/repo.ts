@@ -58,6 +58,7 @@ export interface AgentPropertyFilters {
   moneda?: "ARS" | "USD";
   mascotas?: Mascotas;
   amoblado?: Amoblado;
+  conversationId?: string;
   excluirIds?: string[];
   excluirSlugs?: string[];
   precioMin?: number;
@@ -113,6 +114,12 @@ export async function searchProperties(tx: Tx, f: AgentPropertyFilters) {
     ? Prisma.sql`case when p.operacion::text = 'ambos' then p.moneda_alquiler else p.moneda end`
     : Prisma.sql`p.moneda`;
   const clauses = [TENANT_FILTER, Prisma.sql`p.estado::text in (${Prisma.join(f.estado ? [f.estado] : ["disponible", "privado"])})`];
+  if (f.conversationId) clauses.push(Prisma.sql`(
+    SELECT r.tipo FROM lead_propiedad_reacciones r WHERE r.tenant_id = p.tenant_id
+      AND r.conversacion_id = ${f.conversationId}::uuid AND r.propiedad_id = p.id
+      AND r.tipo IN ('descarte','reconsideracion')
+    ORDER BY r.mensaje_id DESC LIMIT 1
+  ) IS DISTINCT FROM 'descarte'`);
   if (f.operacion) clauses.push(Prisma.sql`p.operacion::text in (${f.operacion}, 'ambos')`);
   const type = resolvePropertyType(f.tipo);
   if (type) clauses.push(Prisma.sql`p.tipo::text = ${type}`);
