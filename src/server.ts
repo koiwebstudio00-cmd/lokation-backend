@@ -3,6 +3,7 @@ import { config } from "./config.js";
 import { startZernioEventsWorker } from "./modules/integrations/zernioWebhook.worker.js";
 import { startWebhookWorker } from "./modules/webhooks/worker.js";
 import { startFollowupWorker } from "./modules/agent/followup.worker.js";
+import { startHandoffWorker } from "./modules/agent/handoff.worker.js";
 import { startPushWorker } from "./modules/push/worker.js";
 
 import {startVaultTrashWorker} from "./modules/rentals/trash.worker.js";
@@ -18,5 +19,6 @@ app.listen(config.PORT, () => {
   startRentalBillingWorker();
   startZernioEventsWorker();
   startFollowupWorker();
+  startHandoffWorker();
   startPushWorker();
 });

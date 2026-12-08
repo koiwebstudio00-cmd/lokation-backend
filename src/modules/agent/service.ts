@@ -759,72 +759,76 @@ export async function setDisponibilidad(tenantId: string, userId: string, activo
 }
 
 // ── Timeout de toma ──────────────────────────────────────────────────────────
-/**
- * Revisa los intentos pendientes del tenant. Cada intento nuevo conserva
- * el vencimiento que se calculó con el calendario de su asignación.
- */
-export async function procesarVencidos(tenantId: string) {
-  const { response, mails } = await runWithContext(agentCtx(tenantId), async (tx) => {
-    const ahora = new Date();
-    const pendientes = await repo.handoffsPendientes(tx, tenantId, ahora);
-    const reasignados: unknown[] = [];
-    const mails: Mail[] = [];
+const REINTENTO_SIN_REEMPLAZO_MS = 5 * 60_000;
 
-    for (const h of pendientes) {
-      const venceAt = vencimientoDeDerivacion(h);
-      if (!venceAt || venceAt > ahora) continue;
+async function revisarDerivacion(tx: Tx, tenantId: string, id: string, ahora: Date) {
+  const h = await repo.bloquearDerivacionPendiente(tx, id, tenantId, ahora);
+  if (!h) return null;
+  if (h.tomadoAt) {
+    await tx.handoff.update({ where: { id }, data: { resultado: "tomado", tomadoAt: h.tomadoAt } });
+    return null;
+  }
+  if (!h.vigente) {
+    await repo.cerrarHandoff(tx, id, "rechazado");
+    return null;
+  }
 
-      const actual = await repo.bloquearDerivacionPendiente(tx, h.id);
-      if (!actual) continue;
-      if (actual.tomadoAt || actual.estado !== "esperando_humano") {
-        await repo.cerrarHandoff(tx, h.id, actual.tomadoAt ? "tomado" : "rechazado");
-        continue;
-      }
+  // Fijar también el plazo de los intentos históricos la primera vez que se revisan.
+  if (h.venceAt === null) {
+    const venceAt = sumarMinutosHabiles(h.asignadoAt, config.HANDOFF_TIMEOUT_MIN);
+    await tx.handoff.update({ where: { id }, data: { venceAt } });
+    if (venceAt > ahora) return null;
+  }
 
-      const previos = await repo.vendedoresPrevios(tx, h.conversationId);
-      const excluir = [...new Set(previos.map((p) => p.vendedorId))];
-      const siguiente = await repo.elegirVendedor(tx, tenantId, excluir);
-
-      await repo.cerrarHandoff(tx, h.id, "timeout_reasignado");
-
-      if (!siguiente) {
-        // Dieron toda la vuelta y nadie la tomó. Se deja como está y se
-        // reporta: es un problema de gestión, no algo que resuelva reasignando.
-        reasignados.push({
-          conversation_id: h.conversationId,
-          anterior: h.vendedorId,
-          nuevo: null,
-          motivo: "sin_vendedores_disponibles"
-        });
-        continue;
-      }
-
-      const asignado = await asignar(tx, {
-        tenantId,
-        conversationId: h.conversationId,
-        leadId: actual.leadId,
-        vendedorId: siguiente,
-        motivo: h.motivo
-      });
-      if (asignado.mail) mails.push(asignado.mail);
-
-      reasignados.push({
-        conversation_id: h.conversationId,
-        lead_id: actual.leadId,
-        anterior: h.vendedorId,
-        nuevo: siguiente,
-        vendedor: asignado.vendedor,
-        handoff_id: asignado.handoff.id
-      });
-    }
-
+  await repo.sincronizarVendedores(tx, tenantId);
+  const previos = await repo.vendedoresPrevios(tx, h.conversationId);
+  const excluir = previos.map(p => p.vendedorId);
+  const siguiente = await repo.elegirVendedor(tx, tenantId, excluir);
+  if (!siguiente) {
+    // Si sólo están bloqueados, volver en la próxima pasada sin alertar al admin.
+    if (await repo.hayVendedorElegible(tx, tenantId, excluir)) return null;
+    const reintentarAt = new Date(ahora.getTime() + REINTENTO_SIN_REEMPLAZO_MS);
+    await tx.handoff.update({ where: { id }, data: { reintentarAt } });
     return {
-      response: { revisados: pendientes.length, reasignados },
-      mails
+      cambio: { conversation_id: h.conversationId, anterior: h.vendedorId,
+        nuevo: null, motivo: "sin_vendedores_disponibles" },
+      mail: null
     };
+  }
+
+  await repo.cerrarHandoff(tx, id, "timeout_reasignado");
+  const asignado = await asignar(tx, {
+    tenantId, conversationId: h.conversationId, leadId: h.leadId,
+    vendedorId: siguiente, motivo: h.motivo
   });
-  for (const mail of mails) await sendMail(mail);
-  return response;
+  return {
+    cambio: { conversation_id: h.conversationId, lead_id: h.leadId, anterior: h.vendedorId,
+      nuevo: siguiente, vendedor: asignado.vendedor, handoff_id: asignado.handoff.id },
+    mail: asignado.mail
+  };
+}
+
+/** El endpoint y el worker reservan y confirman cada intento por separado. */
+export async function procesarVencidos(tenantId: string) {
+  const ctx = agentCtx(tenantId);
+  const ahora = new Date();
+  const pendientes = await runWithContext(ctx, tx => repo.handoffsPendientes(tx, tenantId, ahora));
+  const reasignados = [];
+  let primerError: unknown;
+  for (const { id } of pendientes) {
+    try {
+      const revision = await runWithContext(ctx, tx => revisarDerivacion(tx, tenantId, id, new Date()));
+      if (revision) {
+        reasignados.push(revision.cambio);
+        if (revision.mail) await sendMail(revision.mail);
+      }
+    } catch (error) {
+      // Una fila fallida se conserva para la próxima pasada. Las demás avanzan.
+      primerError ??= error;
+    }
+  }
+  if (primerError) throw primerError;
+  return { revisados: pendientes.length, reasignados };
 }
 
 // ── Panel (sesión de vendedor/admin) ─────────────────────────────────────────

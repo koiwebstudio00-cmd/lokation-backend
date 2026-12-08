@@ -414,6 +414,8 @@ export async function elegirVendedor(
   return assignment.chooseSeller(tx, tenantId, excluir);
 }
 
+export const hayVendedorElegible = assignment.hasEligibleSeller;
+
 export function marcarAsignado(tx: Tx, userId: string) {
   return assignment.markAssigned(tx, userId);
 }
@@ -442,23 +444,14 @@ export function vendedoresPrevios(tx: Tx, conversationId: string) {
 }
 
 export function handoffsPendientes(tx: Tx, tenantId: string, ahora: Date) {
-  return tx.handoff.findMany({
-    where: {
-      tenantId, resultado: "pendiente", reassignable: true,
-      OR: [{ venceAt: { lte: ahora } }, { venceAt: null }]
-    },
-    select: {
-      id: true,
-      conversationId: true,
-      vendedorId: true,
-      motivo: true,
-      asignadoAt: true,
-      venceAt: true,
-      reassignable: true
-    },
-    orderBy: [{ venceAt: { sort: "asc", nulls: "last" } }, { asignadoAt: "asc" }],
-    take: 200
-  });
+  return tx.$queryRaw<{ id: string }[]>`
+    select h.id from handoffs h join tenants t on t.id = h.tenant_id
+    where h.tenant_id = ${tenantId}::uuid and t.estado = 'activo'
+      and h.resultado = 'pendiente' and h.reasignable
+      and coalesce(h.reintentar_at, h.vence_at, h.asignado_at) <= ${ahora}
+    order by coalesce(h.reintentar_at, h.vence_at, h.asignado_at), h.id
+    limit 200
+  `;
 }
 
 export function cerrarHandoff(
@@ -474,17 +467,27 @@ export function cerrarHandoff(
 
 /** La toma también modifica el lead, el hilo y el intento. Si están en uso,
  * la próxima revisión volverá a leer el estado confirmado. */
-export async function bloquearDerivacionPendiente(tx: Tx, id: string) {
+export async function bloquearDerivacionPendiente(tx: Tx, id: string, tenantId: string, ahora: Date) {
   const [actual] = await tx.$queryRaw<{
-    estado: string;
+    vigente: boolean;
+    conversationId: string;
+    vendedorId: string;
+    motivo: string;
+    asignadoAt: Date;
+    venceAt: Date | null;
     leadId: string;
     tomadoAt: Date | null;
   }[]>`
-    select c.estado, l.id as "leadId", l.tomado_at as "tomadoAt"
+    select h.conversation_id as "conversationId", h.vendedor_id as "vendedorId", h.motivo,
+      h.asignado_at as "asignadoAt", h.vence_at as "venceAt", l.id as "leadId", l.tomado_at as "tomadoAt",
+      (c.estado = 'esperando_humano' and l.estado in ('nueva','en_contacto')
+        and c.vendedor_id = h.vendedor_id and l.assigned_to = h.vendedor_id) is true as vigente
     from handoffs h
+    join tenants t on t.id = h.tenant_id and t.estado = 'activo'
     join conversations c on c.id = h.conversation_id and c.tenant_id = h.tenant_id
     join leads l on l.id = c.lead_id and l.tenant_id = h.tenant_id
-    where h.id = ${id}::uuid and h.resultado = 'pendiente' and h.reasignable
+    where h.id = ${id}::uuid and h.tenant_id = ${tenantId}::uuid and h.resultado = 'pendiente' and h.reasignable
+      and coalesce(h.reintentar_at, h.vence_at, h.asignado_at) <= ${ahora}
     for update of l, c, h skip locked
   `;
   return actual;

@@ -56,6 +56,9 @@ const envSchema = z.object({
   // Business App. El margen de 60 min contempla contactos externos que el
   // backend no puede observar (por ejemplo, una llamada telefónica).
   HANDOFF_TIMEOUT_MIN: z.coerce.number().default(60),
+  HANDOFF_WORKER_TENANT_IDS: z.string().default("")
+    .transform(value => [...new Set(value.split(",").map(id => id.trim()).filter(Boolean))])
+    .pipe(z.array(z.string().uuid())),
   // Horario de atención (hora local). Fuera de esa ventana el reloj del
   // timeout se pausa: si no, los leads de la noche rebotarían por todo el
   // equipo antes de que alguien abra el celular.

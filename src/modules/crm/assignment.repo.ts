@@ -1,16 +1,34 @@
 import type { Tx } from "../../lib/prisma.js";
+import { Prisma } from "@prisma/client";
 
 /** Incorpora al reparto los vendedores activos que todavía no tienen fila. */
 export async function syncActiveSellers(tx: Tx, tenantId: string) {
   const users = await tx.user.findMany({
-    where: { tenantId, rol: "agente", estado: "activo" },
-    select: { id: true }
+    where: { tenantId, rol: "agente", estado: "activo", deletedAt: null, vendedorAgente: null },
+    select: { id: true },
+    orderBy: { id: "asc" }
   });
   if (users.length === 0) return;
   await tx.vendedorAgente.createMany({
     data: users.map((user) => ({ userId: user.id, tenantId })),
     skipDuplicates: true
   });
+}
+
+function eligibleSellers(tenantId: string, exclude: string[]) {
+  return Prisma.sql`from vendedores_agente va
+    join users u on u.id = va.user_id and u.tenant_id = va.tenant_id
+    where va.tenant_id = ${tenantId}::uuid and va.activo
+      and u.rol = 'agente' and u.estado = 'activo' and u.deleted_at is null
+      and va.user_id <> all(${exclude}::uuid[])`;
+}
+
+/** Distingue un reparto agotado de candidatos bloqueados en otra transacción. */
+export async function hasEligibleSeller(tx: Tx, tenantId: string, exclude: string[]) {
+  const [row] = await tx.$queryRaw<[{ disponible: boolean }]>`
+    select exists(select 1 ${eligibleSellers(tenantId, exclude)}) as disponible
+  `;
+  return row.disponible;
 }
 
 /**
@@ -25,14 +43,7 @@ export async function chooseSeller(
 ): Promise<string | null> {
   const rows = await tx.$queryRaw<{ user_id: string }[]>`
     select va.user_id
-    from vendedores_agente va
-    join users u on u.id = va.user_id
-    where va.activo
-      and va.tenant_id = ${tenantId}::uuid
-      and u.tenant_id = ${tenantId}::uuid
-      and u.rol = 'agente'
-      and u.estado = 'activo'
-      and va.user_id <> all(${exclude}::uuid[])
+    ${eligibleSellers(tenantId, exclude)}
     order by va.ultimo_asignado_at asc nulls first,
              va.leads_asignados_count asc,
              random()
