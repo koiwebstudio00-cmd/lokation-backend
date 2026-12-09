@@ -1,6 +1,6 @@
 # Probar Martina y la bandeja en tu máquina
 
-Desde el directorio que contiene `backend`, `agent-ia` y `app-dashboard`, usá las tres versiones de la rama `agente`. Necesitás Node 22 o superior, npm, OpenSSL y las herramientas de PostgreSQL 16 o superior (`initdb`, `pg_ctl` y `createdb` en el PATH). El ensayo usa datos ficticios en una base temporal. No requiere una API key ni una cuenta de mensajería.
+Desde el directorio que contiene `backend`, `agent-ia` y `app-dashboard`, usá las [tres revisiones probadas de la rama `agente`](PLAN_MARTINA_BANDEJA.md#1-estado-para-pruebas-manuales). Necesitás Node 22 o superior, npm, OpenSSL y las herramientas de PostgreSQL 16 o superior (`initdb`, `pg_ctl` y `createdb` en el PATH). El ensayo usa datos ficticios en una base temporal. No requiere una API key ni una cuenta de mensajería.
 
 ```sh
 (cd agent-ia && npm ci)

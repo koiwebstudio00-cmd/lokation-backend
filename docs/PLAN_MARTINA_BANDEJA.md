@@ -1,6 +1,6 @@
 # Plan de implementación de Martina y la bandeja en tiempo real
 
-Cubiko · 8 de diciembre de 2026 · Rama `agente`
+Cubiko · 9 de diciembre de 2026 · Rama `agente`
 
 El objetivo comercial es que Martina conozca a cada lead a lo largo del tiempo. Debe entender qué busca, ofrecer propiedades adecuadas, aprender de su reacción y retomar una búsqueda cuando aparezca una oportunidad. La ficha pertenece al lead de esa inmobiliaria y conserva su historia después de la derivación o el cierre.
 
@@ -8,17 +8,21 @@ El objetivo comercial es que Martina conozca a cada lead a lo largo del tiempo. 
 
 En la rama `agente` se puede recorrer la atención de texto por WhatsApp e Instagram simulados, el enlace web de visitante, la bandeja privada y el cierre. PostgreSQL, la API, la ejecución de herramientas, el dashboard y su WebSocket funcionan en el entorno local. Para probar con el modelo contratado y observar la entrega en los dispositivos queda el piloto externo.
 
-| Repositorio | Entrega |
-| --- | --- |
-| agent-ia | Usa la cuenta y el hilo persistidos, ficha y búsquedas por lead, herramientas de inventario y derivación. Los reintentos recuperan el texto guardado. El probador del dashboard consulta el catálogo en modo de lectura. |
-| Backend | Ingesta durable, permisos por cuenta y responsable, cola de derivaciones sin vendedor, aceptación y acuses, memoria del contacto, vencimientos, cierre y WebSocket. Revisa nuevas propiedades, verifica el consentimiento antes del despacho y registra las ofertas que el canal acepta. |
-| Dashboard | Conexión de canales, chat privado, toma y respuesta, historial de propiedades y reacciones, búsquedas y próximos pasos, registro de visitas y reservas, embudo por propiedad y primera respuesta por vendedor. |
+Las siguientes revisiones de `agente` se probaron juntas. Cada commit pertenece al repositorio indicado.
+
+| Repositorio | Commit | Funcionalidad disponible |
+| --- | --- | --- |
+| `agent-ia` | `43a8b2d` | Martina recupera el historial y las búsquedas del contacto, consulta el inventario y registra criterios antes de responder o derivar. Un reintento del mismo turno recupera la respuesta guardada. |
+| `backend` | `681a89b` | Registra mensajes, propiedades ofrecidas, reacciones, asignaciones y cierre. Controla el acceso por inmobiliaria y vendedor, publica los cambios de la bandeja por WebSocket y comprueba el consentimiento antes de enviar una novedad de inventario. |
+| `app-dashboard` | `66714a0` | El vendedor recibe la asignación en su bandeja privada, consulta la ficha, toma el chat y responde desde el panel. Puede registrar próximos pasos, visitas, reservas y cierre. Las analíticas muestran el embudo por propiedad y la primera respuesta por vendedor. |
 
 El ensayo local y el piloto tienen instrucciones independientes. [Pruebas manuales y automáticas](PRUEBAS_MARTINA_LOCAL.md) · [Pruebas con cuentas reales](PRUEBAS_MARTINA_CUENTAS_REALES.md)
 
 **Regla que atraviesa las tres aplicaciones.** Mientras Martina atiende, los vendedores no tienen acceso al chat. La derivación habilita a un único vendedor. Leer el hilo deja la asignación pendiente. Pulsar *Tomar* o aceptar Cubiko la primera respuesta del vendedor fija al responsable hasta el cierre. El plazo se aplica únicamente a asignaciones pendientes. El backend actual usa 60 minutos hábiles por defecto. Para el piloto se propone configurar el ejemplo de 15 minutos hábiles y conservar los valores vigentes de las demás inmobiliarias.
 
-**Verificación local.** La prueba entre los tres repositorios usa webhooks firmados, RLS, la API del motor, PostgreSQL, dos sesiones de Chromium y un modelo y proveedor de WhatsApp simulados. Se comprueban la ficha y sus correcciones, dos propiedades con reacciones distintas, la derivación, el vencimiento con el chat abierto, la conservación del borrador ante un mensaje entrante y la respuesta del segundo vendedor hasta el cierre. Los comandos están en la sección 3.
+**Verificación local del 9 de diciembre.** Pasaron 519 pruebas del backend y 58 del motor. El ensayo en Chromium comprobó que la ficha conserva una corrección de presupuesto y distingue el descarte de una propiedad del pedido de visita a otra. Cuando venció la asignación pendiente, el primer vendedor perdió acceso con el chat abierto y el segundo recibió la conversación por WebSocket. Su borrador se mantuvo al llegar otro mensaje del lead. La respuesta del vendedor se envió una sola vez y quedó registrada hasta el cierre. El ensayo también verificó Instagram de texto, reconexión y aislamiento del visitante web, recuperación de la ficha tras el cierre y un minuto de primera respuesta humana medido desde la asignación al vendedor.
+
+**Alcance del piloto pendiente.** El ensayo usó PostgreSQL, API, motor y dashboard locales con generador y transporte de mensajería simulados. Queda por evaluar la calidad de las recomendaciones con el modelo contratado, confirmar entrega y acuses en dispositivos de WhatsApp e Instagram y medir la latencia del WebSocket detrás del proxy de despliegue. En esta versión los adjuntos se conservan para atención humana.
 
 ### Qué tomar de Martina en Lamelas
 
@@ -49,7 +53,7 @@ La identidad parte del lead y de su cuenta de canal dentro de la inmobiliaria. P
 
 ## 2. Etapas de desarrollo
 
-La secuencia crítica del piloto es **datos → entrada → derivación → envío humano → bandeja en vivo → cierre y ensayo real**. Los contratos de eventos y mensajes de la etapa 1 permiten avanzar en paralelo con el gateway y el panel usando datos simulados. La integración entre los tres repositorios se comprueba antes de activar tráfico. La entrega A de memoria se integra al turno y a la derivación en las etapas 2 y 3. Desarrollar B en paralelo con la respuesta del vendedor y entregar C y D al contar con búsquedas auditables, permisos de contacto y despacho recuperable.
+Las etapas siguientes conservan los criterios de implementación y aceptación. La prueba local ya recorre la entrada del mensaje, la derivación, el envío humano, la actualización de la bandeja y el cierre. Para reproducir esa versión, usá las tres revisiones de la sección 1. La validación en dispositivos y la medición a través del proxy corresponden al piloto.
 
 ### Etapa 1 · Contratos, permisos y migraciones compatibles
 
