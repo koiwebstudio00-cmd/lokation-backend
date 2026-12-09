@@ -206,6 +206,7 @@ export function findTenantFollowupSettings(tx: Tx, tenantId: string) {
 
 // ── Conversaciones ───────────────────────────────────────────────────────────
 export const CONVERSATION_SELECT = {
+  martinaConfigInicial:true, martinaVersionInicial:true,
   handoffs: { select: { id: true }, orderBy: [{ asignadoAt: "desc" }, { id: "desc" }], take: 1 },
   id: true,
   leadId: true,
@@ -233,12 +234,12 @@ export const CONVERSATION_SELECT = {
   resumenAt: true,
   createdAt: true,
   updatedAt: true,
-  tenant: { select: { agentEnabled: true } }
+  tenant: { select: { agentEnabled: true, estado:true } }
 } satisfies Prisma.ConversationSelect;
 
 export function findConversacionViva(
   tx: Tx,
-  canal: "whatsapp" | "web",
+  canal: "whatsapp" | "instagram" | "web",
   canalRef: string
 ) {
   return tx.conversation.findFirst({
@@ -264,7 +265,7 @@ export function findConversacionVivaPorProveedor(
 
 export function findConversacionLegada(
   tx: Tx,
-  canal: "whatsapp" | "web",
+  canal: "whatsapp" | "instagram" | "web",
   canalRef: string
 ) {
   return tx.conversation.findFirst({

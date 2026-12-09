@@ -1,9 +1,10 @@
 import { config } from "../../config.js";
-import { procesarVencidos } from "./service.js";
+import { repartirSinVendedor, procesarVencidos } from "./service.js";
 
 export async function processHandoffsOnce(tenantIds = config.HANDOFF_WORKER_TENANT_IDS) {
   for (const tenantId of tenantIds) {
     try {
+      await repartirSinVendedor(tenantId);
       await procesarVencidos(tenantId);
     } catch {
       console.error("[handoffs] Falló la revisión de la inmobiliaria %s. Se reintentará en la próxima pasada.", tenantId);

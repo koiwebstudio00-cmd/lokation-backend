@@ -195,7 +195,7 @@ export async function listLeads(auth: AccessClaims, f: LeadFilters) {
       // agente web (canal "web" con canal_ref seteado). El formulario deja
       // canal_ref en null, asi que las consultas reales quedan.
       ...(f.excluirAgenteWeb
-        ? { NOT: { canal: "web", canalRef: { not: null } } }
+        ? { NOT: { canal: "web", canalRef: { not: null }, conversations:{none:{channelAccountId:{not:null}}} } }
         : {}),
       ...(f.q
         ? {
@@ -376,7 +376,7 @@ export async function takeLeadInTx(tx: Tx, auth: AccessClaims, id: string) {
     throw new ApiError("FORBIDDEN", "La consulta está asignada a otro usuario.");
   }
 
-  if (lead.canal === "whatsapp" && lead.assignedTo !== auth.userId &&
+  if (lead.assignedTo !== auth.userId &&
       await tx.conversation.count({ where: { leadId: id, channelAccountId: { not: null }, estado: { not: "cerrada" } } }))
     throw new ApiError("FORBIDDEN", "Solo el vendedor asignado puede tomar este chat.");
   if (["ganada", "perdida"].includes(lead.estado)) throw new ApiError("CONFLICT", "La consulta ya está cerrada.");

@@ -29,6 +29,7 @@
     "seed:captations": "tsx scripts/seed-captations.ts",
     "seed:community": "tsx scripts/seed-community.ts",
     "seed:clients": "tsx scripts/seed-clients.ts",
+    "martina:conciliar": "tsx scripts/conciliar-martina.ts",
     "test:bandeja:e2e": "node --import tsx scripts/prueba-bandeja.mjs"
   },
   "dependencies": {

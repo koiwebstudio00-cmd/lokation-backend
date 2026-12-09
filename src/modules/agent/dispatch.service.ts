@@ -1,12 +1,14 @@
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { zernioFetch } from "../../lib/zernio.js";
+import { validarNovedad } from "./busquedas.js";
 import * as outbound from "./outbound.repo.js";
 import { propiedadesEnMensaje } from "./propiedades-compartidas.js";
 
 const FOLLOWUP_DELAY_MS = 2 * 60 * 60 * 1000;
 
-interface SendResult {
+export interface SendResult {
+  data?: { messageId?: string; conversationId?: string };
   id?: string;
   message?: { id?: string; platformMessageId?: string };
 }
@@ -17,6 +19,7 @@ export interface DispatchInput {
   operationKey: string;
   content: string;
   handoffId?: string;
+  oportunidadId?: string;
 }
 
 type SendMessage = (input: {
@@ -24,6 +27,7 @@ type SendMessage = (input: {
   providerConversationId: string;
   content: string;
   idempotencyKey: string;
+  template?: object;
 }) => Promise<SendResult>;
 
 export async function sendThroughZernio(input: Parameters<SendMessage>[0]) {
@@ -31,14 +35,14 @@ export async function sendThroughZernio(input: Parameters<SendMessage>[0]) {
     `/inbox/conversations/${encodeURIComponent(input.providerConversationId)}/messages`,
     {
       method: "POST",
-      body: { accountId: input.accountId, message: input.content },
+      body: { accountId: input.accountId, ...(input.template ? { template: input.template } : { message: input.content }) },
       headers: { "Idempotency-Key": input.idempotencyKey }
     }
   );
 }
 
 export function providerMessageId(result: SendResult) {
-  return result.message?.platformMessageId ?? result.message?.id ?? result.id ?? null;
+  return result.data?.messageId ?? result.message?.platformMessageId ?? result.message?.id ?? result.id ?? null;
 }
 
 /** Comprueba tenant, canal y última transición humana dentro del contexto interno. */
@@ -50,7 +54,7 @@ async function target(tx: Tx, input: DispatchInput) {
       select: { id: true, leadId: true, canal: true, estado: true, channelAccountId: true, providerConversationId: true } })
   ]);
   if (!conversation) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-  if (tenant?.estado !== "activo" || !tenant.agentEnabled || conversation.canal !== "whatsapp") return null;
+  if (tenant?.estado !== "activo" || !tenant.agentEnabled) return null;
   if (!conversation.channelAccountId || !conversation.providerConversationId) return null;
   if (input.handoffId) {
     if (conversation.estado !== "esperando_humano") return null;
@@ -67,6 +71,7 @@ async function target(tx: Tx, input: DispatchInput) {
   });
   if (!channel) return null;
   return {
+    canal: conversation.canal,
     accountId: channel.zernioAccountId,
     leadId: conversation.leadId,
     providerConversationId: conversation.providerConversationId,
@@ -118,12 +123,13 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
       await tx.$queryRaw`select id from tenants where id = ${input.tenantId}::uuid for share`;
       await tx.$queryRaw`select id from conversations where id = ${input.conversationId}::uuid for update`;
       const current = await target(tx, input);
-      if (!current) {
+      const novedad = input.oportunidadId ? await validarNovedad(tx, input.tenantId, input.conversationId, input.oportunidadId, input.content) : {};
+      if (!current || !novedad) {
         await outbound.markCancelled(tx, attempt.id);
         return { status: "cancelled" as const };
       }
-      const result = await send({
-        accountId: current.accountId,
+      const result = current.canal === "web" ? { id: "web:"+attempt.id } : await send({
+        ...novedad, accountId: current.accountId,
         providerConversationId: current.providerConversationId,
         content: attempt.content,
         idempotencyKey: attempt.id
@@ -137,13 +143,14 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
         tipo: "texto",
         contenido: attempt.content,
         providerMessageId: messageId,
-        meta: { outbound_attempt_id: attempt.id, ...(input.handoffId ? { handoff_id: input.handoffId } : {}) }
+        estadoEnvio: "aceptado", aceptadoAt:new Date(),
+        meta: { outbound_attempt_id: attempt.id, ...(input.oportunidadId && { oportunidad_id: input.oportunidadId }), ...(input.handoffId ? { handoff_id: input.handoffId } : {}) }
       } });
       if (propiedades.length) await tx.leadPropiedadCompartida.createMany({ data: propiedades.map(p => ({
         tenantId: input.tenantId, leadId: current.leadId, mensajeId: mensaje.id,
         propiedadId: p.id, slug: p.slug, titulo: p.titulo, orden: p.orden
       })) });
-      if (!input.handoffId && current.followupEnabled) {
+      if (!input.handoffId && current.canal === "whatsapp" && current.followupEnabled) {
         await tx.conversation.update({ where: { id: input.conversationId }, data: {
           followupStep: 1,
           followupDueAt: new Date(Date.now() + FOLLOWUP_DELAY_MS),

@@ -209,6 +209,8 @@ export async function sofia(auth: AccessClaims, filters: AnalyticsFilters) {
       byClassification,
       byHour,
       byWeekday,
+      vendedores,
+      reactivacion,
       previous
     ] = await Promise.all([
       repo.sofiaSummary(tx, filters),
@@ -219,6 +221,8 @@ export async function sofia(auth: AccessClaims, filters: AnalyticsFilters) {
       repo.conversationsByClassification(tx, filters),
       repo.conversationsByHour(tx, filters),
       repo.conversationsByWeekday(tx, filters),
+      repo.atencionPorVendedor(tx, filters),
+      repo.reactivacionPorPropiedad(tx, filters),
       onPrevious(filters, async (prev) => {
         const [prevSummary, prevHandoff] = await Promise.all([
           repo.sofiaSummary(tx, prev),
@@ -232,6 +236,8 @@ export async function sofia(auth: AccessClaims, filters: AnalyticsFilters) {
       period: period(filters),
       summary: sofiaKpis(summary, handoffMedian.medianMinutes),
       previous_summary: previous,
+      por_vendedor: vendedores,
+      reactivacion,
       by_handoff_result: breakdown(byHandoffResult),
       by_temperature: breakdown(byTemperature),
       by_intent: breakdown(byIntent),

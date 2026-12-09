@@ -1,0 +1,178 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { Router, type Request } from "express";
+import rateLimit from "express-rate-limit";
+import { z } from "zod";
+import { config } from "../../config.js";
+import { runWithContext } from "../../lib/prisma.js";
+import { ApiError } from "../../lib/errors.js";
+import { requireAuth, requireRole } from "../../middleware/auth.js";
+import { paginaChat, scriptChat } from "./chat-web-pagina.js";
+
+export const chatWebRoutes = Router();
+const ruta = "/chat/:tenant";
+const uuid = z.string().uuid();
+const worker = (tenantId: string) => ({ rol: "worker" as const, tenantId });
+const hash = (texto: string) => createHash("sha256").update(texto).digest("hex");
+const escritura = rateLimit({ windowMs: 60000, limit: 40, standardHeaders: "draft-7", legacyHeaders: false });
+function tenantWeb(req: Request) {
+  return uuid.parse(req.params.tenant);
+}
+
+chatWebRoutes.post("/integrations/chat-web", requireAuth, requireRole("admin"), async (req, res) => {
+  const { activo } = z.object({ activo: z.boolean() }).strict().parse(req.body);
+  const { tenantId, userId } = req.auth!;
+  await runWithContext({ rol: "admin", tenantId, userId }, async (tx) => {
+    const id = "web:" + tenantId;
+    if (activo)
+      await tx.channelAccount.upsert({
+        where: { zernioAccountId: id },
+        create: {
+          tenantId: tenantId!,
+          conectadaPor: userId,
+          canal: "web",
+          zernioAccountId: id,
+          zernioProfileId: id,
+          displayName: "Chat del sitio",
+        },
+        update: { estado: "activa", conectadaPor: userId, disconnectedAt: null },
+      });
+    else
+      await tx.channelAccount.updateMany({
+        where: { tenantId, canal: "web" },
+        data: { estado: "desconectada", disconnectedAt: new Date() },
+      });
+  });
+  res.json({ activo, ruta: "/v1/chat/" + tenantId });
+});
+
+async function cuentaWeb(tenant: string) {
+  const c = await runWithContext(worker(tenant), (tx) =>
+    tx.channelAccount.findFirst({
+      where: { tenantId: tenant, canal: "web", estado: "activa" },
+      select: { id: true, zernioAccountId: true, tenant: { select: { estado: true, agentEnabled: true } } },
+    }),
+  );
+  if (!c || c.tenant.estado !== "activo") throw new ApiError("NOT_FOUND", "Chat no disponible.");
+  return c;
+}
+async function visitante(req: Request, tenant: string, cuenta: string) {
+  const token = req.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+  if (token) {
+    const [v] = await runWithContext(
+      worker(tenant),
+      (tx) => tx.$queryRaw<{ hilo: string }[]>`SELECT hilo FROM martina_visitantes
+      WHERE hash=${hash(token)} AND tenant_id=${tenant}::uuid AND cuenta_id=${cuenta}::uuid AND vence_at>now()`,
+    );
+    if (v) return v.hilo;
+  }
+  throw new ApiError("UNAUTHORIZED", "La sesión del chat expiró.");
+}
+chatWebRoutes.use(ruta, (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
+chatWebRoutes.get(ruta, async (req, res) => {
+  await cuentaWeb(tenantWeb(req));
+  res.set(
+    "Content-Security-Policy",
+    "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  );
+  res.type("html").send(paginaChat.replace("{{cliente}}", "/v1/chat/" + tenantWeb(req) + "/cliente.js"));
+});
+chatWebRoutes.get(ruta + "/cliente.js", (req, res) => {
+  tenantWeb(req);
+  res.type("application/javascript").send(scriptChat);
+});
+chatWebRoutes.post(ruta + "/sesion", escritura, async (req, res) => {
+  const tenant = tenantWeb(req),
+    cuenta = await cuentaWeb(tenant);
+  if (
+    !cuenta.tenant.agentEnabled ||
+    !config.AGENT_CODE_TENANT_IDS.split(",")
+      .map((s) => s.trim())
+      .includes(tenant)
+  )
+    throw new ApiError("CONFLICT", "La atención del chat está pausada.");
+  const token = randomBytes(32).toString("hex");
+  await runWithContext(worker(tenant), async (tx) => {
+    await tx.$executeRaw`DELETE FROM martina_visitantes WHERE tenant_id=${tenant}::uuid AND vence_at<=now()`;
+    await tx.$executeRaw`INSERT INTO martina_visitantes(hash,tenant_id,cuenta_id,hilo) VALUES(${hash(token)},${tenant}::uuid,${cuenta.id}::uuid,${randomUUID()}::uuid)`;
+  });
+  res.status(201).json({ token });
+});
+chatWebRoutes.post(ruta + "/mensajes", escritura, async (req, res) => {
+  const tenant = tenantWeb(req),
+    cuenta = await cuentaWeb(tenant);
+  const hilo = await visitante(req, tenant, cuenta.id);
+  const { id, texto } = z
+    .object({ id: uuid, texto: z.string().trim().min(1).max(2000) })
+    .strict()
+    .parse(req.body);
+  const clave = "web:" + hilo + ":" + id;
+  await runWithContext(worker(tenant), async (tx) => {
+    const vigente = await tx.conversation.findFirst({
+      where: {
+        tenantId: tenant,
+        channelAccountId: cuenta.id,
+        providerConversationId: hilo,
+        estado: { not: "cerrada" },
+      },
+      select: { estado: true },
+    });
+    if (
+      (!vigente || vigente.estado === "bot") &&
+      (!cuenta.tenant.agentEnabled ||
+        !config.AGENT_CODE_TENANT_IDS.split(",")
+          .map((s) => s.trim())
+          .includes(tenant))
+    )
+      throw new ApiError("CONFLICT", "La atención del chat está pausada.");
+    const payload = {
+      id: clave,
+      event: "message.received",
+      account: { id: cuenta.zernioAccountId, platform: "web" },
+      message: { platformMessageId: clave, conversationId: hilo, sender: { id: hilo }, text: texto },
+    };
+    const creada = await tx.channelWebhookEvent.createMany({
+      data: [{ zernioEventId: clave, evento: "message.received", payload }],
+      skipDuplicates: true,
+    });
+    if (!creada.count) {
+      const fila = await tx.channelWebhookEvent.findUniqueOrThrow({
+        where: { zernioEventId: clave },
+        select: { payload: true },
+      });
+      if ((fila.payload as typeof payload).message.text !== texto)
+        throw new ApiError("CONFLICT", "La operación pertenece a otro mensaje.");
+    }
+  });
+  res.status(202).json({ id });
+});
+chatWebRoutes.get(ruta + "/mensajes", async (req, res) => {
+  const tenant = tenantWeb(req),
+    cuenta = await cuentaWeb(tenant),
+    hilo = await visitante(req, tenant, cuenta.id);
+  const cursor = z
+    .string()
+    .regex(/^\d{1,18}$/)
+    .default("0")
+    .parse(req.query.desde);
+  const rows = await runWithContext({ rol: "agent", tenantId: tenant }, (tx) =>
+    tx.conversationMessage.findMany({
+      where: {
+        tenantId: tenant,
+        id: { gt: BigInt(cursor) },
+        conversation: { channelAccountId: cuenta.id, providerConversationId: hilo, canalRef: hilo },
+        OR: [
+          { rol: "lead" },
+          { rol: "agente_ia", providerMessageId: { not: null } },
+          { rol: "vendedor", estadoEnvio: { in: ["aceptado", "entregado", "leido"] } },
+        ],
+      },
+      select: { id: true, rol: true, contenido: true },
+      orderBy: { id: "asc" },
+      take: 100,
+    }),
+  );
+  res.json({ mensajes: rows.map((m) => ({ id: String(m.id), rol: m.rol, texto: m.contenido })) });
+});

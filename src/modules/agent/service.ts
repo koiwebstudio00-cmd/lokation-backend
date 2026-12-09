@@ -4,6 +4,7 @@
 // Principio del módulo: n8n habla, esto recuerda y decide. Todo lo que sea
 // estado (quién es el lead, qué se dijo, a quién le tocó) vive acá, para que
 // n8n pueda caerse y volver sin perder nada.
+import { actualizarPrincipal } from "./busquedas.js";
 import { ApiError } from "../../lib/errors.js";
 import { emitEvent } from "../../lib/events.js";
 import { sumarMinutosHabiles, vencimientoDeDerivacion } from "../../lib/horario.js";
@@ -27,10 +28,10 @@ export async function configuracionDelAgente(tenantId: string) {
   return runWithContext(agentCtx(tenantId), async (tx) => {
     const tenant = await tx.tenant.findUnique({
       where: { id: tenantId },
-      select: { estado: true, agentEnabled: true, agentConfig: true }
+      select: { estado: true, agentEnabled: true, agentConfig: true, martinaConfigVersion:true }
     });
     if (!tenant || tenant.estado !== "activo") throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    return { enabled: tenant.agentEnabled, config: tenant.agentConfig };
+    return { enabled: tenant.agentEnabled, config: tenant.agentConfig, version:tenant.martinaConfigVersion };
   });
 }
 const FOLLOWUP_DELAY_MS = 2 * 60 * 60 * 1000;
@@ -250,7 +251,7 @@ export async function verPropiedad(tenantId: string, idOrSlug: string) {
 
 // ── Abrir o recuperar conversación ───────────────────────────────────────────
 export interface AbrirInput {
-  canal: "whatsapp" | "web";
+  canal: "whatsapp" | "instagram" | "web";
   canalRef: string;
   nombre?: string;
   propertyId?: string;
@@ -266,12 +267,9 @@ export async function abrirConversacion(tenantId: string, input: AbrirInput) {
 export async function abrirConversacionEnTx(tx: Tx, tenantId: string, input: AbrirInput) {
   const tieneIdentidad = Boolean(input.channelAccountId && input.providerConversationId);
   if (tieneIdentidad) {
-    if (input.canal !== "whatsapp") {
-      throw new ApiError("VALIDATION_ERROR", "La identidad de proveedor sólo aplica a WhatsApp.");
-    }
     const cuenta = await repo.findActiveChannelAccount(tx, input.channelAccountId!);
-    if (!cuenta || cuenta.canal !== "whatsapp") {
-      throw new ApiError("NOT_FOUND", "La cuenta de WhatsApp no existe o no está activa.");
+    if (!cuenta || cuenta.canal !== input.canal) {
+      throw new ApiError("NOT_FOUND", "La cuenta del canal no existe o no está activa.");
     }
   }
 
@@ -285,7 +283,7 @@ export async function abrirConversacionEnTx(tx: Tx, tenantId: string, input: Abr
 
   // Primera entrada posterior a la adopción: reutiliza la conversación
   // existente y le agrega la identidad Zernio, sin duplicar lead ni chat.
-  if (!viva && tieneIdentidad) {
+  if (!viva && tieneIdentidad && input.canal === "whatsapp") {
     const legada = await repo.findConversacionLegada(tx, input.canal, input.canalRef);
     if (legada) {
       viva = await repo.updateConversacion(tx, legada.id, {
@@ -314,7 +312,13 @@ export async function abrirConversacionEnTx(tx: Tx, tenantId: string, input: Abr
     propertyId = prop.id;
   }
 
+  const anterior = input.channelAccountId && await tx.conversation.findFirst({ where: {
+    tenantId, channelAccountId: input.channelAccountId, canal: input.canal, canalRef: input.canalRef, estado: "cerrada"
+  }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { leadId: true } });
+  const memoria = anterior ? await fichaVigente(tx, tenantId, anterior.leadId) : {};
+  const { estado_conversacion: _estado, proximo_paso_sugerido: _paso, urgencia: _urgencia, ...preferencias } = memoria;
   const lead = await repo.insertLead(tx, {
+    fichaAnterior: preferencias,
     tenantId,
     propertyId,
     canal: input.canal,
@@ -324,7 +328,7 @@ export async function abrirConversacionEnTx(tx: Tx, tenantId: string, input: Abr
     // El primer mensaje del lead. Si todavía no dijo nada (el widget web
     // abre la sesión antes de que escriba), queda una marca legible en vez
     // de un string vacío, que sería raro en la ficha del panel.
-    mensaje: input.mensaje?.trim() || "(consulta iniciada por WhatsApp)"
+    mensaje: input.mensaje?.trim() || `(consulta iniciada por ${input.canal})`
   });
 
   const conversation = await repo.insertConversacion(tx, {
@@ -337,6 +341,7 @@ export async function abrirConversacionEnTx(tx: Tx, tenantId: string, input: Abr
     propertyId
   });
 
+  if (anterior) await actualizarPrincipal(tx, tenantId, lead.id, conversation.id, preferencias);
   await emitEvent(tx, "lead.created", leadPayload(lead));
 
   // Sin notificación por email acá: el lead todavía no tiene vendedor y no
@@ -345,7 +350,7 @@ export async function abrirConversacionEnTx(tx: Tx, tenantId: string, input: Abr
 }
 
 function nombreProvisorio(canal: string): string {
-  return canal === "whatsapp" ? "Contacto de WhatsApp" : "Visitante del sitio";
+  return canal === "whatsapp" ? "Contacto de WhatsApp" : canal === "instagram" ? "Contacto de Instagram" : "Visitante del sitio";
 }
 
 function leadPayload(l: {
@@ -394,7 +399,7 @@ export async function registrarMensajes(
   return runWithContext(agentCtx(tenantId), tx => registrarMensajesEnTx(tx, tenantId, conversationId, mensajes));
 }
 
-export async function registrarMensajesEnTx(tx: Tx, tenantId: string, conversationId: string, mensajes: MensajeInput[]) {
+export async function registrarMensajesEnTx(tx: Tx, tenantId: string, conversationId: string, mensajes: MensajeInput[], recibidoAt?:Date) {
   let conv = await requireConversacion(tx, conversationId);
   const inserted = await repo.insertMensajes(
     tx,
@@ -422,7 +427,7 @@ export async function registrarMensajesEnTx(tx: Tx, tenantId: string, conversati
 
   if (lastLeadIndex >= 0) {
     conv = await repo.updateConversacion(tx, conversationId, {
-      lastLeadMessageAt: now,
+      lastLeadMessageAt: recibidoAt ? new Date(Math.max(conv.lastLeadMessageAt?.getTime()??0,Math.min(now.getTime(),recibidoAt.getTime()))) : now,
       followupStep: 0,
       followupDueAt: null,
       followupClaimedAt: null
@@ -475,6 +480,9 @@ export async function contextoDelModelo(tenantId: string, conversationId: string
     ]);
     return {
       conversation: conversacionPayload(conv),
+      busquedas: await tx.$queryRaw`SELECT nombre,activa,criterios,principal FROM martina_busquedas WHERE lead_id=${conv.leadId}::uuid ORDER BY creada_at,id LIMIT 50`,
+      configuracion_inicial:conv.martinaConfigInicial, version_inicial:conv.martinaVersionInicial,
+      respuesta_durable: true,
       resumen: conv.resumen,
       ficha,
       propiedades_compartidas: compartidas.data,
@@ -539,12 +547,26 @@ export async function derivar(
         }, mail: null };
       }
     }
+    if (input.operationKey && conv.estado==="esperando_humano" && !conv.vendedorId) {
+      const [pendiente] = await tx.$queryRaw<{motivo:string}[]>`SELECT motivo FROM martina_derivaciones_pendientes
+        WHERE conversation_id=${conversationId}::uuid AND operacion=${input.operationKey}`;
+      if (pendiente?.motivo===input.motivo) return {response:{en_espera:true,handoff:null,vendedor:null,conversation:conversacionPayload(conv),
+        lead:{id:conv.leadId,estado:"nueva",assigned_to:null}},mail:null};
+    }
     if (conv.estado !== "bot" || !conv.tenant.agentEnabled) {
       throw new ApiError("CONFLICT", "El agente ya no controla esta conversación.");
     }
 
     await repo.sincronizarVendedores(tx, tenantId);
     const vendedorId = await repo.elegirVendedor(tx, tenantId);
+    if (!vendedorId && conv.channelAccountId) {
+      await tx.$executeRaw`INSERT INTO martina_derivaciones_pendientes(tenant_id,conversation_id,motivo,operacion)
+        VALUES (${tenantId}::uuid,${conversationId}::uuid,${input.motivo},${input.operationKey??null})`;
+      const enEspera=await repo.updateConversacion(tx,conversationId,{estado:"esperando_humano",followupDueAt:null,followupStep:0,followupClaimedAt:null,
+        ...(input.resumen && {resumen:repo.aJson(input.resumen),resumenAt:new Date()})});
+      return {response:{en_espera:true,handoff:null,vendedor:null,conversation:conversacionPayload(enEspera),
+        lead:{id:conv.leadId,estado:"nueva",assigned_to:null}},mail:null};
+    }
     if (!vendedorId) {
       throw new ApiError(
         "CONFLICT",
@@ -832,6 +854,37 @@ async function revisarDerivacion(tx: Tx, tenantId: string, id: string, ahora: Da
       nuevo: siguiente, vendedor: asignado.vendedor, handoff_id: asignado.handoff.id },
     mail: asignado.mail
   };
+}
+
+/** Reintenta el reparto inicial. Tomar el mismo lock del chat impide asignarlo dos veces. */
+export async function repartirSinVendedor(tenantId: string) {
+  const ctx = agentCtx(tenantId);
+  const pendientes = await runWithContext(ctx, tx=>tx.$queryRaw<{conversation_id:string}[]>`SELECT conversation_id
+    FROM martina_derivaciones_pendientes WHERE tenant_id=${tenantId}::uuid AND proximo_intento<=now() ORDER BY proximo_intento LIMIT 50`);
+  for(const {conversation_id:id} of pendientes) {
+    const mail = await runWithContext(ctx,async tx=>{
+      if(!await followups.lock(tx,id)) return null;
+      const [q]=await tx.$queryRaw<{motivo:string;operacion:string|null}[]>`SELECT motivo,operacion FROM martina_derivaciones_pendientes
+        WHERE conversation_id=${id}::uuid AND proximo_intento<=now() FOR UPDATE`;
+      if(!q) return null;
+      const c=await requireConversacion(tx,id);
+      if(c.tenant.estado!=="activo") return null;
+      if(c.estado==="esperando_humano" && !c.vendedorId){
+        await repo.sincronizarVendedores(tx,tenantId);
+        const vendedorId=await repo.elegirVendedor(tx,tenantId);
+        if(!vendedorId){
+          await tx.$executeRaw`UPDATE martina_derivaciones_pendientes SET proximo_intento=now()+interval '1 minute' WHERE conversation_id=${id}::uuid`;
+          return null;
+        }
+        const asignado=await asignar(tx,{tenantId,conversationId:id,leadId:c.leadId,vendedorId,motivo:q.motivo,operationKey:q.operacion??undefined});
+        await tx.$executeRaw`DELETE FROM martina_derivaciones_pendientes WHERE conversation_id=${id}::uuid`;
+        return asignado.mail;
+      }
+      await tx.$executeRaw`DELETE FROM martina_derivaciones_pendientes WHERE conversation_id=${id}::uuid`;
+      return null;
+    });
+    if(mail) await sendMail(mail);
+  }
 }
 
 /** El endpoint y el worker reservan y confirman cada intento por separado. */

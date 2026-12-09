@@ -1,3 +1,4 @@
+import { providerMessageId, type SendResult } from "./dispatch.service.js";
 import { zernioFetch } from "../../lib/zernio.js";
 import { runWithContext } from "../../lib/prisma.js";
 import * as agentRepo from "./repo.js";
@@ -10,11 +11,6 @@ const FOLLOWUP_DELAY_MS = 2 * 60 * 60 * 1000;
 const FOLLOWUP_LEASE_MS = 5 * 60 * 1000;
 const FOLLOWUP_RETRY_MS = 5 * 60 * 1000;
 const FOLLOWUP_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-interface SendResult {
-  id?: string;
-  message?: { id?: string; platformMessageId?: string };
-}
 
 type SendFollowup = (input: {
   accountId: string;
@@ -37,10 +33,6 @@ async function sendThroughZernio(input: {
       headers: { "Idempotency-Key": input.idempotencyKey }
     }
   );
-}
-
-function providerMessageId(result: SendResult) {
-  return result.message?.platformMessageId ?? result.message?.id ?? result.id ?? null;
 }
 
 export interface FollowupProcessOptions {

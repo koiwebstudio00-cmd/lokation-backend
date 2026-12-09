@@ -3,6 +3,11 @@ import type { AddressInfo } from "node:net";
 import request from "supertest";
 import { io } from "socket.io-client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { revisarInventario } from "../src/modules/agent/busquedas.js";
+import { enviarNovedades } from "../src/modules/agent/oportunidades.worker.js";
+import { conciliarEnvio } from "../src/modules/agent/conciliacion.js";
+import { derivar, setDisponibilidad } from "../src/modules/agent/service.js";
+import { dispatchAgentMessage } from "../src/modules/agent/dispatch.service.js";
 import { config } from "../src/config.js";
 import { processHandoffsOnce } from "../src/modules/agent/handoff.worker.js";
 import { conectarBandeja } from "../src/modules/bandeja/realtime.js";
@@ -135,4 +140,110 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
       } finally { reconectado.close(); }
     } finally { a.close(); b.close(); }
   }, 15000);
+  it("cruza inventario con búsquedas privadas y respeta baja, disponibilidad y envíos anteriores", async () => {
+    const ruta = `/v1/leads/${lead}/busquedas`;
+    const titular = await sesion(equipo.agente.email);
+    const externo = await sesion(otro.admin.email);
+    await db().tenant.update({where:{id:equipo.tenant.id},data:{configSitio:{url_publica:"https://demo.example"}}});
+    const buscar = {nombre:"Familia", criterios:{operacion:"comprar",moneda:"USD",presupuesto_max:95000,requisitos:["patio"]}};
+    await titular.post(ruta).send(buscar).expect(201);
+    await externo.browser.get(ruta).expect(404);
+    await externo.post(ruta).send(buscar).expect(404);
+    const casa = {tenantId:equipo.tenant.id,userId:equipo.agente.id,operacion:"venta" as const,tipo:"casa" as const,
+      precio:94000,moneda:"USD" as const,titulo:"Casa con patio",comodidades:["Patio"]};
+    const si=await db().property.create({data:casa});
+    await db().property.create({data:{...casa,titulo:"Sin patio",comodidades:[]}});
+    await db().property.create({data:{...casa,titulo:"Privada",estado:"privado"}});
+    await db().property.create({data:{...casa,titulo:"Otra inmobiliaria",tenantId:otro.tenant.id,userId:otro.agente.id}});
+    await Promise.all([revisarInventario(),revisarInventario()]);
+    const leer=async()=>(await titular.browser.get(ruta).expect(200)).body;
+    const [oferta]=(await leer()).oportunidades;
+    expect((await leer()).oportunidades).toHaveLength(1);
+    expect(oferta.titulo).toBe(si.titulo);
+    const enviar=()=>titular.post(ruta+"/ofertas/"+oferta.id+"/enviar").send({});
+    await enviar().expect(403);
+    const permiso=async(texto:string)=>{await evento("message.received",randomUUID(),texto);await ingresarPendientes(new Set([equipo.tenant.id]));};
+    await permiso("AVISARME");
+    await enviar().expect(202);
+    await permiso("BAJA");
+    const transporte=vi.fn(async()=>({id:"w-a"}));
+    await despacharRespuesta(transporte);
+    expect(transporte).not.toHaveBeenCalled();
+    await db().property.update({where:{id:si.id},data:{estado:"vendida"}});
+    expect((await leer()).oportunidades).toHaveLength(0);
+    await permiso("AVISARME");
+    await db().property.create({data:{...casa,titulo:"Nueva casa"}});
+    await revisarInventario();
+    const nueva=(await leer()).oportunidades[0];
+    await titular.post(ruta+"/ofertas/"+nueva.id+"/enviar").expect(202);
+    await despacharRespuesta(transporte);
+    expect(transporte).toHaveBeenCalledTimes(1);
+    expect(await db().leadPropiedadCompartida.count({where:{leadId:lead}})).toBe(1);
+    expect((await leer()).oportunidades).toHaveLength(0);
+    const hito={id:randomUUID(),oportunidad_id:nueva.id,etapa:"visita_realizada",nota:"Visita de prueba"};
+    await titular.post(ruta+"/avances").send(hito).expect(201);
+    await titular.post(ruta+"/avances").send(hito).expect(201);
+    await titular.post(ruta+"/avances").send({...hito,etapa:"reserva"}).expect(409);
+    expect((await leer()).avances).toHaveLength(1);
+    await permiso("Me gustó la casa");
+    const dia=new Date().toISOString().slice(0,10);
+    const desde=new Date(Date.now()-48*3600000).toISOString().slice(0,10);
+    const admin=await sesion(equipo.admin.email);
+    const embudo=await admin.browser.get("/v1/analytics/sofia?from="+desde+"&to="+dia).expect(200);
+    expect(embudo.body.reactivacion).toEqual(expect.arrayContaining([expect.objectContaining({titulo:"Nueva casa",enviadas:1,visitas:1,respondidas:1})]));
+  });
+
+  it("concilia el envío humano incierto solo con evidencia única en el mismo hilo",async()=>{
+    const titular=await sesion(equipo.agente.email);
+    const contenido="Verifico la visita del jueves";
+    const r=await titular.post(ruta()).send({contenido,operacion_id:randomUUID(),asignacion_id:asignacion}).expect(202);
+    await despacharRespuesta(async()=>{throw new Error("Se cortó la confirmación");});
+    const m=await db().conversationMessage.findUniqueOrThrow({where:{id:BigInt(r.body.id)}});
+    const remoto={id:"wa-verificado",accountId:account,conversationId:thread,direction:"outgoing",message:contenido,createdAt:m.envioIniciadoAt!.toISOString()};
+    const o={tenant:equipo.tenant.id,chat:hilo,intento:r.body.id,confirmar:remoto.id};
+    await expect(conciliarEnvio(o,async()=>[{...remoto,accountId:"otra-cuenta"}])).rejects.toThrow("inequívoca");
+    await expect(conciliarEnvio(o,async()=>[remoto,{...remoto,id:"ambiguo"}])).rejects.toThrow("inequívoca");
+    expect(await conciliarEnvio(o,async()=>[remoto])).toMatchObject({confirmado:true});
+    expect(await db().conversationMessage.findUnique({where:{id:m.id}})).toMatchObject({estadoEnvio:"aceptado",autorPanelId:equipo.agente.id,providerMessageId:remoto.id});
+  });
+
+  it("recupera una derivación nacida sin vendedor y la asigna una sola vez",async()=>{
+    const tenant=equipo.tenant.id;
+    await db().tenant.update({where:{id:tenant},data:{agentEnabled:true}});
+    await db().handoff.deleteMany({where:{conversationId:hilo}});
+    await db().lead.update({where:{id:lead},data:{assignedTo:null}});
+    await db().conversation.update({where:{id:hilo},data:{estado:"bot",vendedorId:null}});
+    for(const id of [equipo.agente.id,par.id]) await setDisponibilidad(tenant,id,false);
+    const orden={motivo:"visita",operationKey:"handoff:"+"a".repeat(64)};
+    for(let i=0;i<2;i++) expect(await derivar(tenant,hilo,orden)).toMatchObject({handoff:null,en_espera:true});
+    const vecino=await sesion(par.email);
+    await vecino.browser.get(ruta()).expect(404);
+    await setDisponibilidad(tenant,equipo.agente.id,true);
+    await Promise.all([processHandoffsOnce([tenant]),processHandoffsOnce([tenant])]);
+    expect(await db().handoff.count({where:{conversationId:hilo}})).toBe(1);
+    expect((await db().lead.findUniqueOrThrow({where:{id:lead}})).assignedTo).toBe(equipo.agente.id);
+  });
+
+  it("Martina envía una novedad autorizada una sola vez y usa plantilla fuera de ventana", async()=>{
+    const titular=await sesion(equipo.agente.email), tenantId=equipo.tenant.id;
+    await titular.post(`/v1/leads/${lead}/busquedas`).send({nombre:"Vivienda",criterios:{operacion:"comprar",tipo_propiedad:["casa"]}}).expect(201);
+    await db().tenant.update({where:{id:tenantId},data:{agentEnabled:true,configSitio:{url_publica:"https://demo.example"},
+      agentConfig:{plantilla_novedades:"propiedad_nueva",idioma_plantilla:"es_AR"}}});
+    await db().conversation.update({where:{id:hilo},data:{estado:"bot",vendedorId:null}});
+    await evento("message.received","alta","AVISARME"); await ingresarPendientes(new Set([tenantId]));
+    await db().conversation.update({where:{id:hilo},data:{lastLeadMessageAt:new Date(Date.now()-25*3600000)}});
+    await db().property.create({data:{tenantId,userId:equipo.agente.id,operacion:"venta",tipo:"casa",precio:93000,titulo:"Nueva casa"}});
+    await revisarInventario();
+    const send=vi.fn(async()=>({id:"template-1"}));
+    const emitir=(input:Parameters<typeof dispatchAgentMessage>[0])=>dispatchAgentMessage(input,send);
+    await enviarNovedades(tenantId,emitir);
+    await enviarNovedades(tenantId,emitir);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({template:{elements:[expect.objectContaining({name:"propiedad_nueva"})]}}));
+    await db().channelWebhookEvent.updateMany({where:{evento:"message.received"},data:{estado:"procesado"}});
+    await evento("message.read","template-1");
+    await processChannelEventsOnce({bufferMs:0,codeTenantIds:new Set([tenantId])});
+    expect(await db().conversationMessage.findFirst({where:{conversationId:hilo,rol:"agente_ia",providerMessageId:"template-1"}})).toMatchObject({estadoEnvio:"leido"});
+  });
+
 });

@@ -1,4 +1,4 @@
-// Conexión de canales de mensajería vía Zernio — hoy solo WhatsApp. Ver
+// Conexión de canales de mensajería vía Zernio de WhatsApp e Instagram. Ver
 // lamelas-agent/docs/plan-implementacion-zernio.md §4.
 //
 // Todo corre con la sesión del admin (contexto normal de RLS): no hay API key
@@ -17,8 +17,8 @@ const ctxOf = (a: AccessClaims) => ({
   rol: a.rol
 });
 
-/** Canales soportados en este ciclo. Instagram queda para más adelante (regla 10). */
-export const CHANNEL_CANALES = ["whatsapp"] as const;
+/** Canales con conexión OAuth al proveedor. */
+export const CHANNEL_CANALES = ["whatsapp","instagram"] as const;
 export type ChannelCanal = (typeof CHANNEL_CANALES)[number];
 
 /**
@@ -81,7 +81,7 @@ function channelPayload(c: {
 
 export async function listChannels(auth: AccessClaims) {
   const data = await runWithContext(ctxOf(auth), (tx) => repo.findChannelsByTenant(tx));
-  return { data: data.map(channelPayload) };
+  return { data: data.map(c => ({ ...channelPayload(c), ...(c.canal === "web" && {url_chat: new URL("/v1/chat/"+auth.tenantId,config.BANDEJA_PUBLIC_URL || config.LOCAL_STORAGE_URL).href}) })) };
 }
 
 /** Crea el profile de Zernio del tenant la primera vez que hace falta (lazy, 1:1). */
@@ -181,8 +181,8 @@ export async function completeConnection(
       query: { profileId: tenant.zernioProfileId, platform: canal }
     });
     const cuenta = accountId
-      ? accounts?.find((a) => a._id === accountId && a.isActive !== false)
-      : accounts?.find((a) => a.isActive !== false);
+      ? accounts?.find((a) => a._id === accountId && a.platform === canal && a.isActive !== false)
+      : accounts?.find((a) => a.platform === canal && a.isActive !== false);
     if (!cuenta) {
       throw new ApiError(
         "CONFLICT",
@@ -201,7 +201,7 @@ export async function completeConnection(
     if (activa && activa.zernioAccountId !== zernioAccountId) {
       throw new ApiError(
         "CONFLICT",
-        `Ya hay un número de WhatsApp conectado (${activa.displayPhone ?? "sin número visible"}). Desconectalo antes de conectar otro.`
+        `Ya hay una cuenta de ${canal} conectada (${activa.displayPhone ?? "sin número visible"}). Desconectalo antes de conectar otro.`
       );
     }
 
@@ -228,6 +228,7 @@ export async function disconnectChannel(auth: AccessClaims, id: string) {
     const channel = await repo.findChannelWithZernioId(tx, id);
     if (!channel) throw new ApiError("NOT_FOUND", "El recurso no existe.");
 
+    if(channel.canal==="web") { await repo.marcarDesconectado(tx,id); return; }
     // La cuenta local solo cambia cuando Zernio confirma la baja. Un 404 es
     // equivalente a éxito (ya estaba desconectada); ante timeout/5xx se conserva
     // activa para que el admin pueda reintentar sin divergir entre sistemas.
@@ -250,6 +251,7 @@ export async function getChannelHealth(auth: AccessClaims, id: string) {
       throw new ApiError("CONFLICT", "El número está desconectado.");
     }
 
+    if(channel.canal==="web") return {status:"healthy", platformConnection:{status:"connected"}};
     const health = await zernioFetch<ZernioAccountHealth>(
       `/accounts/${channel.zernioAccountId}/health`
     );

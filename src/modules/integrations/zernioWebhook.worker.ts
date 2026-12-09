@@ -15,9 +15,10 @@
 // equivalente en n8n exigiría Redis y dejaría ejecuciones colgadas por cada
 // mensaje descartado.
 //
-// Solo WhatsApp por ahora (regla 10 — Instagram queda para más adelante).
+// El transporte legado de n8n se conserva únicamente para WhatsApp.
 import { createHash, randomUUID } from "node:crypto";
-import { abrirConversacionEnTx, registrarMensajesEnTx } from "../agent/service.js";
+import { abrirConversacionEnTx, registrarMensajesEnTx, derivar } from "../agent/service.js";
+import { dispatchAgentMessage } from "../agent/dispatch.service.js";
 import { config } from "../../config.js";
 import { signAgentServiceToken } from "../../lib/agent-service-token.js";
 import { emitEvent } from "../../lib/events.js";
@@ -34,6 +35,8 @@ const BATCH = 100;
 const CLAIM_LEASE_MS = 60_000;
 
 interface ZernioEventPayload {
+  metadata?: { standby?: boolean; quotedMessageId?:string };
+  test?:boolean;
   id?: string;
   event?: string;
   // Zernio manda los dos y son el mismo valor: `id` y `accountId` ("canonical
@@ -45,6 +48,9 @@ interface ZernioEventPayload {
     platformMessageId?: string;
     conversationId?: string;
     source?: string;
+    sentAt?: string;
+    createdAt?: string;
+    timestamp?:string|number;
     sender?: { id?: string; name?: string };
     text?: string | { body?: string };
     attachments?: Array<{ type?: string; url?: string }>;
@@ -231,15 +237,18 @@ async function registrarIntervencionHumana(
 }
 
 /** Persiste una entrada independientemente de la ventana de ráfagas y del servicio de IA. */
-async function ingresarEvento(event: PendingEvent, tenants: ReadonlySet<string>) {
+async function ingresarEvento(event: PendingEvent, tenants: ReadonlySet<string>): Promise<{hiloCrm?:string;duplicado?:boolean;sinRespuesta?:boolean}> {
   const p = payloadDe(event);
+  if(p.test===true) return {sinRespuesta:true};
   const account = accountIdDe(p);
   const thread = conversationIdDe(p);
   const providerId = p.message?.platformMessageId ?? p.message?.id;
-  if (p.account?.platform && p.account.platform !== "whatsapp") return {};
+
   if (![account, thread, providerId].every(v => typeof v === "string") || !account || !thread || !providerId) return {};
   const cuenta = await runWithContext(WORKER_CTX, tx => channels.findTenantByZernioAccountId(tx, account));
-  if (!cuenta || cuenta.canal !== "whatsapp") return {};
+  if (!cuenta || (p.account?.platform && cuenta.canal !== p.account.platform)) return {};
+  const canal = cuenta.canal;
+  if (canal !== "whatsapp" && canal !== "instagram" && canal !== "web") return {};
   const tenantId = cuenta.tenantId;
   const activo = await runWithContext({ rol: "auth" }, tx => tx.tenant.findUnique({ where: { id: tenantId }, select: { estado: true } }));
   if (activo?.estado !== "activo") return {};
@@ -256,16 +265,19 @@ async function ingresarEvento(event: PendingEvent, tenants: ReadonlySet<string>)
     const body = typeof p.message?.text === "string" ? p.message.text : p.message?.text?.body;
     const texto = typeof body === "string" ? body.trim() : "";
     const tipo = tipoSalienteDe(p);
-    const contenido = texto || (tipo === "texto" ? "[Mensaje de WhatsApp]" : `[Adjunto de WhatsApp · ${tipo}]`);
+    const contenido = texto || (tipo === "texto" ? `[Mensaje de ${canal}]` : `[Adjunto de ${canal} · ${tipo}]`);
     const nombre = p.message?.sender?.name ?? p.conversation?.participantName;
     const id = existente?.id ?? (await abrirConversacionEnTx(tx, tenantId, {
-      canal: "whatsapp", canalRef: contact!, nombre: typeof nombre === "string" ? nombre : undefined,
+      canal, canalRef: contact!, nombre: typeof nombre === "string" ? nombre : undefined,
       channelAccountId: cuenta.id, providerConversationId: thread, mensaje: contenido
     })).conversation.id;
+    const origen=p.message?.sentAt ?? p.message?.createdAt ?? p.message?.timestamp;
+    const proveedor=typeof origen==="number" ? (origen<1e12?origen*1000:origen) : typeof origen==="string"?Date.parse(origen):NaN;
+    const recibidoAt=new Date(Math.min(event.recibidoAt.getTime(),Number.isFinite(proveedor)?proveedor:event.recibidoAt.getTime()));
     await registrarMensajesEnTx(tx, tenantId, id, [{ rol: "lead", contenido, tipo,
       providerMessageId: providerId, mediaUrl: typeof p.message?.attachments?.[0]?.url === "string" ? p.message.attachments[0].url : undefined,
-      meta: { ingreso_evento: event.id, adjuntos: p.message?.attachments ?? [] } }]);
-    return { hiloCrm: id };
+      meta: { ingreso_evento: event.id, ...(typeof p.metadata?.quotedMessageId==="string" && {cita_proveedor_id:p.metadata.quotedMessageId}), adjuntos: p.message?.attachments ?? [] } }],recibidoAt);
+    return { hiloCrm: id, sinRespuesta:p.metadata?.standby===true };
   });
 }
 
@@ -279,7 +291,7 @@ export async function ingresarPendientes(tenants: ReadonlySet<string>) {
       const ingreso = await ingresarEvento(evento, tenants);
       await runWithContext(WORKER_CTX, tx => tx.channelWebhookEvent.updateMany({ where: { id: evento.id, ingresoAt: null },
         data: { ingresoAt: new Date(), hiloCrm: ingreso.hiloCrm,
-          ...(ingreso.duplicado && { estado: "procesado", procesadoAt: new Date() }) } }));
+          ...((ingreso.duplicado || ingreso.sinRespuesta) && { estado: "procesado", procesadoAt: new Date() }) } }));
     } catch (err) {
       if (!(err instanceof PermanentError)) throw err;
       await runWithContext(WORKER_CTX, tx => tx.channelWebhookEvent.updateMany({ where: { id: evento.id, ingresoAt: null },
@@ -297,7 +309,7 @@ async function registrarAcuse(cuenta: { id: string; tenantId: string }, event: P
   await runWithContext({ rol: "worker", tenantId: cuenta.tenantId }, async tx => {
     await tx.$queryRaw`SELECT id FROM conversations WHERE tenant_id=${cuenta.tenantId}::uuid AND channel_account_id=${cuenta.id}::uuid
       AND provider_conversation_id=${thread} ORDER BY id FOR UPDATE`;
-    await tx.conversationMessage.updateMany({ where: { tenantId: cuenta.tenantId, operacionPanelId: { not: null },
+    await tx.conversationMessage.updateMany({ where: { tenantId: cuenta.tenantId, OR:[{operacionPanelId:{not:null}},{rol:"agente_ia"}],
       conversation: { channelAccountId: cuenta.id, providerConversationId: thread }, providerMessageId: { in: ids },
       estadoEnvio: { in: estado === "leido" ? ["aceptado","fallido","entregado"] : estado === "entregado" ? ["aceptado","fallido"] : ["aceptado"] } },
       data: { estadoEnvio: estado } });
@@ -330,6 +342,10 @@ async function procesarGrupo(grupo: PendingEvent[], codeTenantIds: ReadonlySet<s
     return { ok: false, permanente: true, error: "inmobiliaria suspendida" };
   }
 
+  if(payloadDe(primero).test===true || payloadDe(primero).metadata?.standby===true) return {ok:true};
+  const plataforma = payloadDe(primero).account?.platform;
+  if (plataforma && plataforma !== cuenta.canal) return { ok:false, permanente:true, error:"Plataforma distinta de la cuenta" };
+  if (primero.evento === "message.received" && cuenta.canal !== "whatsapp" && !codeTenantIds.has(cuenta.tenantId)) return { ok: true };
   if (primero.evento === "message.received") {
     const providerConversationId = conversationIdDe(payloadDe(primero));
     if (!providerConversationId) {
@@ -357,6 +373,12 @@ async function procesarGrupo(grupo: PendingEvent[], codeTenantIds: ReadonlySet<s
           await tx.conversationMessage.updateMany({ where: { conversationId: hilo, rol: "lead", providerMessageId: { in: ids }, turnoCrm: null }, data: { turnoCrm: turno } });
         });
       }
+      if (hilo && codeTenantIds.has(cuenta.tenantId) && grupo.some(e=>payloadDe(e).message?.attachments?.length)) {
+        const derivacion=await derivar(cuenta.tenantId,hilo,{motivo:"fuera_de_alcance",operationKey:"handoff:"+turno});
+        if(derivacion.handoff) await dispatchAgentMessage({tenantId:cuenta.tenantId,conversationId:hilo,handoffId:derivacion.handoff.id,
+          operationKey:"adjunto:"+turno,content:"Recibimos tu adjunto. Una persona del equipo te va a responder por acá."});
+        return {ok:true};
+      }
       await despertarAgente(cuenta, providerConversationId, turno, grupo.map((e) => e.payload),
         codeTenantIds.has(cuenta.tenantId), hilo);
     } catch (err) {
@@ -367,7 +389,7 @@ async function procesarGrupo(grupo: PendingEvent[], codeTenantIds: ReadonlySet<s
     }
   } else if (
     primero.evento === "message.sent" &&
-    sourceDe(payloadDe(primero)) === "whatsapp_business_app"
+    cuenta.canal === "whatsapp" && sourceDe(payloadDe(primero)) === "whatsapp_business_app"
   ) {
     try {
       await registrarIntervencionHumana(cuenta, primero);
@@ -400,7 +422,8 @@ const MAX_INTENTOS = 5;
  * Todo lo demás sale de a uno y sin esperar — no hay ráfaga que juntar.
  */
 function armarGrupos(pendientes: PendingEvent[], ahora: Date, bufferMs: number): PendingEvent[][] {
-  const rafagas = new Map<string, PendingEvent[]>();
+  const rafagas: PendingEvent[][] = [];
+  const ultimas = new Map<string,{firma:string;grupo:PendingEvent[]}>();
   const sueltos: PendingEvent[][] = [];
 
   for (const e of pendientes) {
@@ -414,14 +437,19 @@ function armarGrupos(pendientes: PendingEvent[], ahora: Date, bufferMs: number):
       sueltos.push([e]);
       continue;
     }
-    const key = JSON.stringify([accountId, conversationId, e.hiloCrm, e.turnoCrm, Boolean(payload.message?.attachments?.length)]);
-    const grupo = rafagas.get(key);
-    if (grupo) grupo.push(e);
-    else rafagas.set(key, [e]);
+    const hilo = JSON.stringify([accountId, conversationId, e.hiloCrm]);
+    const firma = JSON.stringify([e.turnoCrm, Boolean(payload.message?.attachments?.length)]);
+    const ultima = ultimas.get(hilo);
+    if (ultima?.firma === firma) ultima.grupo.push(e);
+    else {
+      const grupo = [e];
+      ultimas.set(hilo,{firma,grupo});
+      rafagas.push(grupo);
+    }
   }
 
   const corte = ahora.getTime() - bufferMs;
-  const maduras = [...rafagas.values()].filter((grupo) =>
+  const maduras = rafagas.filter((grupo) =>
     grupo.every((e) => e.recibidoAt.getTime() <= corte)
   );
 
@@ -463,16 +491,24 @@ export async function processChannelEventsOnce(opts: ProcessOptions = {}): Promi
     const claimId = randomUUID();
     const claimedAt = new Date();
     const leaseExpiredAt = new Date(claimedAt.getTime() - CLAIM_LEASE_MS);
-    const claimed = await runWithContext(WORKER_CTX, (tx) =>
-      tx.channelWebhookEvent.updateMany({
+    const claimed = await runWithContext(WORKER_CTX, async (tx) => {
+      // Dos réplicas pueden ver ráfagas distintas del mismo hilo. Sólo la que contiene la cabecera puede avanzar.
+      const hilo=grupo[0]?.hiloCrm;
+      if(hilo && grupo[0]?.evento==="message.received"){
+        await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${hilo},1))`;
+        const primero=await tx.channelWebhookEvent.findFirst({where:{hiloCrm:hilo,estado:"pendiente",evento:"message.received"},
+          orderBy:[{recibidoAt:"asc"},{id:"asc"}],select:{id:true}});
+        if(primero?.id!==ids[0]) return {count:0};
+      }
+      return tx.channelWebhookEvent.updateMany({
         where: {
           id: { in: ids },
           estado: "pendiente",
           OR: [{ claimId: null }, { claimedAt: { lte: leaseExpiredAt } }]
         },
         data: { claimId, claimedAt }
-      })
-    );
+      });
+    });
     if (claimed.count !== ids.length) {
       // Si se reclamó solo parte de la ráfaga, liberarla. Nadie debe enviarla
       // incompleta mientras otra réplica procesa el resto.

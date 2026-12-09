@@ -42,14 +42,16 @@ zernioWebhookRoutes.post("/", async (req, res) => {
     return;
   }
 
-  let event: { id?: string; event?: string };
+  let event: { id?: string; event?: string; account?: {id?: string; accountId?:string; platform?:string} };
   try {
     event = JSON.parse(rawBody.toString("utf8"));
   } catch {
     res.status(400).end();
     return;
   }
-  if (!event.id || !event.event) {
+  if (typeof event?.id !== "string" || !event.id || typeof event.event !== "string" || !event.event ||
+      event.id.startsWith("web:") || event.account?.platform==="web" ||
+      [event.account?.id,event.account?.accountId].some(id=>typeof id==="string" && id.startsWith("web:"))) {
     res.status(400).end();
     return;
   }

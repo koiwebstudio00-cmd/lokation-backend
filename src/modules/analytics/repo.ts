@@ -45,7 +45,7 @@ function leadWhere(f: AnalyticsFilters) {
   return Prisma.sql`
     l.created_at >= (${f.from}::date::timestamp at time zone ${f.timezone})
     and l.created_at < ((${f.to}::date + 1)::timestamp at time zone ${f.timezone})
-    and not (l.canal = 'web' and l.canal_ref is not null)
+    and not (l.canal = 'web' and l.canal_ref is not null and not exists (select from conversations real where real.lead_id=l.id and real.channel_account_id is not null))
     ${f.canal ? Prisma.sql`and l.canal = ${f.canal}::lead_canal` : Prisma.empty}
     ${f.clasificacion ? Prisma.sql`and l.clasificacion = ${f.clasificacion}::lead_clasificacion` : Prisma.empty}
     ${propertyFilters(f)}
@@ -59,7 +59,7 @@ function conversationWhere(f: AnalyticsFilters) {
   return Prisma.sql`
     c.created_at >= (${f.from}::date::timestamp at time zone ${f.timezone})
     and c.created_at < ((${f.to}::date + 1)::timestamp at time zone ${f.timezone})
-    and not (l.canal = 'web' and l.canal_ref is not null)
+    and not (l.canal = 'web' and l.canal_ref is not null and not exists (select from conversations real where real.lead_id=l.id and real.channel_account_id is not null))
     ${f.canal ? Prisma.sql`and l.canal = ${f.canal}::lead_canal` : Prisma.empty}
     ${f.clasificacion ? Prisma.sql`and l.clasificacion = ${f.clasificacion}::lead_clasificacion` : Prisma.empty}
     ${propertyFilters(f)}
@@ -580,4 +580,62 @@ export async function idlePropertiesCount(tx: Tx, f: AnalyticsFilters) {
       )
   `);
   return rows[0]!.count;
+}
+
+/** El intento pertenece al destinatario histórico. El resultado comercial pertenece al actor del cierre. */
+export function atencionPorVendedor(tx: Tx, f: AnalyticsFilters) {
+  return tx.$queryRaw<{ id:string; nombre:string; leads:number; intentos:number; vencidos:number;
+    pendientes:number; respondidos:number; minutos_respuesta:number|null; ganadas:number; perdidas:number }[]>(Prisma.sql`
+    WITH cohorte AS (
+      SELECT c.id,c.lead_id FROM conversations c JOIN leads l ON l.id=c.lead_id LEFT JOIN properties p ON p.id=l.property_id
+      WHERE ${conversationWhere({...f,sellerId:undefined})}
+    ), atencion AS (
+      SELECT h.vendedor_id AS actor, count(DISTINCT c.lead_id)::int AS leads,count(*)::int AS intentos,
+        count(*) FILTER(WHERE h.resultado='timeout_reasignado')::int AS vencidos,
+        count(*) FILTER(WHERE h.resultado='pendiente')::int AS pendientes,
+        count(m.primera)::int AS respondidos,percentile_cont(0.5) WITHIN GROUP(
+          ORDER BY extract(epoch FROM m.primera-h.asignado_at)/60.0)::double precision AS minutos_respuesta
+      FROM cohorte c JOIN handoffs h ON h.conversation_id=c.id
+      LEFT JOIN LATERAL (SELECT min(cm.aceptado_at) AS primera FROM conversation_messages cm WHERE
+        cm.conversation_id=c.id AND cm.asignacion_envio_id=h.id AND cm.autor_panel_id=h.vendedor_id AND cm.rol='vendedor') m ON true
+      GROUP BY h.vendedor_id
+    ), cierres AS (
+      SELECT s.actor_id AS actor,count(DISTINCT s.lead_id) FILTER(WHERE s.to_state='ganada')::int AS ganadas,
+        count(DISTINCT s.lead_id) FILTER(WHERE s.to_state='perdida')::int AS perdidas FROM lead_status_history s
+      WHERE s.to_state IN ('ganada','perdida') AND EXISTS(SELECT FROM cohorte c WHERE c.lead_id=s.lead_id) GROUP BY s.actor_id
+    ) SELECT u.id,u.nombre,coalesce(a.leads,0) AS leads,coalesce(a.intentos,0) AS intentos,
+      coalesce(a.vencidos,0) AS vencidos,coalesce(a.pendientes,0) AS pendientes,coalesce(a.respondidos,0) AS respondidos,
+      a.minutos_respuesta,coalesce(s.ganadas,0) AS ganadas,coalesce(s.perdidas,0) AS perdidas
+    FROM atencion a FULL JOIN cierres s USING(actor) JOIN users u ON u.id=coalesce(a.actor,s.actor)
+    ${f.sellerId?Prisma.sql`WHERE u.id=${f.sellerId}::uuid`:Prisma.empty} ORDER BY leads DESC,u.nombre,u.id`);
+}
+
+export function reactivacionPorPropiedad(tx: Tx, f: AnalyticsFilters) {
+  return tx.$queryRaw<{propiedad_id:string;titulo:string;canal:string;responsable:string|null;detectadas:number;leads:number;enviadas:number;
+    respondidas:number;visitas:number;reservas:number;ganadas:number}[]>(Prisma.sql`
+    WITH envios AS (
+      SELECT m.id,m.conversation_id,m.meta->>'oportunidad_id' AS oferta,m.autor_panel_id,
+        lead(m.id) OVER(PARTITION BY m.conversation_id ORDER BY m.id) AS siguiente
+      FROM conversation_messages m WHERE m.meta ? 'oportunidad_id' AND (m.rol='agente_ia' OR m.aceptado_at IS NOT NULL)
+    ), ofertas AS (
+      SELECT o.id,o.propiedad_id,p.titulo,c.canal,l.id AS lead_id,e.id AS envio,u.nombre,e.autor_panel_id,
+        EXISTS(SELECT FROM conversation_messages m WHERE m.conversation_id=c.id AND m.rol='lead' AND m.id>e.id
+          AND (e.siguiente IS NULL OR m.id<e.siguiente)) AS respuesta,
+        EXISTS(SELECT FROM martina_avances a WHERE a.oportunidad_id=o.id AND a.etapa='visita_realizada') AS visita,
+        EXISTS(SELECT FROM martina_avances a WHERE a.oportunidad_id=o.id AND a.etapa='reserva') AS reserva,
+        EXISTS(SELECT FROM lead_status_history h JOIN conversation_messages m ON m.id=e.id WHERE h.lead_id=l.id AND h.to_state='ganada'
+          AND h.created_at>=m.created_at) AS ganada
+      FROM martina_oportunidades o JOIN properties p ON p.id=o.propiedad_id JOIN conversations c ON c.id=o.conversation_id
+      JOIN leads l ON l.id=c.lead_id LEFT JOIN envios e ON e.oferta=o.id::text AND e.conversation_id=c.id LEFT JOIN users u ON u.id=e.autor_panel_id
+      WHERE o.detectada_at >= (${f.from}::date::timestamp at time zone ${f.timezone})
+        AND o.detectada_at < ((${f.to}::date+1)::timestamp at time zone ${f.timezone})
+        ${f.canal?Prisma.sql`AND l.canal=${f.canal}::lead_canal`:Prisma.empty}
+        ${f.clasificacion?Prisma.sql`AND l.clasificacion=${f.clasificacion}::lead_clasificacion`:Prisma.empty}
+        ${propertyFilters({...f,sellerId:undefined})}
+        ${f.sellerId?Prisma.sql`AND e.autor_panel_id=${f.sellerId}::uuid`:Prisma.empty}
+    ) SELECT propiedad_id,titulo,canal::text,CASE WHEN envio IS NULL THEN 'Sin enviar' ELSE coalesce(nombre,'Martina') END AS responsable,
+      count(DISTINCT id)::int AS detectadas,count(DISTINCT lead_id)::int AS leads,count(DISTINCT id) FILTER(WHERE envio IS NOT NULL)::int AS enviadas,
+      count(DISTINCT lead_id) FILTER(WHERE respuesta)::int AS respondidas,count(DISTINCT lead_id) FILTER(WHERE visita)::int AS visitas,
+      count(DISTINCT lead_id) FILTER(WHERE reserva)::int AS reservas,count(DISTINCT lead_id) FILTER(WHERE ganada)::int AS ganadas
+      FROM ofertas GROUP BY propiedad_id,titulo,canal,autor_panel_id,responsable ORDER BY detectadas DESC,titulo,propiedad_id,canal,responsable`);
 }

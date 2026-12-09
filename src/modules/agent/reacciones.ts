@@ -35,11 +35,11 @@ const ordinales: Record<string, number> = {
 };
 
 type Hilo = { tenantId: string; leadId: string; conversacionId: string };
-type Mensaje = { id: bigint; contenido: string };
+type Mensaje = { id: bigint; contenido: string; meta?:unknown };
 
-async function identificarOferta(tx: Tx, hilo: Hilo, entrada: bigint, referencia: string | null) {
+async function identificarOferta(tx: Tx, hilo: Hilo, entrada: bigint, referencia: string | null, citaProveedor?:string) {
   const where = { tenantId: hilo.tenantId, leadId: hilo.leadId, mensajeId: { lt: entrada },
-    mensaje: { conversationId: hilo.conversacionId } };
+    mensaje: { conversationId: hilo.conversacionId, ...(citaProveedor && {providerMessageId:citaProveedor}) } };
   const select = { mensajeId: true, propiedadId: true };
   const termino = referencia?.toLocaleLowerCase("es").trim() ?? "";
   const ordinal = /^(?:(?:el|la|opción|opcion) )?(primer[oa]?|segund[oa]|tercer[oa]?|cuart[oa]|quint[oa]|[1-5])(?: opción| opcion)?$/.exec(termino);
@@ -79,7 +79,8 @@ export async function registrarReacciones(tx: Tx, hilo: Hilo, reacciones: z.infe
     if (!entrada || !entrada.contenido.includes(reaccion.cita)) {
       throw new ApiError("VALIDATION_ERROR", "La reacción requiere una cita del lead en este turno.");
     }
-    const oferta = await identificarOferta(tx, hilo, entrada.id, reaccion.referencia);
+    const citado=(entrada.meta as {cita_proveedor_id?:string}|null)?.cita_proveedor_id;
+    const oferta = await identificarOferta(tx, hilo, entrada.id, reaccion.referencia, citado);
     if (!oferta) {
       aclarar.push(reaccion.cita);
       continue;

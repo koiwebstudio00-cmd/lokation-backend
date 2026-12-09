@@ -1,3 +1,5 @@
+import { ApiError } from "../../lib/errors.js";
+import { runWithContext } from "../../lib/prisma.js";
 import { Router, type RequestHandler } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
@@ -12,7 +14,7 @@ import jwt from "jsonwebtoken";
 import { ACCESS_COOKIE } from "../../lib/cookies.js";
 import { emitirTicket } from "../bandeja/realtime.js";
 import { aceptarRespuesta } from "./respuestas-vendedor.js";
-import { fichaSchema, registrarFicha } from "./ficha.js";
+import { fichaSchema, otraBusquedaSchema, registrarOtraBusqueda, registrarFicha } from "./ficha.js";
 import { zoneAlternatives } from "./property-search.js";
 
 // ── Lo que consume n8n con X-Api-Key ─────────────────────────────────────────
@@ -181,7 +183,7 @@ agentRoutes.get(
 // ── Escritura ────────────────────────────────────────────────────────────────
 const abrirSchema = z
   .object({
-    canal: z.enum(["whatsapp", "web"]),
+    canal: z.enum(["whatsapp", "instagram", "web"]),
     canal_ref: z.string().trim().min(1).max(120),
     nombre: z.string().trim().max(200).optional(),
     property_id: z.string().uuid().optional(),
@@ -196,10 +198,10 @@ const abrirSchema = z
         message: "channel_account_id y provider_conversation_id deben enviarse juntos."
       });
     }
-    if (value.canal !== "whatsapp" && value.channel_account_id) {
+    if (value.canal === "web" && value.channel_account_id) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "La identidad de proveedor sólo aplica a WhatsApp."
+        message: "El acceso web público usa una sesión de visitante."
       });
     }
   });
@@ -287,6 +289,26 @@ agentRoutes.post(
     res.status(result.status === "cancelled" ? 409 : 200).json(result);
   }
 );
+
+agentRoutes.put("/agent/conversations/:id/turnos/:turno", requireApiKey("agent:write"), agentLimiter, async(req,res)=>{
+  const tenantId=tenantOf(req), id=idParam().parse(req.params.id), turno=z.string().regex(/^[0-9a-f]{64}$/).parse(req.params.turno);
+  const {textos,version}=z.object({version:z.number().int().positive().optional(),textos:z.array(z.string().trim().min(1).max(10000)).min(1).max(3).optional()}).strict().parse(req.body);
+  const resultado=await runWithContext({rol:"agent",tenantId},async tx=>{
+    if(textos){
+      const [permitido]=await tx.$queryRaw<{id:string}[]>`SELECT c.id FROM conversations c WHERE c.id=${id}::uuid AND c.tenant_id=${tenantId}::uuid AND c.estado='bot'
+        AND EXISTS(SELECT FROM conversation_messages m WHERE m.conversation_id=c.id AND m.rol='lead' AND (m.turno_crm=${turno} OR m.meta->>'turn_id'=${turno})) FOR SHARE`;
+      if(!permitido) throw new ApiError("CONFLICT","El turno ya no está a cargo de Martina.");
+      await tx.$executeRaw`INSERT INTO martina_turnos(tenant_id,conversation_id,turno,textos,config_version) VALUES
+        (${tenantId}::uuid,${id}::uuid,${turno},${JSON.stringify(textos)}::jsonb,${version??null}) ON CONFLICT DO NOTHING`;
+    }
+    const [fila]=await tx.$queryRaw<{textos:string[]}[]>`SELECT textos FROM martina_turnos WHERE tenant_id=${tenantId}::uuid AND conversation_id=${id}::uuid AND turno=${turno}`;
+    return fila?.textos??null;
+  });
+  res.json({textos:resultado});
+});
+agentRoutes.post("/agent/conversations/:id/busqueda",requireApiKey("agent:write"),agentLimiter,async(req,res)=>{
+  res.json(await registrarOtraBusqueda(tenantOf(req),idParam().parse(req.params.id),otraBusquedaSchema.parse(req.body)));
+});
 
 agentRoutes.post("/agent/conversations/:id/ficha", requireApiKey("agent:write"), agentLimiter, async (req, res) => {
   res.json(await registrarFicha(tenantOf(req), idParam().parse(req.params.id), fichaSchema.parse(req.body)));

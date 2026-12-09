@@ -1,3 +1,4 @@
+import { iniciarOportunidades } from "./modules/agent/oportunidades.worker.js";
 import { conectarBandeja } from "./modules/bandeja/realtime.js";
 import { iniciarDespachoHumano } from "./modules/agent/respuestas-vendedor.js";
 import { buildApp } from "./app.js";
@@ -23,6 +24,7 @@ const http = app.listen(config.PORT, () => {
   startFollowupWorker();
   startHandoffWorker();
   iniciarDespachoHumano();
+  iniciarOportunidades();
   startPushWorker();
 });
 

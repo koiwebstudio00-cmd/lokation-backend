@@ -6,11 +6,12 @@ import { TIPOS_FILTRO } from "../../lib/property-opciones.js";
 import { lock } from "./followup.repo.js";
 import { resumenSchema, type Resumen } from "./resumen.js";
 
+import { actualizarPrincipal, criteriosSchema } from "./busquedas.js";
 import { reaccionSchema, registrarReacciones } from "./reacciones.js";
 
 const campos = ["nombre", "operacion", "tipo_propiedad", "ciudad", "zonas", "dormitorios_min",
   "presupuesto_min", "presupuesto_max", "moneda", "forma_de_pago", "urgencia",
-  "requisitos", "propiedades_interes", "estado_conversacion", "proximo_paso_sugerido"] as const;
+  "requisitos", "preferencias", "propiedades_interes", "estado_conversacion", "proximo_paso_sugerido"] as const;
 const texto = z.string().trim().min(1).max(300);
 const lista = z.array(texto).min(1).max(10);
 const validadores = {
@@ -19,7 +20,7 @@ const validadores = {
   zonas: z.array(texto.max(120)).min(1).max(10), dormitorios_min: z.number().int().min(0).max(20),
   presupuesto_min: z.number().nonnegative().max(999999999999.99),
   presupuesto_max: z.number().nonnegative().max(999999999999.99), moneda: z.enum(["ARS", "USD"]),
-  forma_de_pago: texto, urgencia: texto, requisitos: lista, propiedades_interes: lista,
+  forma_de_pago: texto, urgencia: texto, requisitos: lista, preferencias: lista, propiedades_interes: lista,
   estado_conversacion: texto, proximo_paso_sugerido: texto
 };
 const cambio = z.object({
@@ -44,7 +45,15 @@ export async function fichaVigente(tx: Tx, tenantId: string, leadId: string) {
     WHERE tenant_id = ${tenantId}::uuid AND lead_id = ${leadId}::uuid
     ORDER BY campo, mensaje_id DESC
   `;
-  return Object.fromEntries(filas.map(fila => [fila.campo, fila.valor]));
+  const lead = await tx.lead.findFirst({ where: { id: leadId, tenantId }, select: { fichaAnterior: true } });
+  const previa = lead?.fichaAnterior;
+  const actual: Record<string, Prisma.JsonValue> = {};
+  if (previa && typeof previa === "object" && !Array.isArray(previa)) {
+    for (const [campo, valor] of Object.entries(previa)) if (valor !== undefined) actual[campo] = valor;
+  }
+  for (const fila of filas) actual[fila.campo] = fila.valor;
+  return actual;
+
 }
 
 /** Completa el resumen anterior con los datos confirmados y sus retiros explícitos. */
@@ -84,7 +93,7 @@ export async function registrarFicha(tenantId: string, conversationId: string, i
       where: { tenantId, conversationId, rol: "lead",
         providerMessageId: { in: fuentes },
         OR: [{ turnoCrm: input.turn_id }, { meta: { path: ["turn_id"], equals: input.turn_id } }] },
-      select: { id: true, providerMessageId: true, contenido: true }
+      select: { id: true, providerMessageId: true, contenido: true, meta:true }
     });
     const evidencias = new Map(mensajes.map(m => [m.providerMessageId, m]));
     const claves = new Set<string>();
@@ -101,6 +110,40 @@ export async function registrarFicha(tenantId: string, conversationId: string, i
     });
     if (filas.length) await tx.leadFichaCambio.createMany({ data: filas, skipDuplicates: true });
     const aclarar = await registrarReacciones(tx, { tenantId, leadId: conv.leadId, conversacionId: conversationId }, reacciones, evidencias);
-    return { ficha: await fichaVigente(tx, tenantId, conv.leadId), aclarar_referencias: aclarar };
+    const ficha = await fichaVigente(tx, tenantId, conv.leadId);
+    if (filas.length) await actualizarPrincipal(tx, tenantId, conv.leadId, conversationId, ficha);
+    return { ficha, aclarar_referencias: aclarar };
+  });
+}
+
+export const otraBusquedaSchema = z.object({
+  turn_id:z.string().regex(/^[a-f0-9]{64}$/), nombre:texto.max(120), cambios:z.array(cambio).min(1).max(35)
+}).strict();
+
+export async function registrarOtraBusqueda(tenantId:string, id:string, input:z.infer<typeof otraBusquedaSchema>) {
+  const permitidos=new Set(["operacion","tipo_propiedad","ciudad","zonas","moneda","presupuesto_min","presupuesto_max","dormitorios_min","requisitos","preferencias"]);
+  return runWithContext({rol:"agent",tenantId},async tx=>{
+    if(!await lock(tx,id)) throw new ApiError("NOT_FOUND","El chat no existe.");
+    const chat=await tx.conversation.findUniqueOrThrow({where:{id},select:{leadId:true,estado:true,tenant:{select:{agentEnabled:true,estado:true}}}});
+    if(chat.estado!=="bot" || !chat.tenant.agentEnabled || chat.tenant.estado!=="activo") throw new ApiError("CONFLICT","Martina ya no atiende el chat.");
+    const fuentes=await tx.conversationMessage.findMany({where:{conversationId:id,rol:"lead",turnoCrm:input.turn_id,
+      providerMessageId:{in:input.cambios.map(c=>c.mensaje_proveedor_id)}},select:{id:true,providerMessageId:true,contenido:true}});
+    const [busqueda]=await tx.$queryRaw<{id:string}[]>`INSERT INTO martina_busquedas(tenant_id,conversation_id,lead_id,nombre,clave_motor,criterios)
+      VALUES(${tenantId}::uuid,${id}::uuid,${chat.leadId}::uuid,${input.nombre},lower(trim(${input.nombre})),'{}')
+      ON CONFLICT(lead_id,clave_motor) WHERE clave_motor IS NOT NULL DO UPDATE SET clave_motor=EXCLUDED.clave_motor RETURNING id`;
+    for(const c of input.cambios) {
+      const fuente=fuentes.find(m=>m.providerMessageId===c.mensaje_proveedor_id);
+      if(!permitidos.has(c.campo) || !fuente?.contenido.includes(c.cita)) throw new ApiError("VALIDATION_ERROR","Cada criterio requiere una cita del lead en este turno.");
+      await tx.$executeRaw`INSERT INTO martina_evidencias_busqueda(tenant_id,busqueda_id,mensaje_id,campo,cita,valor)
+        VALUES(${tenantId}::uuid,${busqueda!.id}::uuid,${fuente.id},${c.campo},${c.cita},${JSON.stringify(c.valor)}::jsonb) ON CONFLICT DO NOTHING`;
+    }
+    const vigentes=await tx.$queryRaw<{campo:string;valor:Prisma.JsonValue}[]>`SELECT DISTINCT ON(campo) campo,valor FROM martina_evidencias_busqueda
+      WHERE busqueda_id=${busqueda!.id}::uuid ORDER BY campo,mensaje_id DESC`;
+    const criterios=Object.fromEntries(vigentes.filter(c=>c.valor!==null).map(c=>[c.campo,c.valor]));
+    // Una búsqueda incompleta conserva las citas y espera las aclaraciones necesarias para recomendar.
+    const validado=criteriosSchema.safeParse(criterios);
+    await tx.$executeRaw`UPDATE martina_busquedas SET criterios=${JSON.stringify(criterios)}::jsonb WHERE id=${busqueda!.id}::uuid
+      AND criterios IS DISTINCT FROM ${JSON.stringify(criterios)}::jsonb`;
+    return {id:busqueda!.id,criterios,requiere_aclaracion:!validado.success};
   });
 }

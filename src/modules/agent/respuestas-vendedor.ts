@@ -1,3 +1,5 @@
+import { validarNovedad } from "./busquedas.js";
+import { propiedadesEnMensaje } from "./propiedades-compartidas.js";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -8,7 +10,7 @@ import { providerMessageId, sendThroughZernio } from "./dispatch.service.js";
 type Respuesta = { contenido: string; operacion_id: string; asignacion_id: string | null };
 const worker = { rol: "worker" as const };
 
-export async function aceptarRespuesta(auth: AccessClaims, id: string, input: Respuesta) {
+export async function aceptarRespuesta(auth: AccessClaims, id: string, input: Respuesta, oportunidadId?: string) {
   const tenantId = auth.tenantId!;
   return runWithContext({ rol: auth.rol, tenantId, userId: auth.userId }, async tx => {
     await tx.$queryRaw`SELECT id FROM conversations WHERE id=${id}::uuid FOR UPDATE`;
@@ -26,11 +28,19 @@ export async function aceptarRespuesta(auth: AccessClaims, id: string, input: Re
     if ((chat.handoffs[0]?.id ?? null) !== input.asignacion_id ||
         !["esperando_humano","humano"].includes(chat.estado) || ["ganada","perdida"].includes(chat.lead.estado))
       throw new ApiError("CONFLICT", "Cambió la atención de este lead. Actualizá la conversación.");
-    if (chat.canal !== "whatsapp" || !chat.channelAccountId || !chat.providerConversationId)
+    if (!chat.channelAccountId || !chat.providerConversationId)
       throw new ApiError("CONFLICT", "Este hilo todavía no tiene un canal de salida conectado.");
+    if (oportunidadId) {
+      const [habilitada] = await tx.$queryRaw<{id:string}[]>`SELECT o.id FROM martina_oportunidades o JOIN martina_coincidencias m USING(tenant_id,busqueda_id,propiedad_id,conversation_id)
+        JOIN conversations c ON c.id=o.conversation_id JOIN tenants t ON t.id=o.tenant_id WHERE c.id=${id}::uuid AND o.id=${oportunidadId}::uuid
+        AND o.descartada_at IS NULL AND c.permiso_novedades AND (c.canal='web' OR c.ultimo_mensaje_lead_at>now()-interval '24 hours'
+        OR (c.canal='whatsapp' AND nullif(t.agent_config->>'plantilla_novedades','') IS NOT NULL AND nullif(t.agent_config->>'idioma_plantilla','') IS NOT NULL))`;
+      if (!habilitada) throw new ApiError("CONFLICT","Revisá la vigencia de la oferta, el permiso de contacto y la ventana del canal.");
+    }
     await takeLeadInTx(tx, auth, chat.leadId);
     const mensaje = await tx.conversationMessage.create({ data: {
       tenantId, conversationId: id, rol: "vendedor", tipo: "texto", contenido: input.contenido,
+      ...(oportunidadId && { meta: { oportunidad_id: oportunidadId } }),
       autorPanelId: auth.userId, operacionPanelId: input.operacion_id, asignacionEnvioId: input.asignacion_id, estadoEnvio: "pendiente"
     }, select: { id: true, estadoEnvio: true } });
     return { id: String(mensaje.id), estado: mensaje.estadoEnvio };
@@ -71,11 +81,21 @@ export async function despacharRespuesta(send = sendThroughZernio) {
         await tx.conversationMessage.update({ where: { id: m.id }, data: { estadoEnvio: "fallido" } });
         return;
       }
-      const res = await send({ accountId: c.channelAccount.zernioAccountId, providerConversationId: c.providerConversationId,
+      const oid = (m.meta as { oportunidad_id?: string } | null)?.oportunidad_id;
+      const novedad = oid ? await validarNovedad(tx, fila.tenant_id, c.id, oid, m.contenido) : {};
+      if (!novedad) {
+        await tx.conversationMessage.update({ where: { id: m.id }, data: { estadoEnvio: "fallido" } });
+        return;
+      }
+      const propiedades = await propiedadesEnMensaje(fila.tenant_id, m.contenido);
+      const res = c.canal === "web" ? { id: "web:"+m.operacionPanelId } : await send({ ...novedad, accountId: c.channelAccount.zernioAccountId, providerConversationId: c.providerConversationId,
         content: m.contenido, idempotencyKey: m.operacionPanelId! });
       await tx.conversationMessage.update({ where: { id: m.id }, data: {
         estadoEnvio: "aceptado", aceptadoAt: new Date(), providerMessageId: providerMessageId(res)
       } });
+      if (propiedades.length) await tx.leadPropiedadCompartida.createMany({ data: propiedades.map(p => ({
+        tenantId: fila.tenant_id, leadId: c.leadId, mensajeId: m.id, propiedadId: p.id, titulo: p.titulo, slug: p.slug, orden: p.orden
+      })), skipDuplicates: true });
     }, { timeout: 30000 });
   } catch (err) {
     const rechazo = err instanceof ZernioApiError && err.httpStatus !== undefined && err.httpStatus >= 400 &&

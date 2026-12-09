@@ -57,8 +57,11 @@ tenantRoutes.patch("/tenants/current", requireRole("admin"), async (req, res) =>
       site_published: z.boolean().optional(),
       agent_config: z.object({
         model: z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/, "Identificador de modelo OpenAI inválido."),
-        instructions: z.string().trim().min(20).max(6000)
-      }).strict().optional(),
+        instructions: z.string().trim().min(20).max(6000),
+        tono:z.string().trim().max(300).optional(), faq:z.string().trim().max(4000).optional(), reglas_catalogo:z.string().trim().max(2000).optional(),
+        plantilla_novedades: z.string().regex(/^[a-z0-9_]{1,128}$/).optional(),
+        idioma_plantilla: z.string().regex(/^[a-z]{2,3}(?:_[A-Z]{2})?$/).optional()
+      }).strict().refine(v=>Boolean(v.plantilla_novedades)===Boolean(v.idioma_plantilla),"Completá nombre e idioma de la plantilla.").optional(),
       agente_activo: z.boolean().optional(),
       seguimiento_activo: z.boolean().optional(),
       seguimiento_mensaje_1: z.string().trim().min(1).max(1000).optional(),

@@ -286,6 +286,7 @@ enum LeadTomadoOrigen {
 }
 
 enum ConversacionCanal {
+  instagram
   whatsapp
   web
 
@@ -395,6 +396,7 @@ model Tenant {
   agentConfig           Json?        @map("agent_config")
   estado                TenantEstado @default(activo)
   authVersion           Int          @default(0) @map("auth_version")
+  martinaConfigVersion  Int @default(1) @map("martina_config_version")
   agentEnabled          Boolean      @default(false) @map("agente_activo")
   followupEnabled       Boolean      @default(true) @map("seguimiento_activo")
   followupFirstMessage  String       @default("Hola, ¿seguís interesado/a en la propiedad? Si querés te ayudo con cualquier duda.") @map("seguimiento_mensaje_1")
@@ -446,6 +448,13 @@ model Tenant {
 
   rentalTerms RentalTerms[]
   teamTasks   TeamTask[]
+
+  martinaAvances MartinaAvance[]
+  martinaDerivacionesPendientes MartinaDerivacionPendiente[]
+  martinaRevisiones MartinaRevision[]
+  martinaSimulaciones MartinaSimulacion[]
+  martinaTurnos MartinaTurno[]
+  martinaVisitantes MartinaVisitante[]
 
   @@map("tenants")
 }
@@ -513,6 +522,8 @@ model User {
   rentalTermsCreated RentalTerms[]
   tasksAssigned      TeamTask[]    @relation("taskAssignee")
   tasksCreated       TeamTask[]    @relation("taskCreator")
+
+  martinaAvances MartinaAvance[]
 
   @@unique([id, tenantId])
   @@index([tenantId, email])
@@ -594,6 +605,8 @@ model Property {
   maintenanceRequests   MaintenanceRequest[]
   // Interno: llaves, visitas y detalle de la garantía. RLS solo admin y vendedores.
   datosInternos         PropertyDatosInternos?
+
+  martinaOportunidades MartinaOportunidad[]
 
   @@unique([id, tenantId])
   @@index([tenantId, managed])
@@ -1058,6 +1071,7 @@ model RentalDocument {
 }
 
 model Lead {
+  fichaAnterior Json @default("{}") @map("ficha_anterior")
   reaccionesPropiedad LeadPropiedadReaccion[]
   propiedadesCompartidas LeadPropiedadCompartida[]
   fichaCambios  LeadFichaCambio[]
@@ -1089,6 +1103,8 @@ model Lead {
   notes         LeadNote[]
   statusHistory LeadStatusHistory[]
   conversations Conversation[]
+
+  martinaBusquedas MartinaBusqueda[]
 
   @@unique([id, tenantId])
   @@index([tenantId, estado])
@@ -1262,6 +1278,10 @@ model ApiKey {
 // con la sesión del vendedor. RLS en la migración 0012.
 
 model Conversation {
+  martinaConfigInicial Json? @map("martina_config_inicial")
+  martinaVersionInicial Int? @map("martina_version_inicial")
+  permisoNovedades Boolean @default(false) @map("permiso_novedades")
+  permisoMensajeId BigInt? @map("permiso_mensaje_id")
   reaccionesPropiedad LeadPropiedadReaccion[]
   id                     String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId               String             @map("tenant_id") @db.Uuid
@@ -1307,6 +1327,12 @@ model Conversation {
   messages       ConversationMessage[]
   handoffs       Handoff[]
 
+  martinaAvances MartinaAvance[]
+  martinaBusquedas MartinaBusqueda[]
+  martinaDerivacionesPendientes MartinaDerivacionPendiente?
+  martinaOportunidades MartinaOportunidad[]
+  martinaTurnos MartinaTurno[]
+
   @@index([leadId])
   @@index([tenantId, estado])
   @@index([vendedorId])
@@ -1342,6 +1368,8 @@ model ConversationMessage {
 
   tenant       Tenant       @relation(fields: [tenantId], references: [id])
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  martinaEvidenciasBusqueda MartinaEvidenciaBusqueda[]
 
   @@index([conversationId, createdAt])
   @@map("conversation_messages")
@@ -1485,6 +1513,8 @@ model ChannelAccount {
   tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   conector      User?          @relation("channelAccountConector", fields: [conectadaPor], references: [id])
   conversations Conversation[]
+
+  martinaVisitantes MartinaVisitante[]
 
   @@index([tenantId])
   @@map("channel_accounts")
@@ -2047,4 +2077,140 @@ model BandejaTicket {
 
   @@index([venceAt], map: "bandeja_tickets_vence")
   @@map("bandeja_tickets")
+}
+
+model MartinaAvance {
+  id String @id @db.Uuid
+  tenantId String @db.Uuid @map("tenant_id")
+  conversationId String @db.Uuid @map("conversation_id")
+  actorId String @db.Uuid @map("actor_id")
+  oportunidadId String? @db.Uuid @map("oportunidad_id")
+  etapa String
+  nota String?
+  creadoAt DateTime @default(now()) @db.Timestamptz(6) @map("creado_at")
+  users User @relation(fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  conversations Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  martinaOportunidades MartinaOportunidad? @relation(fields: [oportunidadId], references: [id], onUpdate: NoAction)
+  tenants Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([conversationId, creadoAt(sort: Desc)], map: "martina_avances_conversacion")
+  @@map("martina_avances")
+}
+
+model MartinaBusqueda {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId String @db.Uuid @map("tenant_id")
+  leadId String @db.Uuid @map("lead_id")
+  conversationId String @db.Uuid @map("conversation_id")
+  nombre String
+  principal Boolean @default(false)
+  activa Boolean @default(true)
+  criterios Json
+  siguientePaso String?  @map("siguiente_paso")
+  fechaPaso DateTime? @db.Date @map("fecha_paso")
+  creadaAt DateTime @default(now()) @db.Timestamptz(6) @map("creada_at")
+  claveMotor String?  @map("clave_motor")
+  conversations Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  leads Lead @relation(fields: [leadId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+  martinaEvidenciasBusqueda MartinaEvidenciaBusqueda[]
+  martinaOportunidades MartinaOportunidad[]
+
+  @@unique([id, tenantId])
+  @@map("martina_busquedas")
+}
+
+model MartinaRevision {
+  tenantId String @db.Uuid @map("tenant_id")
+  clase String
+  recurso String @db.Uuid
+  pendienteAt DateTime @default(now()) @db.Timestamptz(6) @map("pendiente_at")
+  tenants Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, clase, recurso])
+  @@index([pendienteAt], map: "martina_revisiones_pendientes")
+  @@map("martina_revisiones")
+}
+
+model MartinaOportunidad {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId String @db.Uuid @map("tenant_id")
+  busquedaId String @db.Uuid @map("busqueda_id")
+  conversationId String @db.Uuid @map("conversation_id")
+  propiedadId String @db.Uuid @map("propiedad_id")
+  detectadaAt DateTime @default(now()) @db.Timestamptz(6) @map("detectada_at")
+  descartadaAt DateTime? @db.Timestamptz(6) @map("descartada_at")
+  martinaAvances MartinaAvance[]
+  martinaBusquedas MartinaBusqueda @relation(fields: [busquedaId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+  conversations Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  properties Property @relation(fields: [propiedadId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([busquedaId, propiedadId])
+  @@map("martina_oportunidades")
+}
+
+model MartinaDerivacionPendiente {
+  conversationId String @id @db.Uuid @map("conversation_id")
+  tenantId String @db.Uuid @map("tenant_id")
+  motivo String
+  operacion String?
+  proximoIntento DateTime @default(now()) @db.Timestamptz(6) @map("proximo_intento")
+  conversations Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tenants Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tenantId, operacion])
+  @@index([tenantId, proximoIntento], map: "martina_derivaciones_por_revisar")
+  @@map("martina_derivaciones_pendientes")
+}
+
+model MartinaSimulacion {
+  id String
+  tenantId String @db.Uuid @map("tenant_id")
+  turnos Json @default("[]")
+  revision Int @default(0)
+  creadaAt DateTime @default(now()) @db.Timestamptz(6) @map("creada_at")
+  tenants Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, id])
+  @@map("martina_simulaciones")
+}
+
+model MartinaTurno {
+  tenantId String @db.Uuid @map("tenant_id")
+  conversationId String @db.Uuid @map("conversation_id")
+  turno String
+  textos Json
+  creadoAt DateTime @default(now()) @db.Timestamptz(6) @map("creado_at")
+  configVersion Int?  @map("config_version")
+  conversations Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tenants Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([conversationId, turno])
+  @@map("martina_turnos")
+}
+
+model MartinaVisitante {
+  hash String @id
+  tenantId String @db.Uuid @map("tenant_id")
+  cuentaId String @db.Uuid @map("cuenta_id")
+  hilo String @unique @db.Uuid
+  venceAt DateTime @default(dbgenerated("(now() + '30 days'::interval)")) @db.Timestamptz(6) @map("vence_at")
+  channelAccounts ChannelAccount @relation(fields: [cuentaId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tenants Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([tenantId, venceAt], map: "visitante_vence")
+  @@map("martina_visitantes")
+}
+
+model MartinaEvidenciaBusqueda {
+  tenantId String @db.Uuid @map("tenant_id")
+  busquedaId String @db.Uuid @map("busqueda_id")
+  mensajeId BigInt  @map("mensaje_id")
+  campo String
+  cita String
+  valor Json
+  martinaBusquedas MartinaBusqueda @relation(fields: [busquedaId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+  conversationMessages ConversationMessage @relation(fields: [mensajeId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([busquedaId, mensajeId, campo])
+  @@map("martina_evidencias_busqueda")
 }
