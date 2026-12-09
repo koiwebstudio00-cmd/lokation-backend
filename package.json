@@ -28,7 +28,8 @@
     "zernio-adopt": "node dist/ops/zernio-adopt.js",
     "seed:captations": "tsx scripts/seed-captations.ts",
     "seed:community": "tsx scripts/seed-community.ts",
-    "seed:clients": "tsx scripts/seed-clients.ts"
+    "seed:clients": "tsx scripts/seed-clients.ts",
+    "test:bandeja:e2e": "node --import tsx scripts/prueba-bandeja.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.10.0",
@@ -45,6 +46,8 @@
     "morgan": "^1.11.0",
     "nodemailer": "^6.9.16",
     "otpauth": "^9.5.2",
+    "pg": "^8.23.1",
+    "socket.io": "^4.8.4",
     "web-push": "^3.6.7",
     "yazl": "^3.3.1",
     "zod": "^3.24.0"
@@ -60,12 +63,15 @@
     "@types/morgan": "^1.9.10",
     "@types/node": "^22.13.0",
     "@types/nodemailer": "^6.4.17",
+    "@types/pg": "^8.23.1",
     "@types/supertest": "^6.0.2",
     "@types/web-push": "^3.6.4",
     "@types/yazl": "^3.3.1",
     "eslint": "^9.20.0",
     "fflate": "^0.8.3",
+    "playwright": "^1.65.2",
     "prisma": "^6.10.0",
+    "socket.io-client": "^4.8.4",
     "supertest": "^7.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",

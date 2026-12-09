@@ -83,7 +83,7 @@ export async function registrarFicha(tenantId: string, conversationId: string, i
     const mensajes = await tx.conversationMessage.findMany({
       where: { tenantId, conversationId, rol: "lead",
         providerMessageId: { in: fuentes },
-        meta: { path: ["turn_id"], equals: input.turn_id } },
+        OR: [{ turnoCrm: input.turn_id }, { meta: { path: ["turn_id"], equals: input.turn_id } }] },
       select: { id: true, providerMessageId: true, contenido: true }
     });
     const evidencias = new Map(mensajes.map(m => [m.providerMessageId, m]));

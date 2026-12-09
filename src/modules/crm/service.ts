@@ -357,18 +357,29 @@ export async function fichaDelLead(auth: AccessClaims, id: string, cursor?: stri
   });
 }
 
+async function bloquearChatsDelCanal(tx: Tx, leadId: string) {
+  await tx.$queryRaw`SELECT id FROM conversations WHERE lead_id=${leadId}::uuid
+    AND channel_account_id IS NOT NULL AND estado <> 'cerrada' ORDER BY id FOR UPDATE`;
+}
+
 /**
  * Registra la primera atención de un lead y transfiere su responsabilidad a
  * quien lo toma. No cambia la etapa comercial. El lock hace que dos tomas
  * simultáneas no puedan sobrescribir quién llegó primero.
  */
 export async function takeLeadInTx(tx: Tx, auth: AccessClaims, id: string) {
+  await bloquearChatsDelCanal(tx, id);
   const lead = await repo.lockLeadForTake(tx, id);
   if (!lead) throw new ApiError("NOT_FOUND", "El recurso no existe.");
 
   if (auth.rol === "agente" && lead.assignedTo && lead.assignedTo !== auth.userId) {
     throw new ApiError("FORBIDDEN", "La consulta está asignada a otro usuario.");
   }
+
+  if (lead.canal === "whatsapp" && lead.assignedTo !== auth.userId &&
+      await tx.conversation.count({ where: { leadId: id, channelAccountId: { not: null }, estado: { not: "cerrada" } } }))
+    throw new ApiError("FORBIDDEN", "Solo el vendedor asignado puede tomar este chat.");
+  if (["ganada", "perdida"].includes(lead.estado)) throw new ApiError("CONFLICT", "La consulta ya está cerrada.");
 
   // Idempotencia: la primera toma es auditable y nunca se sobrescribe. El
   // permiso se valida antes para que una toma previa no habilite a un vendedor
@@ -422,6 +433,7 @@ export async function updateLead(
   }
 ) {
   return runWithContext(ctxOf(auth), async (tx) => {
+    if (data.assignedTo !== undefined || data.clasificacion === "fantasma") await bloquearChatsDelCanal(tx, id);
     if (data.assignedTo !== undefined && auth.rol !== "admin") {
       throw new ApiError("FORBIDDEN", "Solo un admin puede reasignar consultas.");
     }
@@ -433,6 +445,9 @@ export async function updateLead(
     if (data.estado === "ganada" || data.estado === "perdida") {
       throw new ApiError("VALIDATION_ERROR", "Para cerrar la consulta, indicá el resultado y sus detalles.");
     }
+    if (data.assignedTo !== undefined && data.assignedTo !== current.assignedTo &&
+        await tx.conversation.count({ where: { leadId: id, channelAccountId: { not: null }, estado: { not: "cerrada" } } }))
+      throw new ApiError("CONFLICT", "La asignación de este chat se gestiona en la derivación.");
     const { count } = await tx.lead.updateMany({ where: { id, estado: current.estado }, data });
     if (count === 0) throw new ApiError("CONFLICT", "La consulta cambió mientras la editabas. Actualizá la página.");
     if (data.estado && data.estado !== current.estado) {
@@ -459,6 +474,7 @@ export type CloseLeadInput =
 
 export async function closeLead(auth: AccessClaims, id: string, input: CloseLeadInput) {
   return runWithContext(ctxOf(auth), async (tx) => {
+    await bloquearChatsDelCanal(tx, id);
     const current = await tx.lead.findUnique({ where: { id } });
     if (!current) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     if (auth.rol === "agente" && current.assignedTo !== auth.userId) {
@@ -468,6 +484,12 @@ export async function closeLead(auth: AccessClaims, id: string, input: CloseLead
       where: { id, estado: current.estado }, data: { estado: input.resultado }
     });
     if (count === 0) throw new ApiError("CONFLICT", "La consulta cambió mientras la cerrabas. Actualizá la página.");
+    const chats = await tx.conversation.findMany({ where: { leadId: id, channelAccountId: { not: null }, estado: { not: "cerrada" } }, select: { id: true } });
+    if (chats.length) {
+      const ids = chats.map(c => c.id);
+      await tx.conversation.updateMany({ where: { id: { in: ids } }, data: { estado: "cerrada", followupDueAt: null, followupClaimedAt: null } });
+      await tx.handoff.updateMany({ where: { conversationId: { in: ids }, resultado: "pendiente" }, data: { resultado: "rechazado" } });
+    }
     await tx.leadStatusHistory.create({ data: {
       tenantId: auth.tenantId!, leadId: id, actorId: auth.userId,
       fromState: current.estado, toState: input.resultado,

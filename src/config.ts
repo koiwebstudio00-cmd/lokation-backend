@@ -26,6 +26,8 @@ const envSchema = z.object({
   COOKIE_DOMAIN: z.string().optional(),
   // URL del panel: los links de los emails (invitación/reset) apuntan ahí.
   // El panel corre en 3000 y la API en 3001, así que el default NO es PORT.
+  BANDEJA_LISTEN_URL: z.string().min(1).optional(),
+  BANDEJA_PUBLIC_URL: z.string().url().optional(),
   FRONT_URL: z.string().default("http://localhost:3000"),
   // Resend tiene prioridad sobre SMTP. Sin proveedor, desarrollo omite envíos.
   RESEND_API_KEY: z.string().optional(),
@@ -131,6 +133,9 @@ if (config.NODE_ENV === "production") {
   }
   if ((!config.RESEND_API_KEY && !config.SMTP_HOST) || config.EMAIL_FROM.includes("@localhost")) {
     throw new Error("RESEND_API_KEY (o SMTP_HOST) y EMAIL_FROM propio son obligatorios en producción.");
+  }
+  if (config.BANDEJA_PUBLIC_URL && !config.BANDEJA_PUBLIC_URL.startsWith("https://")) {
+    throw new Error("BANDEJA_PUBLIC_URL debe usar HTTPS en producción.");
   }
   if (!config.FRONT_URL.startsWith("https://")) {
     throw new Error("FRONT_URL debe usar HTTPS en producción para los enlaces de acceso.");

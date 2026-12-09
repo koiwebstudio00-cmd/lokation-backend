@@ -38,7 +38,8 @@ export class ZernioApiError extends ApiError {
     code: ErrorCode,
     message: string,
     zernioCode?: string,
-    zernioDetails?: Record<string, unknown>
+    zernioDetails?: Record<string, unknown>,
+    readonly httpStatus?: number
   ) {
     super(code, message);
     this.zernioCode = zernioCode;
@@ -100,7 +101,7 @@ export async function zernioFetch<T>(
       STATUS_TO_CODE[res.status] ?? "CONFLICT",
       `Zernio rechazó la solicitud (${body.code ?? res.status}).`,
       body.code,
-      body.details
+      body.details, res.status
     );
   }
 

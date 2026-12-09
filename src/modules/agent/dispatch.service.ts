@@ -26,7 +26,7 @@ type SendMessage = (input: {
   idempotencyKey: string;
 }) => Promise<SendResult>;
 
-async function sendThroughZernio(input: Parameters<SendMessage>[0]) {
+export async function sendThroughZernio(input: Parameters<SendMessage>[0]) {
   return zernioFetch<SendResult>(
     `/inbox/conversations/${encodeURIComponent(input.providerConversationId)}/messages`,
     {
@@ -37,7 +37,7 @@ async function sendThroughZernio(input: Parameters<SendMessage>[0]) {
   );
 }
 
-function providerMessageId(result: SendResult) {
+export function providerMessageId(result: SendResult) {
   return result.message?.platformMessageId ?? result.message?.id ?? result.id ?? null;
 }
 

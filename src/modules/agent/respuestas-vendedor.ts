@@ -1,0 +1,99 @@
+import { ApiError } from "../../lib/errors.js";
+import { runWithContext } from "../../lib/prisma.js";
+import type { AccessClaims } from "../../lib/tokens.js";
+import { ZernioApiError } from "../../lib/zernio.js";
+import { takeLeadInTx } from "../crm/service.js";
+import { providerMessageId, sendThroughZernio } from "./dispatch.service.js";
+
+type Respuesta = { contenido: string; operacion_id: string; asignacion_id: string | null };
+const worker = { rol: "worker" as const };
+
+export async function aceptarRespuesta(auth: AccessClaims, id: string, input: Respuesta) {
+  const tenantId = auth.tenantId!;
+  return runWithContext({ rol: auth.rol, tenantId, userId: auth.userId }, async tx => {
+    await tx.$queryRaw`SELECT id FROM conversations WHERE id=${id}::uuid FOR UPDATE`;
+    const chat = await tx.conversation.findFirst({ where: { id, tenantId }, include: {
+      lead: true, handoffs: { orderBy: [{ asignadoAt: "desc" }, { id: "desc" }], take: 1 }
+    } });
+    if (!chat || chat.vendedorId !== auth.userId || chat.lead.assignedTo !== auth.userId)
+      throw new ApiError("NOT_FOUND", "La conversación no está asignada a tu usuario.");
+    const anterior = await tx.conversationMessage.findFirst({ where: { tenantId, operacionPanelId: input.operacion_id } });
+    if (anterior) {
+      if (anterior.conversationId !== id || anterior.autorPanelId !== auth.userId || anterior.contenido !== input.contenido ||
+          anterior.asignacionEnvioId !== input.asignacion_id) throw new ApiError("CONFLICT", "La operación corresponde a otra respuesta.");
+      return { id: String(anterior.id), estado: anterior.estadoEnvio };
+    }
+    if ((chat.handoffs[0]?.id ?? null) !== input.asignacion_id ||
+        !["esperando_humano","humano"].includes(chat.estado) || ["ganada","perdida"].includes(chat.lead.estado))
+      throw new ApiError("CONFLICT", "Cambió la atención de este lead. Actualizá la conversación.");
+    if (chat.canal !== "whatsapp" || !chat.channelAccountId || !chat.providerConversationId)
+      throw new ApiError("CONFLICT", "Este hilo todavía no tiene un canal de salida conectado.");
+    await takeLeadInTx(tx, auth, chat.leadId);
+    const mensaje = await tx.conversationMessage.create({ data: {
+      tenantId, conversationId: id, rol: "vendedor", tipo: "texto", contenido: input.contenido,
+      autorPanelId: auth.userId, operacionPanelId: input.operacion_id, asignacionEnvioId: input.asignacion_id, estadoEnvio: "pendiente"
+    }, select: { id: true, estadoEnvio: true } });
+    return { id: String(mensaje.id), estado: mensaje.estadoEnvio };
+  });
+}
+
+/** El reclamo se confirma antes de la llamada de red. Una caída después del reclamo requiere conciliación. */
+export async function despacharRespuesta(send = sendThroughZernio) {
+  const fila = await runWithContext(worker, async tx => {
+    await tx.$executeRaw`UPDATE conversation_messages SET estado_envio='incierto' WHERE estado_envio='enviando'
+      AND envio_iniciado_at < now()-interval '2 minutes'`;
+    const [m] = await tx.$queryRaw<{ id: bigint; tenant_id: string; conversation_id: string }[]>`
+      WITH proximo AS (
+        SELECT m.id FROM conversation_messages m WHERE m.estado_envio='pendiente'
+        AND NOT EXISTS (SELECT FROM conversation_messages otra WHERE otra.conversation_id=m.conversation_id
+          AND otra.id<m.id AND otra.estado_envio IN ('pendiente','enviando'))
+        ORDER BY m.id LIMIT 1 FOR UPDATE OF m SKIP LOCKED
+      ) UPDATE conversation_messages m SET estado_envio='enviando',envio_iniciado_at=now()
+        FROM proximo WHERE m.id=proximo.id RETURNING m.id,m.tenant_id,m.conversation_id`;
+    return m;
+  });
+  if (!fila) return false;
+  const ctx = { ...worker, tenantId: fila.tenant_id };
+  try {
+    await runWithContext(ctx, async tx => {
+      await tx.$queryRaw`SELECT id FROM tenants WHERE id=${fila.tenant_id}::uuid FOR SHARE`;
+      await tx.$queryRaw`SELECT id FROM conversations WHERE id=${fila.conversation_id}::uuid FOR UPDATE`;
+      const m = await tx.conversationMessage.findUniqueOrThrow({ where: { id: fila.id }, include: {
+        conversation: { include: { channelAccount: true, lead: true, tenant: { select: { estado: true } } } }
+      } });
+      const c = m.conversation;
+      // Una respuesta confirmada antes del cierre conserva su destino y su autor.
+      const atencionValida = c.estado === "humano" ||
+        (c.estado === "cerrada" && ["ganada", "perdida"].includes(c.lead.estado));
+      if (c.tenant.estado !== "activo" || !atencionValida || c.vendedorId !== m.autorPanelId ||
+          c.lead.assignedTo !== m.autorPanelId ||
+          !c.providerConversationId || c.channelAccount?.estado !== "activa" || c.channelAccount.tenantId !== fila.tenant_id) {
+        await tx.conversationMessage.update({ where: { id: m.id }, data: { estadoEnvio: "fallido" } });
+        return;
+      }
+      const res = await send({ accountId: c.channelAccount.zernioAccountId, providerConversationId: c.providerConversationId,
+        content: m.contenido, idempotencyKey: m.operacionPanelId! });
+      await tx.conversationMessage.update({ where: { id: m.id }, data: {
+        estadoEnvio: "aceptado", aceptadoAt: new Date(), providerMessageId: providerMessageId(res)
+      } });
+    }, { timeout: 30000 });
+  } catch (err) {
+    const rechazo = err instanceof ZernioApiError && err.httpStatus !== undefined && err.httpStatus >= 400 &&
+      err.httpStatus < 500 && ![408,409,429].includes(err.httpStatus);
+    await runWithContext(ctx, tx => tx.conversationMessage.updateMany({ where: { id: fila.id, estadoEnvio: "enviando" },
+      data: { estadoEnvio: rechazo ? "fallido" : "incierto" } }));
+  }
+  return true;
+}
+
+export function iniciarDespachoHumano() {
+  let ocupado = false;
+  const tick = async () => {
+    if (ocupado) return;
+    ocupado = true;
+    try { for (let i = 0; i < 25 && await despacharRespuesta(); i++) { /* drenar pendientes */ } }
+    catch { console.error("[bandeja] Falló el despacho de respuestas."); }
+    finally { ocupado = false; }
+  };
+  setInterval(tick, 500).unref();
+}

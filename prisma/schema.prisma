@@ -383,6 +383,7 @@ enum FeedbackEstado {
 }
 
 model Tenant {
+  bandejaVersiones BandejaVersion[]
   captations Captation[]
 
   id                    String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -450,6 +451,7 @@ model Tenant {
 }
 
 model User {
+  mensajesPanel ConversationMessage[] @relation("autorMensajePanel")
   fic_payers_fic_payers_created_by_tenant_idTousers fic_payers[] @relation("fic_payers_created_by_tenant_idTousers")
   fic_payers_fic_payers_ended_by_tenant_idTousers   fic_payers[] @relation("fic_payers_ended_by_tenant_idTousers")
   assignedCaptations                                Captation[]  @relation("captationAssignee")
@@ -1314,6 +1316,14 @@ model Conversation {
 }
 
 model ConversationMessage {
+  turnoCrm String? @map("turno_crm")
+  autorPanelId String? @map("autor_panel_id") @db.Uuid
+  autorPanel User? @relation("autorMensajePanel", fields: [autorPanelId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  operacionPanelId String? @map("operacion_panel_id") @db.Uuid
+  asignacionEnvioId String? @map("asignacion_envio_id") @db.Uuid
+  estadoEnvio String? @map("estado_envio")
+  envioIniciadoAt DateTime? @map("envio_iniciado_at") @db.Timestamptz(6)
+  aceptadoAt DateTime? @map("aceptado_at") @db.Timestamptz(6)
   reaccionesPropiedad LeadPropiedadReaccion[]
   propiedadesCompartidas LeadPropiedadCompartida[]
   fichaCambios      LeadFichaCambio[]
@@ -1484,6 +1494,9 @@ model ChannelAccount {
 /// tenant_id: todavía no se resolvió cuando el webhook los inserta — lo hace
 /// el worker leyendo channel_accounts. Ver plan §3.3 y §5.
 model ChannelWebhookEvent {
+  ingresoAt DateTime? @map("ingreso_at") @db.Timestamptz(6)
+  hiloCrm String? @map("hilo_crm") @db.Uuid
+  turnoCrm String? @map("turno_crm")
   id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   zernioEventId String    @unique @map("zernio_event_id")
   evento        String
@@ -2015,4 +2028,23 @@ model RentalPaymentAttachment {
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@map("rental_payment_attachments")
+}
+
+model BandejaVersion {
+  tenantId String @map("tenant_id") @db.Uuid
+  audiencia String
+  version BigInt @default(1)
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, audiencia])
+  @@map("bandeja_versiones")
+}
+
+model BandejaTicket {
+  hash String @id
+  sesion Json
+  venceAt DateTime @map("vence_at") @db.Timestamptz(6)
+
+  @@index([venceAt], map: "bandeja_tickets_vence")
+  @@map("bandeja_tickets")
 }

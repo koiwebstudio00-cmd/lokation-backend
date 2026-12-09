@@ -47,6 +47,7 @@ const sessionCtx = (a: AccessClaims) => ({
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 function mensajePayload(m: {
+  estadoEnvio?: string | null; autorPanelId?: string | null;
   id: bigint;
   rol: string;
   tipo: string;
@@ -56,6 +57,7 @@ function mensajePayload(m: {
 }) {
   return {
     id: String(m.id),
+    estado_envio: m.estadoEnvio ?? null, autor_panel_id: m.autorPanelId ?? null,
     rol: m.rol,
     tipo: m.tipo,
     contenido: m.contenido,
@@ -77,6 +79,7 @@ function conversacionPayload(c: NonNullable<ConversationRow>) {
     estado: c.estado,
     bot_activo: c.estado === "bot" && c.tenant.agentEnabled,
     vendedor_id: c.vendedorId,
+    asignacion_id: c.handoffs[0]?.id ?? null,
     perfil: {
       intencion: c.intencion,
       tipo_propiedad: c.tipoPropiedad,
@@ -257,86 +260,88 @@ export interface AbrirInput {
 }
 
 export async function abrirConversacion(tenantId: string, input: AbrirInput) {
-  return runWithContext(agentCtx(tenantId), async (tx) => {
-    const tieneIdentidad = Boolean(input.channelAccountId && input.providerConversationId);
-    if (tieneIdentidad) {
-      if (input.canal !== "whatsapp") {
-        throw new ApiError("VALIDATION_ERROR", "La identidad de proveedor sólo aplica a WhatsApp.");
-      }
-      const cuenta = await repo.findActiveChannelAccount(tx, input.channelAccountId!);
-      if (!cuenta || cuenta.canal !== "whatsapp") {
-        throw new ApiError("NOT_FOUND", "La cuenta de WhatsApp no existe o no está activa.");
-      }
-    }
+  return runWithContext(agentCtx(tenantId), tx => abrirConversacionEnTx(tx, tenantId, input));
+}
 
-    let viva = tieneIdentidad
-      ? await repo.findConversacionVivaPorProveedor(
-          tx,
-          input.channelAccountId!,
-          input.providerConversationId!
-        )
-      : await repo.findConversacionViva(tx, input.canal, input.canalRef);
-
-    // Primera entrada posterior a la adopción: reutiliza la conversación
-    // existente y le agrega la identidad Zernio, sin duplicar lead ni chat.
-    if (!viva && tieneIdentidad) {
-      const legada = await repo.findConversacionLegada(tx, input.canal, input.canalRef);
-      if (legada) {
-        viva = await repo.updateConversacion(tx, legada.id, {
-          channelAccount: { connect: { id: input.channelAccountId! } },
-          providerConversationId: input.providerConversationId
-        });
-      }
+export async function abrirConversacionEnTx(tx: Tx, tenantId: string, input: AbrirInput) {
+  const tieneIdentidad = Boolean(input.channelAccountId && input.providerConversationId);
+  if (tieneIdentidad) {
+    if (input.canal !== "whatsapp") {
+      throw new ApiError("VALIDATION_ERROR", "La identidad de proveedor sólo aplica a WhatsApp.");
     }
-    if (viva) {
-      const lead = await repo.findLead(tx, viva.leadId);
-      return {
-        conversation: conversacionPayload(viva),
-        lead: leadPayload(lead!),
-        creada: false
-      };
+    const cuenta = await repo.findActiveChannelAccount(tx, input.channelAccountId!);
+    if (!cuenta || cuenta.canal !== "whatsapp") {
+      throw new ApiError("NOT_FOUND", "La cuenta de WhatsApp no existe o no está activa.");
     }
+  }
 
-    // Si vino por el link de una propiedad, tiene que ser del tenant de la key.
-    let propertyId: string | null = null;
-    if (input.propertyId) {
-      const prop = await tx.property.findFirst({
-        where: { id: input.propertyId, tenantId },
-        select: { id: true }
+  let viva = tieneIdentidad
+    ? await repo.findConversacionVivaPorProveedor(
+        tx,
+        input.channelAccountId!,
+        input.providerConversationId!
+      )
+    : await repo.findConversacionViva(tx, input.canal, input.canalRef);
+
+  // Primera entrada posterior a la adopción: reutiliza la conversación
+  // existente y le agrega la identidad Zernio, sin duplicar lead ni chat.
+  if (!viva && tieneIdentidad) {
+    const legada = await repo.findConversacionLegada(tx, input.canal, input.canalRef);
+    if (legada) {
+      viva = await repo.updateConversacion(tx, legada.id, {
+        channelAccount: { connect: { id: input.channelAccountId! } },
+        providerConversationId: input.providerConversationId
       });
-      if (!prop) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-      propertyId = prop.id;
     }
+  }
+  if (viva) {
+    const lead = await repo.findLead(tx, viva.leadId);
+    return {
+      conversation: conversacionPayload(viva),
+      lead: leadPayload(lead!),
+      creada: false
+    };
+  }
 
-    const lead = await repo.insertLead(tx, {
-      tenantId,
-      propertyId,
-      canal: input.canal,
-      canalRef: input.canalRef,
-      nombre: input.nombre?.trim() || nombreProvisorio(input.canal),
-      telefono: input.canal === "whatsapp" ? input.canalRef : null,
-      // El primer mensaje del lead. Si todavía no dijo nada (el widget web
-      // abre la sesión antes de que escriba), queda una marca legible en vez
-      // de un string vacío, que sería raro en la ficha del panel.
-      mensaje: input.mensaje?.trim() || "(consulta iniciada por WhatsApp)"
+  // Si vino por el link de una propiedad, tiene que ser del tenant de la key.
+  let propertyId: string | null = null;
+  if (input.propertyId) {
+    const prop = await tx.property.findFirst({
+      where: { id: input.propertyId, tenantId },
+      select: { id: true }
     });
+    if (!prop) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+    propertyId = prop.id;
+  }
 
-    const conversation = await repo.insertConversacion(tx, {
-      tenantId,
-      leadId: lead.id,
-      canal: input.canal,
-      canalRef: input.canalRef,
-      channelAccountId: input.channelAccountId ?? null,
-      providerConversationId: input.providerConversationId ?? null,
-      propertyId
-    });
-
-    await emitEvent(tx, "lead.created", leadPayload(lead));
-
-    // Sin notificación por email acá: el lead todavía no tiene vendedor y no
-    // sabemos si el agente va a derivarlo. El aviso sale en el handoff.
-    return { conversation: conversacionPayload(conversation), lead: leadPayload(lead), creada: true };
+  const lead = await repo.insertLead(tx, {
+    tenantId,
+    propertyId,
+    canal: input.canal,
+    canalRef: input.canalRef,
+    nombre: input.nombre?.trim() || nombreProvisorio(input.canal),
+    telefono: input.canal === "whatsapp" ? input.canalRef : null,
+    // El primer mensaje del lead. Si todavía no dijo nada (el widget web
+    // abre la sesión antes de que escriba), queda una marca legible en vez
+    // de un string vacío, que sería raro en la ficha del panel.
+    mensaje: input.mensaje?.trim() || "(consulta iniciada por WhatsApp)"
   });
+
+  const conversation = await repo.insertConversacion(tx, {
+    tenantId,
+    leadId: lead.id,
+    canal: input.canal,
+    canalRef: input.canalRef,
+    channelAccountId: input.channelAccountId ?? null,
+    providerConversationId: input.providerConversationId ?? null,
+    propertyId
+  });
+
+  await emitEvent(tx, "lead.created", leadPayload(lead));
+
+  // Sin notificación por email acá: el lead todavía no tiene vendedor y no
+  // sabemos si el agente va a derivarlo. El aviso sale en el handoff.
+  return { conversation: conversacionPayload(conversation), lead: leadPayload(lead), creada: true };
 }
 
 function nombreProvisorio(canal: string): string {
@@ -386,64 +391,66 @@ export async function registrarMensajes(
   conversationId: string,
   mensajes: MensajeInput[]
 ) {
-  return runWithContext(agentCtx(tenantId), async (tx) => {
-    let conv = await requireConversacion(tx, conversationId);
-    const inserted = await repo.insertMensajes(
-      tx,
-      mensajes.map((m) => ({
-        tenantId,
-        conversationId,
-        rol: m.rol,
-        tipo: m.tipo ?? "texto",
-        contenido: m.contenido,
-        mediaUrl: m.mediaUrl ?? null,
-        providerMessageId: m.providerMessageId,
-        meta: m.meta
-      }))
-    );
+  return runWithContext(agentCtx(tenantId), tx => registrarMensajesEnTx(tx, tenantId, conversationId, mensajes));
+}
 
-    const now = new Date();
-    let lastLeadIndex = -1;
-    let lastAgentIndex = -1;
-    inserted.forEach((message, index) => {
-      if (message.rol === "lead") lastLeadIndex = index;
-      if (message.rol === "agente_ia") lastAgentIndex = index;
+export async function registrarMensajesEnTx(tx: Tx, tenantId: string, conversationId: string, mensajes: MensajeInput[]) {
+  let conv = await requireConversacion(tx, conversationId);
+  const inserted = await repo.insertMensajes(
+    tx,
+    mensajes.map((m) => ({
+      tenantId,
+      conversationId,
+      rol: m.rol,
+      tipo: m.tipo ?? "texto",
+      contenido: m.contenido,
+      mediaUrl: m.mediaUrl ?? null,
+      providerMessageId: m.providerMessageId,
+      meta: m.meta
+    }))
+  );
+
+  const now = new Date();
+  let lastLeadIndex = -1;
+  let lastAgentIndex = -1;
+  inserted.forEach((message, index) => {
+    if (message.rol === "lead") lastLeadIndex = index;
+    if (message.rol === "agente_ia") lastAgentIndex = index;
+  });
+  const lastAgent = lastAgentIndex >= 0 ? inserted[lastAgentIndex] : undefined;
+  const automaticFollowup = lastAgent?.meta?.automatic_followup === true;
+
+  if (lastLeadIndex >= 0) {
+    conv = await repo.updateConversacion(tx, conversationId, {
+      lastLeadMessageAt: now,
+      followupStep: 0,
+      followupDueAt: null,
+      followupClaimedAt: null
     });
-    const lastAgent = lastAgentIndex >= 0 ? inserted[lastAgentIndex] : undefined;
-    const automaticFollowup = lastAgent?.meta?.automatic_followup === true;
+  }
 
-    if (lastLeadIndex >= 0) {
+  // El mensaje normal de Sofi abre la ventana. Los mensajes del propio
+  // worker llevan metadata y avanzan su paso por una operación atómica
+  // separada, por lo que nunca deben reiniciar el reloj desde el paso 1.
+  if (
+    conv.canal === "whatsapp" &&
+    conv.estado === "bot" &&
+    conv.tenant.agentEnabled &&
+    conv.channelAccountId &&
+    conv.providerConversationId &&
+    lastAgentIndex > lastLeadIndex &&
+    !automaticFollowup
+  ) {
+    const settings = await repo.findTenantFollowupSettings(tx, tenantId);
+    if (settings?.followupEnabled) {
       conv = await repo.updateConversacion(tx, conversationId, {
-        lastLeadMessageAt: now,
-        followupStep: 0,
-        followupDueAt: null,
+        followupStep: 1,
+        followupDueAt: new Date(now.getTime() + FOLLOWUP_DELAY_MS),
         followupClaimedAt: null
       });
     }
-
-    // El mensaje normal de Sofi abre la ventana. Los mensajes del propio
-    // worker llevan metadata y avanzan su paso por una operación atómica
-    // separada, por lo que nunca deben reiniciar el reloj desde el paso 1.
-    if (
-      conv.canal === "whatsapp" &&
-      conv.estado === "bot" &&
-      conv.tenant.agentEnabled &&
-      conv.channelAccountId &&
-      conv.providerConversationId &&
-      lastAgentIndex > lastLeadIndex &&
-      !automaticFollowup
-    ) {
-      const settings = await repo.findTenantFollowupSettings(tx, tenantId);
-      if (settings?.followupEnabled) {
-        conv = await repo.updateConversacion(tx, conversationId, {
-          followupStep: 1,
-          followupDueAt: new Date(now.getTime() + FOLLOWUP_DELAY_MS),
-          followupClaimedAt: null
-        });
-      }
-    }
-    return { creados: inserted.length, conversation: conversacionPayload(conv) };
-  });
+  }
+  return { creados: inserted.length, conversation: conversacionPayload(conv) };
 }
 
 async function requireConversacion(tx: Tx, id: string) {
@@ -890,13 +897,18 @@ export async function mensajesDeConversacion(
 }
 
 /** El vendedor toma el chat: el bot queda mudo y se frena el timeout. */
-export async function tomarConversacion(auth: AccessClaims, conversationId: string) {
+export async function tomarConversacion(auth: AccessClaims, conversationId: string, asignacionId?: string | null) {
   return runWithContext(sessionCtx(auth), async (tx) => {
+    await followups.lock(tx, conversationId);
     const conv = await requireConversacion(tx, conversationId);
     if (conv.estado === "cerrada") {
       throw new ApiError("CONFLICT", "La conversación ya está cerrada.");
     }
 
+    if (asignacionId !== undefined && asignacionId !== (conv.handoffs[0]?.id ?? null))
+      throw new ApiError("CONFLICT", "Cambió la asignación del chat.");
+    if (conv.channelAccountId && conv.vendedorId !== auth.userId)
+      throw new ApiError("FORBIDDEN", "Solo el vendedor asignado puede tomar este chat.");
     await takeLeadInTx(tx, auth, conv.leadId);
 
     // El lead puede haber sido tomado antes que este chat (por ejemplo, desde
@@ -916,7 +928,10 @@ export async function tomarConversacion(auth: AccessClaims, conversationId: stri
 /** Devolver el chat al bot (se atendió por otro lado, o fue un falso positivo). */
 export async function liberarConversacion(auth: AccessClaims, conversationId: string) {
   return runWithContext(sessionCtx(auth), async (tx) => {
-    await requireConversacion(tx, conversationId);
+    await followups.lock(tx, conversationId);
+    const actual = await requireConversacion(tx, conversationId);
+    if (actual.channelAccountId && actual.vendedorId)
+      throw new ApiError("CONFLICT", "La atención asignada continúa hasta el cierre.");
     const conv = await repo.updateConversacion(tx, conversationId, { estado: "bot" });
     return conversacionPayload(conv);
   });

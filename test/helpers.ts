@@ -22,7 +22,7 @@ export async function truncateAll() {
      properties, property_images, leads, lead_notes, webhook_endpoints,
      webhook_deliveries, api_keys, conversations, conversation_messages,
      vendedores_agente, handoffs, channel_accounts, channel_webhook_events,
-     outbound_message_attempts
+     bandeja_tickets, outbound_message_attempts
      restart identity cascade`
   );
 }

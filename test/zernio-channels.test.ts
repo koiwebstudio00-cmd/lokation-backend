@@ -478,6 +478,8 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
         body: JSON.parse(String(options.body)) });
       return { ok: true, status: 200 };
     });
+    const anterior = (await adminDb().tenant.findUniqueOrThrow({ where: { id: A.tenant.id } })).agentEnabled;
+    await adminDb().tenant.update({ where: { id: A.tenant.id }, data: { agentEnabled: true } });
     try {
       const evento = eventoWhatsapp(ACCOUNT_ID, { conversationId: "conv_code_route" });
       const body = JSON.stringify(evento);
@@ -489,7 +491,10 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
       expect(calls[0]?.body.tenant_id).toBe(A.tenant.id);
       expect(calls[0]?.token).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
       expect(n8nRequests).toHaveLength(0);
-    } finally { vi.unstubAllGlobals(); }
+    } finally {
+      vi.unstubAllGlobals();
+      await adminDb().tenant.update({ where: { id: A.tenant.id }, data: { agentEnabled: anterior } });
+    }
   });
 
   it("registra message.sent de WhatsApp Business sin despertar al agente", async () => {

@@ -206,6 +206,7 @@ export function findTenantFollowupSettings(tx: Tx, tenantId: string) {
 
 // ── Conversaciones ───────────────────────────────────────────────────────────
 export const CONVERSATION_SELECT = {
+  handoffs: { select: { id: true }, orderBy: [{ asignadoAt: "desc" }, { id: "desc" }], take: 1 },
   id: true,
   leadId: true,
   canal: true,
@@ -299,6 +300,7 @@ export function updateConversacion(tx: Tx, id: string, data: Prisma.Conversation
 
 // ── Mensajes ─────────────────────────────────────────────────────────────────
 export const MESSAGE_SELECT = {
+  estadoEnvio: true, autorPanelId: true,
   id: true,
   rol: true,
   tipo: true,

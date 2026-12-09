@@ -8,6 +8,10 @@ import { ESTADOS, MASCOTAS, AMOBLADO } from "../../lib/property-opciones.js";
 import * as agent from "./service.js";
 import { dispatchAgentMessage } from "./dispatch.service.js";
 import { resumenSchema } from "./resumen.js";
+import jwt from "jsonwebtoken";
+import { ACCESS_COOKIE } from "../../lib/cookies.js";
+import { emitirTicket } from "../bandeja/realtime.js";
+import { aceptarRespuesta } from "./respuestas-vendedor.js";
 import { fichaSchema, registrarFicha } from "./ficha.js";
 import { zoneAlternatives } from "./property-search.js";
 
@@ -359,6 +363,11 @@ export const conversationRoutes = Router();
 
 conversationRoutes.use("/conversations", requireAuth, requireRole("admin", "agente"));
 
+conversationRoutes.post("/conversations/realtime-ticket", async (req, res) => {
+  const sesion = jwt.decode(req.cookies[ACCESS_COOKIE]) as jwt.JwtPayload;
+  res.set("Cache-Control", "no-store").json(await emitirTicket(req.auth!, sesion.exp! * 1000));
+});
+
 conversationRoutes.get("/conversations", async (req, res) => {
   const f = z
     .object({
@@ -386,9 +395,15 @@ conversationRoutes.get("/conversations/:id/messages", async (req, res) => {
   res.json(await agent.mensajesDeConversacion(req.auth!, id, after));
 });
 
+conversationRoutes.post("/conversations/:id/messages", async (req, res) => {
+  const body = z.object({ contenido: z.string().trim().min(1).max(4096), operacion_id: idParam(), asignacion_id: idParam().nullable() }).strict().parse(req.body);
+  res.status(202).json(await aceptarRespuesta(req.auth!, idParam().parse(req.params.id), body));
+});
+
 conversationRoutes.post("/conversations/:id/take", async (req, res) => {
   const id = idParam().parse(req.params.id);
-  res.json({ conversation: await agent.tomarConversacion(req.auth!, id) });
+  const body = z.object({ asignacion_id: idParam().nullable().optional() }).parse(req.body ?? {});
+  res.json({ conversation: await agent.tomarConversacion(req.auth!, id, body.asignacion_id) });
 });
 
 conversationRoutes.post("/conversations/:id/release", async (req, res) => {

@@ -2,10 +2,9 @@
 // lead, resuelve accountId → tenant y despierta al agente de IA. Ver
 // lamelas-agent/docs/plan-implementacion-zernio.md §5.3.
 //
-// Los message.received siguen siendo puro transporte: el motor elegido para
-// ese tenant registra la entrada para no duplicarla. El worker sí
-// procesa message.sent desde whatsapp_business_app porque esa intervención no
-// entra al workflow: registra al vendedor y silencia el bot en una transacción.
+// Para el motor en código, el historial se confirma antes de armar el turno.
+// Los chats en atención humana siguen recibiendo mensajes con el motor pausado.
+// El flujo legado de n8n conserva la ingesta de los chats que atiende.
 //
 // Decisión (2026-08-23): el BUFFER DE RÁFAGAS vive acá y no en n8n. Kapso
 // agrupaba del lado de ellos y mandaba un solo webhook con `data: [...]`;
@@ -18,6 +17,7 @@
 //
 // Solo WhatsApp por ahora (regla 10 — Instagram queda para más adelante).
 import { createHash, randomUUID } from "node:crypto";
+import { abrirConversacionEnTx, registrarMensajesEnTx } from "../agent/service.js";
 import { config } from "../../config.js";
 import { signAgentServiceToken } from "../../lib/agent-service-token.js";
 import { emitEvent } from "../../lib/events.js";
@@ -45,10 +45,11 @@ interface ZernioEventPayload {
     platformMessageId?: string;
     conversationId?: string;
     source?: string;
+    sender?: { id?: string; name?: string };
     text?: string | { body?: string };
     attachments?: Array<{ type?: string; url?: string }>;
   };
-  conversation?: { id?: string; participantId?: string };
+  conversation?: { id?: string; participantId?: string; participantName?: string };
 }
 
 interface PendingEvent {
@@ -58,6 +59,9 @@ interface PendingEvent {
   payload: unknown;
   intentos: number;
   recibidoAt: Date;
+  ingresoAt: Date | null;
+  hiloCrm: string | null;
+  turnoCrm: string | null;
 }
 
 /** Errores que no tiene sentido reintentar (configuración faltante, no un blip de red). */
@@ -73,7 +77,7 @@ async function despertarAgente(
   providerConversationId: string,
   turnId: string,
   payloads: unknown[],
-  useCode: boolean
+  useCode: boolean, hiloCrm?: string | null
 ) {
   const target = useCode ? config.AGENT_SERVICE_URL : config.N8N_WHATSAPP_WEBHOOK_URL;
   if (!target) throw new PermanentError(useCode
@@ -92,6 +96,7 @@ async function despertarAgente(
       zernio_account_id: cuenta.zernioAccountId,
       provider_conversation_id: providerConversationId,
       turn_id: turnId,
+      ...(hiloCrm ? { conversation_id: hiloCrm } : {}),
       data: payloads
     }),
     signal: AbortSignal.timeout(useCode ? 45_000 : 10_000)
@@ -225,6 +230,80 @@ async function registrarIntervencionHumana(
   });
 }
 
+/** Persiste una entrada independientemente de la ventana de ráfagas y del servicio de IA. */
+async function ingresarEvento(event: PendingEvent, tenants: ReadonlySet<string>) {
+  const p = payloadDe(event);
+  const account = accountIdDe(p);
+  const thread = conversationIdDe(p);
+  const providerId = p.message?.platformMessageId ?? p.message?.id;
+  if (p.account?.platform && p.account.platform !== "whatsapp") return {};
+  if (![account, thread, providerId].every(v => typeof v === "string") || !account || !thread || !providerId) return {};
+  const cuenta = await runWithContext(WORKER_CTX, tx => channels.findTenantByZernioAccountId(tx, account));
+  if (!cuenta || cuenta.canal !== "whatsapp") return {};
+  const tenantId = cuenta.tenantId;
+  const activo = await runWithContext({ rol: "auth" }, tx => tx.tenant.findUnique({ where: { id: tenantId }, select: { estado: true } }));
+  if (activo?.estado !== "activo") return {};
+  return runWithContext({ rol: "agent", tenantId }, async tx => {
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${cuenta.id + ":" + thread},0))`;
+    const anterior = await tx.conversationMessage.findFirst({ where: { providerMessageId: providerId, tenantId, rol: "lead",
+      conversation: { channelAccountId: cuenta.id, providerConversationId: thread } }, select: { conversationId: true, meta: true } });
+    if (anterior) return { hiloCrm: anterior.conversationId,
+      duplicado: (anterior.meta as { ingreso_evento?: string } | null)?.ingreso_evento !== event.id };
+    const existente = await webhookRepo.findProviderConversation(tx, cuenta.id, thread);
+    if (!tenants.has(tenantId) && (!existente || existente.estado === "bot")) return {};
+    const contact = p.message?.sender?.id ?? p.conversation?.participantId;
+    if ((typeof contact !== "string" || !contact.trim()) && !existente) throw new PermanentError("Falta la identidad del contacto.");
+    const body = typeof p.message?.text === "string" ? p.message.text : p.message?.text?.body;
+    const texto = typeof body === "string" ? body.trim() : "";
+    const tipo = tipoSalienteDe(p);
+    const contenido = texto || (tipo === "texto" ? "[Mensaje de WhatsApp]" : `[Adjunto de WhatsApp · ${tipo}]`);
+    const nombre = p.message?.sender?.name ?? p.conversation?.participantName;
+    const id = existente?.id ?? (await abrirConversacionEnTx(tx, tenantId, {
+      canal: "whatsapp", canalRef: contact!, nombre: typeof nombre === "string" ? nombre : undefined,
+      channelAccountId: cuenta.id, providerConversationId: thread, mensaje: contenido
+    })).conversation.id;
+    await registrarMensajesEnTx(tx, tenantId, id, [{ rol: "lead", contenido, tipo,
+      providerMessageId: providerId, mediaUrl: typeof p.message?.attachments?.[0]?.url === "string" ? p.message.attachments[0].url : undefined,
+      meta: { ingreso_evento: event.id, adjuntos: p.message?.attachments ?? [] } }]);
+    return { hiloCrm: id };
+  });
+}
+
+export async function ingresarPendientes(tenants: ReadonlySet<string>) {
+  const eventos = await runWithContext(WORKER_CTX, tx => tx.channelWebhookEvent.findMany({
+    where: { evento: "message.received", estado: "pendiente", ingresoAt: null },
+    orderBy: [{ recibidoAt: "asc" }, { id: "asc" }], take: BATCH
+  }));
+  for (const evento of eventos) {
+    try {
+      const ingreso = await ingresarEvento(evento, tenants);
+      await runWithContext(WORKER_CTX, tx => tx.channelWebhookEvent.updateMany({ where: { id: evento.id, ingresoAt: null },
+        data: { ingresoAt: new Date(), hiloCrm: ingreso.hiloCrm,
+          ...(ingreso.duplicado && { estado: "procesado", procesadoAt: new Date() }) } }));
+    } catch (err) {
+      if (!(err instanceof PermanentError)) throw err;
+      await runWithContext(WORKER_CTX, tx => tx.channelWebhookEvent.updateMany({ where: { id: evento.id, ingresoAt: null },
+        data: { ingresoAt: new Date(), estado: "error", errorDetalle: err.message } }));
+    }
+  }
+}
+
+async function registrarAcuse(cuenta: { id: string; tenantId: string }, event: PendingEvent) {
+  const p = payloadDe(event);
+  const ids = [p.message?.platformMessageId, p.message?.id].filter((v): v is string => !!v);
+  const thread = conversationIdDe(p);
+  if (!ids.length || !thread) return;
+  const estado = event.evento === "message.read" ? "leido" : event.evento === "message.delivered" ? "entregado" : "fallido";
+  await runWithContext({ rol: "worker", tenantId: cuenta.tenantId }, async tx => {
+    await tx.$queryRaw`SELECT id FROM conversations WHERE tenant_id=${cuenta.tenantId}::uuid AND channel_account_id=${cuenta.id}::uuid
+      AND provider_conversation_id=${thread} ORDER BY id FOR UPDATE`;
+    await tx.conversationMessage.updateMany({ where: { tenantId: cuenta.tenantId, operacionPanelId: { not: null },
+      conversation: { channelAccountId: cuenta.id, providerConversationId: thread }, providerMessageId: { in: ids },
+      estadoEnvio: { in: estado === "leido" ? ["aceptado","fallido","entregado"] : estado === "entregado" ? ["aceptado","fallido"] : ["aceptado"] } },
+      data: { estadoEnvio: estado } });
+  });
+}
+
 /**
  * Nunca tira para casos de negocio esperados (cuenta desconocida): esos son
  * `permanente: true`, no tiene sentido reintentarlos. Si `despertarAgente` tira
@@ -262,8 +341,24 @@ async function procesarGrupo(grupo: PendingEvent[], codeTenantIds: ReadonlySet<s
       const turnId = createHash("sha256")
         .update(`${cuenta.id}:${providerConversationId}:${primero.zernioEventId}`)
         .digest("hex");
-      await despertarAgente(cuenta, providerConversationId, turnId, grupo.map((e) => e.payload),
-        codeTenantIds.has(cuenta.tenantId));
+      const hilo = primero.hiloCrm;
+      if (hilo) {
+        const chat = await runWithContext({ rol: "agent", tenantId: cuenta.tenantId }, tx =>
+          tx.conversation.findUnique({ where: { id: hilo }, select: { estado: true, tenant: { select: { agentEnabled: true } } } }));
+        if (!chat || !chat.tenant.agentEnabled || (chat.estado !== "bot" && !(primero.turnoCrm && chat.estado === "esperando_humano"))) return { ok: true };
+      }
+      if (codeTenantIds.has(cuenta.tenantId) && !hilo)
+        throw new PermanentError("No se pudo identificar la entrada de WhatsApp.");
+      const turno = primero.turnoCrm ?? turnId;
+      if (hilo) {
+        const ids = grupo.map(e => payloadDe(e).message?.platformMessageId ?? payloadDe(e).message?.id).filter((v): v is string => !!v);
+        await runWithContext({ rol: "worker", tenantId: cuenta.tenantId }, async tx => {
+          await tx.channelWebhookEvent.updateMany({ where: { id: { in: grupo.map(e => e.id) } }, data: { turnoCrm: turno } });
+          await tx.conversationMessage.updateMany({ where: { conversationId: hilo, rol: "lead", providerMessageId: { in: ids }, turnoCrm: null }, data: { turnoCrm: turno } });
+        });
+      }
+      await despertarAgente(cuenta, providerConversationId, turno, grupo.map((e) => e.payload),
+        codeTenantIds.has(cuenta.tenantId), hilo);
     } catch (err) {
       if (err instanceof PermanentError) {
         return { ok: false, permanente: true, error: err.message };
@@ -283,6 +378,7 @@ async function procesarGrupo(grupo: PendingEvent[], codeTenantIds: ReadonlySet<s
       throw err;
     }
   }
+  if (["message.delivered","message.read","message.failed"].includes(primero.evento)) await registrarAcuse(cuenta, primero);
   // Otros eventos (message.sent de cloud_api, delivered/read/failed,
   // conversation.started, account.disconnected) se auditan sin despertar a Sofi.
 
@@ -318,7 +414,7 @@ function armarGrupos(pendientes: PendingEvent[], ahora: Date, bufferMs: number):
       sueltos.push([e]);
       continue;
     }
-    const key = `${accountId}:${conversationId}`;
+    const key = JSON.stringify([accountId, conversationId, e.hiloCrm, e.turnoCrm, Boolean(payload.message?.attachments?.length)]);
     const grupo = rafagas.get(key);
     if (grupo) grupo.push(e);
     else rafagas.set(key, [e]);
@@ -329,7 +425,7 @@ function armarGrupos(pendientes: PendingEvent[], ahora: Date, bufferMs: number):
     grupo.every((e) => e.recibidoAt.getTime() <= corte)
   );
 
-  return [...sueltos, ...maduras];
+  return [...sueltos, ...maduras.flatMap(g => Array.from({ length: Math.ceil(g.length / 20) }, (_, i) => g.slice(i * 20, i * 20 + 20)))];
 }
 
 export interface ProcessOptions {
@@ -350,10 +446,11 @@ export async function processChannelEventsOnce(opts: ProcessOptions = {}): Promi
   const bufferMs = opts.bufferMs ?? config.ZERNIO_BUFFER_MS;
   const codeTenantIds = opts.codeTenantIds ?? new Set(config.AGENT_CODE_TENANT_IDS.split(",").map((id) => id.trim()).filter(Boolean));
 
+  await ingresarPendientes(codeTenantIds);
   const pendientes: PendingEvent[] = await runWithContext(WORKER_CTX, (tx) =>
     tx.channelWebhookEvent.findMany({
-      where: { estado: "pendiente" },
-      orderBy: { recibidoAt: "asc" },
+      where: { estado: "pendiente", OR: [{ evento: { not: "message.received" } }, { ingresoAt: { not: null } }] },
+      orderBy: [{ recibidoAt: "asc" }, { id: "asc" }],
       take: BATCH
     })
   );
@@ -417,10 +514,20 @@ export async function processChannelEventsOnce(opts: ProcessOptions = {}): Promi
 }
 
 let timer: NodeJS.Timeout | null = null;
+let ingesta: NodeJS.Timeout | null = null;
 
 /** Loop del worker (cada 5 s — acá la latencia se nota del lado del vendedor). */
 export function startZernioEventsWorker() {
   if (timer) return;
+  let ingresando = false;
+  const tenants = new Set(config.AGENT_CODE_TENANT_IDS.split(",").map(id => id.trim()).filter(Boolean));
+  ingesta = setInterval(async () => {
+    if (ingresando) return;
+    ingresando = true;
+    try { await ingresarPendientes(tenants); } catch { console.error("[bandeja] Falló la ingesta."); }
+    finally { ingresando = false; }
+  }, 500);
+  ingesta.unref();
   timer = setInterval(() => {
     processChannelEventsOnce().catch((err) => console.error("[zernio-events] worker error:", err));
   }, 5_000);
@@ -429,5 +536,7 @@ export function startZernioEventsWorker() {
 
 export function stopZernioEventsWorker() {
   if (timer) clearInterval(timer);
+  if (ingesta) clearInterval(ingesta);
   timer = null;
+  ingesta = null;
 }

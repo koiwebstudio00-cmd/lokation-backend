@@ -10,6 +10,7 @@ if (process.env.DATABASE_URL_TEST) {
   url.username = "app_rt";
   url.password = "app_rt_dev";
   process.env.DATABASE_URL = url.toString();
+  process.env.BANDEJA_LISTEN_URL = process.env.DATABASE_URL;
 }
 process.env.NODE_ENV = "test";
 // Fijo y conocido para los tests de firma del webhook de Zernio — no depende

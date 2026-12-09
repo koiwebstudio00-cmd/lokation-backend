@@ -1,3 +1,5 @@
+import { conectarBandeja } from "./modules/bandeja/realtime.js";
+import { iniciarDespachoHumano } from "./modules/agent/respuestas-vendedor.js";
 import { buildApp } from "./app.js";
 import { config } from "./config.js";
 import { startZernioEventsWorker } from "./modules/integrations/zernioWebhook.worker.js";
@@ -12,7 +14,7 @@ import { startRentalBillingWorker } from "./modules/rentals/billing.worker.js";
 
 const app = buildApp();
 
-app.listen(config.PORT, () => {
+const http = app.listen(config.PORT, () => {
   console.log(`API escuchando en http://localhost:${config.PORT} (${config.NODE_ENV})`);
   startWebhookWorker();
   startVaultTrashWorker();
@@ -20,5 +22,8 @@ app.listen(config.PORT, () => {
   startZernioEventsWorker();
   startFollowupWorker();
   startHandoffWorker();
+  iniciarDespachoHumano();
   startPushWorker();
 });
+
+conectarBandeja(http);
