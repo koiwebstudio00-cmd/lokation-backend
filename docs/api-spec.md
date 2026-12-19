@@ -116,15 +116,106 @@ Gestión de consultas/leads. Canales activos en el código: formularios del siti
 | POST | `/leads/:id/take` | admin, agente asignado o agente sobre lead libre no WhatsApp | Registra la primera toma de forma idempotente y transfiere `assignedTo` al usuario actual. Un WhatsApp controlado por Sofía debe pasar primero por el handoff. No cambia `estado`. Si hay conversación activa, la pasa a humano y cierra el handoff pendiente |
 | POST | `/conversations/:id/take` | admin, agente asignado | Toma el chat mediante la misma operación universal: marca y asigna el lead al usuario actual, pasa la conversación a humano y cierra el handoff |
 | GET | `/leads/:id` | quien lo ve | Lead + notas de seguimiento + propiedad asociada + datos de toma (`tomadoAt`, `tomadoPor`, `tomadoOrigen`, `takenBy`) |
-| PATCH | `/leads/:id` | admin, agente asignado | `{ estado?: nueva\|en_contacto\|ganada\|perdida, clasificacion?: potencial\|fantasma\|null, assigned_to? }` (reasignar: solo admin) → evento `lead.updated`. Marcar `fantasma` manualmente apaga a Sofía y cancela seguimientos, pero no asigna ni cambia el responsable |
+| PATCH | `/leads/:id` | admin, agente asignado | `{ estado?: nueva\|en_contacto, clasificacion?: potencial\|fantasma\|null, assigned_to? }` (reasignar: solo admin) → evento `lead.updated`. Marcar `fantasma` manualmente apaga a Sofía y cancela seguimientos, pero no asigna ni cambia el responsable |
 | POST | `/leads/:id/notes` | quien lo ve | `{ nota }` — historial de seguimiento |
 | GET | `/leads/stats` | admin | Contadores por estado, canal y clasificación (`por_clasificacion`, con `sin_clasificar` para los null) |
+
+### CRM comercial · capacidades, etapas y actividad
+
+Rutas bajo `/v1`, con sesión de admin o agente y CSRF para escrituras. Las columnas nuevas de la consulta son `etapa`, `etapaDesde`, `etapaEstimada`, `etapaVersion` y `recontactoVenceAt`. La fecha estimada identifica una importación histórica. La versión inicial es 1 y cambia con la etapa o corrección de cierre. La toma por sí misma conserva esa versión.
+
+| Método | Ruta | Contrato |
+| --- | --- | --- |
+| GET | `/leads/capacidades` | Devuelve los booleanos `crmLectura`, `crmEscritura`, `crmFichaEditable`, `crmAutomatizaciones` y `crmAvisos`. La edición de la ficha requiere `crmFichaEditable`. `crmAutomatizaciones` controla las reglas de seguimiento y `crmAvisos` los avisos comerciales. |
+| GET | `/leads/propiedades` | Devuelve `data` con `id` y `titulo` de propiedades visibles con consultas de la bandeja. Excluye borradores y el probador web. |
+| GET | `/leads/pipeline` | Requiere lectura. Una columna por etapa o solo la elegida con `etapa`. Cada columna tiene `etapa`, `total`, `tarjetas` y `siguiente`. El corte temporal aparece en `cierres_desde`. |
+| GET | `/leads/:id/ficha/rapida` | Admin o vendedor asignado. Devuelve datos y fuentes por campo, versión, búsquedas, faltantes, compromiso, temperatura y hasta tres recomendaciones y reacciones recientes. Acepta `busqueda_id` para seleccionar otra búsqueda. |
+| GET | `/leads/:id/ficha` | Mantiene actual, historial y cursores de mensajes, propiedades y reacciones. Agrega `rapida`, `ediciones` y `siguiente_equipo`. Usar `cursor_equipo` para recorrer las correcciones por versión descendente. |
+| PATCH | `/leads/:id/ficha` | En una consulta abierta con edición habilitada, requiere `version`, `campo`, `motivo` y `accion` igual a `corregir` o `liberar`. Enviar `valor` tipado al corregir. Una versión vencida devuelve 409. |
+| GET | `/leads/:id/hilo` | Cronología del detalle. Devuelve `conversacion` o null, `data` en orden ascendente dentro de la página y `siguiente` para retroceder. |
+| GET | `/leads/:id/actividad` | Requiere lectura. Devuelve `data` con ID, fecha, versión, etapas anterior y actual, origen, actor, motivo y referencia de evento, y `siguiente`. En esta fase incluye únicamente movimientos comerciales. Una corrección repite la etapa y conserva la fecha de inicio. |
+| PATCH | `/leads/:id/etapa` | Requiere escritura. Recibe `etapa`, `version`, `operacion_id` UUID y `motivo` opcional de 1 a 500 caracteres. |
+| POST | `/leads/:id/close` | Ganada exige `operacion` venta o alquiler. Perdida exige `motivo` entre no_califica, sin_respuesta, sin_interes, presupuesto, eligio_otra u otro. Admite `nota` de hasta 1000 caracteres. El par opcional `version` y `operacion_id` activa el control de escritura y repetición. Sin ambos conserva el contrato anterior y devuelve el lead completo. |
+
+La versión humana empieza en cero y aumenta por consulta. Sin `busqueda_id` se edita la consulta o su búsqueda principal. Para búsquedas adicionales se admiten operación, tipo, zonas, ciudad, dormitorios, moneda, importes, requisitos y preferencias. La temperatura de la conversación admite `fria`, `tibia`, `caliente` o null para dejarla sin evaluar. Liberar restaura la última fuente disponible, incluso cuando el interesado retiró el criterio. El registro de un avance no cambia de etapa hasta que el vendedor confirma el movimiento por separado.
+
+**Paginación y reversión.** Los cursores de Pipeline y actividad pertenecen a la inmobiliaria, usuario y rol que los obtuvieron. Pipeline también comprueba columna y filtros. Actividad comprueba la consulta. Ante `VALIDATION_ERROR` por cursor inválido, volver a pedir la primera página. Cada lectura verifica los permisos actuales.
+
+El cuerpo de `GET /leads/:id/hilo` incluye `tablero`. Si es falso, mostrar el detalle clásico y descartar los filtros de etapa y cierres al volver al listado. Reiniciar la paginación del hilo cuando cambie su ámbito, por ejemplo tras una reasignación o al desactivar la lectura del tablero.
+
+**Detalle y actividad.** La consulta con `sin_notas=true` permite obtener la cabecera y el historial de estados sin descargar todas las notas. `GET /leads/:id/hilo` admite `limit` de 1 a 50 y `cursor`. La primera respuesta contiene los eventos más recientes. Cada entrada tiene `id`, `fecha` UTC con microsegundos, `autor` opcional y `datos.tipo` entre `mensaje`, `nota`, `etapa`, `toma`, `asignacion`, `pase` y `avance`. El campo opaco `ambito` vincula el cursor con el usuario, la consulta, la asignación del hilo y los permisos de lectura. Si cambia, descartar las páginas acumuladas y usar la nueva página inicial. Leer no toma la consulta.
+
+Se incluyen mensajes, derivaciones y avances de la conversación visible de actualización más reciente. Las notas, tomas y reasignaciones pertenecen a la consulta. Las etapas requieren lectura del tablero. Se conserva el acceso a la bandeja aun cuando el tablero o Martina estén desactivados. El panel muestra el mensaje de origen en consultas sin hilo.
+
+`salida_activa` indica que el canal tiene destino y cuenta activa. Para enviar texto, el responsable vigente usa `POST /conversations/:id/messages` con `contenido`, `asignacion_id` y la misma `operacion_id` UUID en cada reintento del mismo contenido. El servidor vuelve a validar los permisos y la disponibilidad. Las notas solo usan `POST /leads/:id/notes`.
+
+Las tarjetas incluyen identidad, etapa y versión, canal, responsable, propiedad, `tomadoAt`, `atencion`, `venceAt`, `temperatura` y `puedeMover`. La escritura requiere además la capacidad del tenant y un destino válido. Los criterios provienen de la búsqueda principal activa o del último perfil visible. Se devuelven `operacion`, `tipos`, `zonas`, `ciudad`, `presupuestoMin`, `presupuestoMax`, `moneda`, `siguientePaso` y `fechaPaso`. Los valores desconocidos son nulos o listas vacías. La respuesta omite el contenido de los mensajes.
+
+El filtro `temperatura` acepta `fria`, `tibia`, `caliente` y `sin_evaluar`. Usa el hilo visible más reciente, con desempate por ID. Sin evaluar incluye consultas sin conversación. `atencion=true` requiere una derivación pendiente y `sin_tomar=true` selecciona consultas sin fecha de toma.
+
+Para comparar con la lista, enviar los mismos `q`, `canal`, `assigned_to`, `property_id`, `estado`, `etapa`, `temperatura`, `clasificacion`, `atencion`, `sin_tomar`, `excluir_agente_web` y elegir `cierres=todos`. El valor predeterminado `recientes` usa `diasCierres` de `/v1/leads/capacidades` para ganadas y perdidas (30 días por defecto). Pipeline y actividad admiten `limit` de 1 a 50 (15 por defecto) y orden descendente por fecha e ID. Para continuar una columna enviar su `etapa` y el `cursor` opaco devuelto en `siguiente`, conservando los filtros. Un valor nulo indica fin.
+
+Ejemplo de movimiento con versión 2 y respuesta abreviada del servidor
+
+```http
+PATCH /v1/leads/4762534c-ebe5-4a3b-9280-555337a8007c/etapa
+Content-Type: application/json
+
+{"etapa":"visita","version":2,"operacion_id":"69df3f73-b4f0-4180-bddb-6f16ad488469","motivo":"Horario confirmado"}
+```
+
+```json
+{"lead":{"id":"4762534c-ebe5-4a3b-9280-555337a8007c","estado":"en_contacto","etapa":"visita","etapaVersion":3,"etapaDesde":"2026-12-18T15:00:00.000Z"}}
+```
+
+Los cambios versionados devuelven esta proyección también al reintentar la misma operación. Reutilizar un UUID con otro contenido o enviar una versión vencida devuelve 409. Tras un conflicto volver a leer antes de decidir. El servidor rechaza datos o cursores inválidos con 400, capacidades insuficientes con 403 y recursos ocultos por RLS con 404.
+
+Solo el sistema establece `con_agente`. Para devolver a `para_contactar` se exige motivo. Se puede pasar a `dormida` desde `en_seguimiento` y a `recontacto` desde `dormida` con constancia en el motivo. Una visita o negociación representa confirmación manual. Los cierres se corrigen por la ruta de cierre. La [matriz de estados](plan-crm-comercial.md) especifica la compatibilidad con los cuatro estados previos.
+
+### Seguimiento comercial y tareas
+
+`GET /v1/leads/:id` incluye `recontactoVenceAt` como instante o null. El tablero muestra `venceAt`, dando prioridad a la derivación pendiente. Para registrar un intento manual, mover de Dormida a Recontacto con responsable, versión, UUID de operación y motivo. Con automatizaciones activas, un envío humano aceptado también inicia el ciclo. Abrir un enlace, encolar o reintentar la misma operación conserva el reloj. Una entrada posterior cancela el vencimiento. La transición automática a Seguimiento requiere escritura y automatizaciones activas.
+
+| Operación | Acceso y resultado |
+| --- | --- |
+| `GET /v1/tasks?leadId=<uuid>` | Mantiene paginación y filtros. Solo cuenta vínculos visibles. Cada tarea lleva `consulta` con `leadId` y `lead.assignedTo`, o null. |
+| `POST /v1/tasks` | Admin. Agregar `leadId` opcional, `assignedToId` de un admin o del vendedor vigente y `dueDate` opcional en formato AAAA-MM-DD. |
+| `PATCH /v1/tasks/:id` | Admin puede cambiar el vínculo o quitarlo mediante `leadId: null`. El responsable puede cambiar únicamente `status`. |
+
+Para una tarea vinculada, elegir como título Coordinar visita, Realizar seguimiento, Preparar propuesta o Revisar documentación. La descripción queda vacía. El estado de la tarea es independiente de visitas, etapas y cierres.
+
+### Gestión comercial y canales
+
+Todas las escrituras requieren sesión y CSRF. El administrador accede desde Configuración → Mi inmobiliaria → Gestión comercial.
+
+| Ruta | Acceso y resultado |
+| --- | --- |
+| `GET /v1/crm/gestion` | Admin. Devuelve `version`, `reglas`, `escritura`, `zona` (desplazamiento UTC en horas), `ejemplo` y las últimas cinco revisiones. |
+| `POST /v1/crm/gestion/ejemplo` | Admin. Recibe el objeto de reglas y proyecta los vencimientos desde el momento actual sin guardar. |
+| `PUT /v1/crm/gestion` | Admin. Recibe `{version, reglas}` y devuelve la nueva versión. Ante 409 releer y revisar cambios. |
+| `GET /v1/crm/avisos/equipo` | Admin. Mapa de canales por ID de usuario elegible. |
+| `PUT /v1/crm/avisos/equipo/:id` | Admin. Reemplaza los canales habilitados para un administrador o vendedor activo de su inmobiliaria. |
+| `GET /v1/crm/avisos/mios` | Admin o vendedor. Devuelve `equipo` y `personal`. |
+| `PUT /v1/crm/avisos/mios` | Admin o vendedor. Reemplaza las preferencias propias. |
+
+El objeto de reglas contiene `diasCierres` (1 a 365), `automatizaciones`, `avisos` y cinco reglas. Cada una lleva `activa`, `plazo`, `dias` (0 domingo a 6 sábado), `desde` y `hasta` en minutos desde medianoche, con fin exclusivo. El horario de atención se interpreta en la zona de la instalación. La asignación conserva su funcionamiento independiente. Los avisos de seguimiento requieren escritura y automatizaciones activas.
+
+| Regla | Plazo inicial | Unidad |
+| --- | --- | --- |
+| `asignacion` | `HANDOFF_TIMEOUT_MIN` | Minutos hábiles |
+| `avance` | 24 | Horas hábiles |
+| `silencio` | 7 | Días corridos |
+| `sin_respuesta` | 24 | Horas hábiles |
+| `respuesta` | 0 | Sin demora dentro del horario de aviso |
+
+Los avisos vencidos fuera de horario esperan el próximo turno habilitado. Las ediciones de calendario se aplican a ciclos nuevos. Desactivar cancela los avisos pendientes de la regla. La reactivación no reconstruye ciclos.
+
+Los canales son un objeto con las claves `nueva`, `asignacion`, `derivacion`, `avance`, `silencio`, `sin_respuesta` y `respuesta`. Cada valor contiene los booleanos `push` y `email`. El correo de alta pública se dirige al responsable o, si falta, a los administradores. El de asignación corresponde a una derivación de Martina. El resto de los correos comienza deshabilitado. El push requiere además preferencia global y dispositivo registrado.
 
 ### Analíticas comerciales (MVP)
 
 Los indicadores del MVP son de solo lectura y exclusivos para administradores.
-Miden una **cohorte de leads creados dentro del período**, observada en su estado
-actual; no representan la fecha histórica en la que un lead cambió de etapa.
+Los indicadores originales miden una **cohorte de leads creados dentro del período** observada en su estado actual.
 Los chats web de prueba (`canal=web` con `canal_ref`) se excluyen.
 
 Filtros comunes: `from`, `to` (`AAAA-MM-DD`, máximo 366 días), `timezone`
@@ -135,6 +226,13 @@ Sin fechas se usan los últimos 30 días según `America/Argentina/Tucuman`.
 |---|---|---|---|
 | GET | `/analytics/overview` | admin | KPIs de altas, toma, estado actual, conversaciones de Sofía, handoffs e inventario disponible |
 | GET | `/analytics/leads` | admin | Volumen diario, distribuciones, asignación, origen de toma, mediana/P90 y pendientes por antigüedad |
+
+El bloque `comercial` de `GET /v1/analytics/leads` conserva los filtros, excluye pruebas, importaciones y fechas estimadas, y no modifica la toma ni la primera respuesta.
+
+- `consultas`, `pendientes` (Para contactar) y `visitas` cuentan consultas únicas de la cohorte. Una visita se confirma por etapa manual o avance de visita agendada o realizada.
+- `etapas` informa la mediana de minutos de cada etapa completada. Omite etapas abiertas y correcciones sin transición.
+- `recuperacion` expresa el porcentaje de ciclos resueltos de recontacto cuya salida fue una respuesta entrante. Se incluyen `recuperados` y `resueltos`.
+- `cierres` agrupa por canal y vendedor. Se usa la fecha del primer cierre dentro del filtro temporal, independientemente del ingreso. Cada consulta cuenta una sola vez y aporta su resultado vigente. `exito` es el porcentaje de `ganadas` sobre `total`. Ambas tasas son null sin denominador.
 
 ## 9. Export (info pública para sitios y plataformas de clientes)
 

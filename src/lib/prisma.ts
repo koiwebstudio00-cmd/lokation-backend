@@ -36,7 +36,9 @@ let _prisma: PrismaClient | null = null;
  * explícitas y justificadas — regla 2 de CLAUDE.md). Todo lo demás usa runWithContext.
  */
 export function getPrisma(): PrismaClient {
-  _prisma ??= new PrismaClient();
+  _prisma ??= new PrismaClient({
+    log: process.env.CRM_MEDIR_SQL === "1" ? [{ level: "query", emit: "event" }] : []
+  });
   return _prisma;
 }
 
@@ -48,7 +50,7 @@ export function getPrisma(): PrismaClient {
 export async function runWithContext<T>(
   ctx: RlsContext,
   fn: (tx: Tx) => Promise<T>,
-  options?: { maxWait?: number; timeout?: number }
+  options?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel }
 ): Promise<T> {
   return getPrisma().$transaction(async (tx: Tx) => {
     await tx.$executeRaw`

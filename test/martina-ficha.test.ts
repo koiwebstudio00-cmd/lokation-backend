@@ -1,3 +1,4 @@
+import { operar } from "../scripts/operacion-crm.js";
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { buildTestApp } from "./http-app.js";
@@ -46,6 +47,95 @@ describe.runIf(DB_AVAILABLE)("Ficha comercial de Martina", () => {
       { rol: "lead", contenido: "Puedo llegar a 95000", provider_message_id: "entrada-2", meta: { turn_id: turno } },
       { rol: "lead", contenido: "La zona ya me da igual", provider_message_id: "entrada-3", meta: { turn_id: turno } }
     ] }).expect(201);
+  });
+
+  it("protege una corrección, conserva evidencia posterior y permite liberar sin inventar mensajes", async () => {
+    const ruta = "/v1/leads/" + lead + "/ficha";
+    const admin = await sesion(a.admin.email);
+    const vendedor = await sesion(a.agente.email);
+    const otro = await sesion(b.admin.email);
+    const cuerpo = {campo:"presupuesto_max",accion:"corregir",valor:91000,motivo:"Llamada",version:0};
+    const editar = (s: typeof admin, body:object) => s.browser.patch(ruta).set("x-csrf-token",s.csrf).send(body);
+    await editar(admin,cuerpo).expect(403);
+    await adminDb().tenant.update({where:{id:a.tenant.id},data:{crmFichaEditable:true,crmLectura:true}});
+    await editar(otro,cuerpo).expect(404);
+    await editar(vendedor,cuerpo).expect(404);
+    await editar(admin,{...cuerpo,campo:"estado"}).expect(400);
+    await editar(admin,{...cuerpo,busqueda_id:b.tenant.id}).expect(404);
+    await guardar([cambio("presupuesto_max",90000,"90000"),cambio("moneda","USD","USD"),
+      cambio("operacion","comprar","Busco casa")]).expect(200);
+    const respuestas = await Promise.all([editar(admin,cuerpo),editar(admin,cuerpo)]);
+    expect(respuestas.map(r=>r.status).sort()).toEqual([200,409]);
+    const respuesta = await guardar([cambio("presupuesto_max",95000,"95000","entrada-2"),
+      cambio("zonas",null,"La zona ya me da igual","entrada-3")]).expect(200);
+    expect(respuesta.body.ficha.presupuesto_max).toBe(91000);
+    const rapida = (await admin.browser.get(ruta+"/rapida").expect(200)).body;
+    expect(rapida.datos.presupuesto_max).toBe(91000);
+    expect(rapida.fuentes.presupuesto_max).toMatchObject({origen:"Equipo",actor:a.admin.nombre,motivo:"Llamada"});
+    expect(rapida.falta).not.toContain("zonas");
+    const detalle = (await admin.browser.get(ruta).expect(200)).body;
+    expect(detalle.rapida).toEqual(rapida);
+    expect(detalle.historial).toHaveLength(5);
+    expect(detalle.ediciones).toHaveLength(1);
+    await operar(adminDb(),a.tenant.id,"revertir");
+    const clasica=(await admin.browser.get(ruta+"/rapida").expect(200)).body;
+    expect(clasica.editable).toBe(false);
+    expect(clasica.datos.presupuesto_max).toBe(91000);
+    await editar(admin,{...cuerpo,version:1}).expect(403);
+    await operar(adminDb(),a.tenant.id,"lectura");
+    await operar(adminDb(),a.tenant.id,"edicion");
+    const principal = () => adminDb().martinaBusqueda.findFirstOrThrow({where:{leadId:lead,principal:true}});
+    expect((await principal()).criterios).toMatchObject({presupuesto_max:91000});
+    await editar(admin,{...cuerpo,accion:"liberar",valor:null,version:1}).expect(200);
+    expect((await principal()).criterios).toMatchObject({presupuesto_max:95000});
+    const libre = (await admin.browser.get(ruta).expect(200)).body;
+    expect(libre.actual.presupuesto_max).toBe(95000);
+    expect(libre.rapida.fuentes.presupuesto_max).toMatchObject({origen:"Interesado",cita:"95000"});
+    expect(libre.ediciones).toHaveLength(2);
+    expect(await runWithContext({rol:"admin",tenantId:b.tenant.id,userId:b.admin.id},tx =>
+      tx.leadFichaEdicion.count({where:{leadId:lead}}))).toBe(0);
+    await expect(runWithContext({rol:"agent",tenantId:a.tenant.id},tx =>
+      tx.leadFichaEdicion.create({data:{tenantId:a.tenant.id,leadId:lead,actorId:a.admin.id,
+        campo:"urgencia",accion:"corregir",valor:"Alta",version:3,motivo:"No autorizado"}}))).rejects.toThrow();
+  });
+
+  it("separa búsquedas, temperatura, compromiso y aportes sin hilo", async () => {
+    const tenantId = a.tenant.id;
+    await adminDb().tenant.update({where:{id:tenantId},data:{crmFichaEditable:true,crmLectura:true}});
+    await adminDb().lead.update({where:{id:lead},data:{assignedTo:a.agente.id}});
+    const admin = await sesion(a.admin.email);
+    const vendedor = await sesion(a.agente.email);
+    const ruta = "/v1/leads/" + lead + "/ficha";
+    const editor = (url:string, body:object) => vendedor.browser.patch(url).set("x-csrf-token",vendedor.csrf)
+      .send({motivo:"Confirmado por teléfono",accion:"corregir",version:0,...body});
+    await guardar([cambio("moneda","USD","USD"),cambio("presupuesto_max",90000,"90000"),
+      cambio("operacion","comprar","Busco casa")]).expect(200);
+    await adminDb().conversation.update({where:{id:hilo},data:{vendedorId:a.agente.id,estado:"humano"}});
+    const extra = await adminDb().martinaBusqueda.create({data:{tenantId,leadId:lead,conversationId:hilo,nombre:"Alquiler",
+      criterios:{operacion:"alquilar",moneda:"ARS",presupuesto_max:600000},siguientePaso:"Visitar",fechaPaso:new Date("2026-12-20")}});
+    await editor(ruta,{busqueda_id:extra.id,campo:"presupuesto_max",valor:650000}).expect(200);
+    await editor(ruta,{campo:"temperatura",valor:"caliente",version:1}).expect(200);
+    const rapida = (await admin.browser.get(ruta+"/rapida").query({busqueda_id:extra.id}).expect(200)).body;
+    expect(rapida).toMatchObject({datos:{moneda:"ARS",presupuesto_max:650000,temperatura:"caliente"},paso:"Visitar",fecha:"2026-12-20"});
+    expect((await admin.browser.get(ruta).expect(200)).body.rapida.datos).toMatchObject({moneda:"USD",presupuesto_max:90000});
+    const tablero = await admin.browser.get("/v1/leads/pipeline?temperatura=caliente").expect(200);
+    expect(tablero.body.columnas.flatMap((c:{tarjetas:unknown[]})=>c.tarjetas)).toContainEqual(
+      expect.objectContaining({id:lead,temperatura:"caliente",presupuestoMax:90000,otrasBusquedas:1}));
+    const busquedas = "/v1/leads/"+lead+"/busquedas";
+    await vendedor.browser.patch(busquedas+"/"+extra.id).set("x-csrf-token",vendedor.csrf)
+      .send({siguiente_paso:"Enviar ubicación"}).expect(204);
+    await editor(ruta,{campo:"temperatura",valor:null,version:2}).expect(200);
+    await editor(ruta,{campo:"presupuesto_max",accion:"liberar",busqueda_id:extra.id,version:3}).expect(200);
+    const recuperada = (await vendedor.browser.get(ruta+"/rapida").query({busqueda_id:extra.id}).expect(200)).body;
+    expect(recuperada).toMatchObject({datos:{presupuesto_max:600000,moneda:"ARS"},paso:"Enviar ubicación"});
+    expect((await admin.browser.get(ruta+"/rapida").expect(200)).body.datos.temperatura).toBeNull();
+    const manual = await adminDb().lead.create({data:{tenantId,nombre:"Ana",canal:"manual",mensaje:"Consulta",assignedTo:a.agente.id}});
+    const url = "/v1/leads/"+manual.id+"/ficha";
+    await editor(url,{campo:"operacion",valor:"tasar"}).expect(200);
+    const sinChat = (await vendedor.browser.get(url+"/rapida").expect(200)).body;
+    expect(sinChat.datos).toMatchObject({nombre:"Ana",operacion:"tasar"});
+    expect(sinChat.falta).not.toContain("presupuesto_max");
+    expect(sinChat.conversacion_id).toBeNull();
   });
 
   it("conserva las correcciones y su evidencia, y entrega el resumen al vendedor una vez", async () => {

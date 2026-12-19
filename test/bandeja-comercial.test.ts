@@ -1,3 +1,4 @@
+import { operar } from "../scripts/operacion-crm.js";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
@@ -54,7 +55,79 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
       vendedorId: equipo.agente.id, motivo: "visita", venceAt: new Date(Date.now() + 900000) } })).id;
   });
 
+  it("pagina actividad sin mezclar chats, sin tomar ni enviar notas y sin IA", async () => {
+    const usuario = await sesion(equipo.agente.email);
+    const url = "/v1/leads/" + lead + "/hilo";
+    const tenantId = equipo.tenant.id;
+    const oculto = await db().conversation.create({ data: { tenantId, leadId: lead, canal: "instagram",
+      canalRef: "otro-chat", vendedorId: par.id, updatedAt: new Date(0) } });
+    await db().conversationMessage.create({ data: { tenantId, conversationId: oculto.id, rol: "lead", contenido: "Otro chat" } });
+    const fecha = new Date();
+    await db().conversationMessage.createMany({ data: Array.from({ length: 5 }, (_, i) => ({
+      tenantId, conversationId: hilo, rol: "lead" as const, contenido: "M" + i, createdAt: fecha
+    })) });
+    await db().martinaAvance.create({ data: { tenantId, conversationId: hilo, actorId: equipo.agente.id,
+      id: randomUUID(), etapa: "visita_agendada", nota: "Sábado" } });
+    await usuario.post("/v1/leads/" + lead + "/notes").send({ nota: "Privada" }).expect(201);
+    const filas: { id: string; fecha: string; datos: { tipo: string; contenido: string } }[] = [];
+    let cursor: string | null = null;
+    do {
+      const { body: pagina } = await usuario.browser.get(url).query({ limit: 2, ...(cursor && { cursor }) }).expect(200);
+      expect(pagina.conversacion).toMatchObject({ id: hilo, asignacion_id: asignacion, salida_activa: true });
+      filas.unshift(...pagina.data);
+      cursor = pagina.siguiente;
+      expect(filas.length).toBeLessThan(15);
+    } while (cursor);
+    expect(filas.map(f => f.fecha)).toEqual(filas.map(f => f.fecha).sort());
+    expect(filas.filter(f => f.datos.tipo === "mensaje").map(f => f.datos.contenido))
+      .toEqual(["Quiero información", "M0", "M1", "M2", "M3", "M4"]);
+    expect(filas.map(f => f.datos.tipo)).toEqual(expect.arrayContaining(["nota", "avance", "pase"]));
+    expect(new Set(filas.map(f => f.id)).size).toEqual(filas.length);
+    expect((await db().lead.findUniqueOrThrow({ where: { id: lead } })).tomadoAt).toBeNull();
+    expect(await db().conversationMessage.count({ where: { contenido: "Privada" } })).toBe(0);
+    await usuario.browser.get(url + "?cursor=mal").expect(400);
+    for (const u of [par, otro.admin]) await (await sesion(u.email)).browser.get(url).expect(404);
+    await db().channelAccount.update({ where: { id: cuenta }, data: { estado: "desconectada" } });
+    expect((await usuario.browser.get(url).expect(200)).body.conversacion.salida_activa).toBe(false);
+    await usuario.post(ruta()).send({ asignacion_id: asignacion, contenido: "Prueba", operacion_id: randomUUID() }).expect(409);
+  });
+
+  it("no inicia recontacto al encolar, lo inicia al aceptar y lo cancela al responder por el canal", async () => {
+    const tenantId = equipo.tenant.id;
+    await db().tenant.update({where:{id:tenantId},data:{crmLectura:true,crmEscritura:true,crmAutomatizaciones:true,crmAvisos:true}});
+    const usuario = await sesion(equipo.agente.email);
+    const actual = () => db().lead.findUniqueOrThrow({where:{id:lead}});
+    const enviar = () => usuario.post(ruta()).send({contenido:"¿Coordinamos?",operacion_id:randomUUID(),
+      asignacion_id:asignacion}).expect(202);
+    const salida = vi.fn(async () => ({id:randomUUID()}));
+    await enviar();
+    await despacharRespuesta(salida);
+    expect((await actual()).etapa).toBe("en_seguimiento");
+    await db().lead.update({where:{id:lead},data:{etapa:"dormida"}});
+    await enviar();
+    expect(await actual()).toMatchObject({etapa:"dormida",recontactoVenceAt:null});
+    await despacharRespuesta(salida);
+    expect(await actual()).toMatchObject({etapa:"recontacto",recontactoVenceAt:expect.any(Date)});
+    await evento("message.received","vuelve","Sí, el lunes");
+    await ingresarPendientes(new Set([tenantId]));
+    expect(await actual()).toMatchObject({etapa:"en_seguimiento",recontactoVenceAt:null});
+    const pendientes = () => db().$queryRaw`SELECT regla FROM crm_plazos WHERE lead_id=${lead}::uuid AND estado='pendiente'`;
+    expect(await pendientes()).toEqual([{regla:"respuesta"}]);
+    await enviar();
+    await despacharRespuesta(salida);
+    await evento("message.received","vuelve-otra-vez","Gracias");
+    await ingresarPendientes(new Set([tenantId]));
+    expect(await pendientes()).toEqual([{regla:"respuesta"}]);
+    const historial=await db().leadMovimiento.count({where:{leadId:lead}});
+    await operar(db(),tenantId,"revertir");
+    expect(await pendientes()).toEqual([]);
+    expect(await db().leadMovimiento.count({where:{leadId:lead}})).toBe(historial);
+    expect(await db().conversationMessage.count({where:{conversationId:hilo,estadoEnvio:"aceptado"}})).toBe(3);
+    expect(salida).toHaveBeenCalledTimes(3);
+  });
+
   it("registra con Martina pausada, toma al responder y conserva la autoría y los acuses", async () => {
+    await db().tenant.update({ where: { id: equipo.tenant.id }, data: { crmLectura: true, crmEscritura: true } });
     const usuarios = await Promise.all([equipo.agente, par, otro.agente, equipo.admin].map(u => sesion(u.email)));
     const [titular, vecino, externo, admin] = usuarios;
     const operacion = { contenido: "Coordinamos por acá", operacion_id: randomUUID(), asignacion_id: asignacion };
@@ -77,12 +150,14 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
     const respuestas = await Promise.all([0,1].map(() => titular!.post(ruta()).send(operacion).expect(202)));
     expect(respuestas[0]!.body.id).toBe(respuestas[1]!.body.id);
     expect(await db().handoff.findUniqueOrThrow({ where: { id: asignacion } })).toMatchObject({ resultado: "tomado" });
-    expect(await db().lead.findUniqueOrThrow({ where: { id: lead } })).toMatchObject({ tomadoPor: equipo.agente.id });
+    expect(await db().lead.findUniqueOrThrow({ where: { id: lead } })).toMatchObject({ tomadoPor: equipo.agente.id, etapa: "para_contactar" });
     await admin!.post(`/v1/conversations/${hilo}/release`).expect(409);
     const send = vi.fn(async () => ({ id: "salida-1" }));
     expect(await despacharRespuesta(send)).toBe(true);
     expect(await despacharRespuesta(send)).toBe(false);
     expect(send).toHaveBeenCalledTimes(1);
+    expect(await db().lead.findUniqueOrThrow({ where: { id: lead } })).toMatchObject({ etapa: "en_seguimiento" });
+    expect(await db().leadStatusHistory.count({ where: { leadId: lead, toState: "en_contacto" } })).toBe(1);
     expect(send).toHaveBeenCalledWith({ accountId: account, providerConversationId: thread,
       content: operacion.contenido, idempotencyKey: operacion.operacion_id });
     for (const tipo of ["message.read","message.delivered"]) {

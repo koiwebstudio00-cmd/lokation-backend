@@ -49,9 +49,17 @@ export async function processPushOnce(opts: { now?: Date; enviar?: Enviar } = {}
     if (count === 0) continue;
     const mio = { id: p.id, estado: "enviando", reclamadoAt: reclamo };
 
+    // Revalidar la audiencia después del reclamo, también en cada reintento.
+    const [permiso] = await runWithContext(WORKER_CTX, tx=>tx.$queryRaw<{ok:boolean}[]>`
+      SELECT crm_push_vigente(${p.id}::uuid) AS ok`);
+    if (!permiso?.ok) {
+      await runWithContext(WORKER_CTX,tx=>tx.pushSaliente.updateMany({ where:mio,
+        data:{estado:"fallido",error:"Aviso sin vigencia"} }));
+      continue;
+    }
     const dispositivos = await runWithContext(WORKER_CTX, (tx) =>
       tx.pushSubscription.findMany({
-        where: { userId: p.userId },
+        where: { userId: p.userId, tenantId: p.tenantId },
         select: { id: true, endpoint: true, p256dh: true, auth: true }
       })
     );

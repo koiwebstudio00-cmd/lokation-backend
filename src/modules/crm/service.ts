@@ -1,13 +1,18 @@
+import { medirOperacion } from "./telemetria.js";
+import { programarContacto } from "./seguimiento.js";
+import { filtroTemperatura, leadWhere, type LeadFilters } from "./filters.js";
+import { bloquearChatsDelCanal, bloquearConsulta, preparar, resultado, validarMovimiento,
+  type Cambio, type Operacion } from "./movimientos.js";
 import { Prisma } from "@prisma/client";
 import { emitEvent } from "../../lib/events.js";
 import { ApiError } from "../../lib/errors.js";
 import { vencimientoDeDerivacion } from "../../lib/horario.js";
-import { sendMail } from "../../lib/mailer.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import * as assignment from "./assignment.repo.js";
 import * as repo from "./repo.js";
 import { reaccionesDelLead } from "../agent/reacciones.js";
+import { resumenFicha } from "./ficha.js";
 import { fichaVigente } from "../agent/ficha.js";
 import { compartidasDelLead } from "../agent/propiedades-compartidas.js";
 
@@ -53,35 +58,6 @@ function leadPayload(l: {
   };
 }
 
-// Destinatarios del aviso: el vendedor asignado o, si no hay, los admins del
-// tenant. Query rapida; se resuelve DENTRO de la transaccion.
-function leadRecipients(tx: Tx, tenantId: string, assignedTo: string | null) {
-  return assignedTo
-    ? tx.user.findMany({ where: { id: assignedTo }, select: { email: true } })
-    : tx.user.findMany({
-        where: { tenantId, rol: "admin", estado: "activo" },
-        select: { email: true }
-      });
-}
-
-// Envio del aviso por email. Va SIEMPRE fuera de la transaccion: el SMTP
-// (Resend) puede tardar varios segundos (handshake en frio) y, dentro de la tx
-// interactiva de Prisma (timeout 5s), eso la hace expirar (P2028) y se pierde el
-// lead aunque el mail salga. sendMail traga sus errores, asi que un fallo de mail
-// no frena el alta.
-async function sendLeadEmails(
-  recipients: { email: string }[],
-  lead: { nombre: string; mensaje: string; telefono: string | null; email: string | null }
-) {
-  for (const r of recipients) {
-    await sendMail({
-      to: r.email,
-      subject: `Nueva consulta de ${lead.nombre}`,
-      text: `Recibiste una consulta nueva.\n\nNombre: ${lead.nombre}\nEmail: ${lead.email ?? "-"}\nTeléfono: ${lead.telefono ?? "-"}\n\n${lead.mensaje}`
-    });
-  }
-}
-
 /** Alta pública desde formulario web (por slug del tenant). */
 export async function createPublicLead(
   tenantSlug: string,
@@ -102,10 +78,8 @@ export async function createPublicLead(
     throw new ApiError("NOT_FOUND", "El recurso no existe.");
   }
 
-  // Contexto con tenant fijado: el outbox (emit_event) matchea los endpoints
-  // del tenant, y RLS opera con tenant correcto. El email queda FUERA de la tx
-  // (ver sendLeadEmails): adentro solo trabajo de BD, rapido.
-  const { lead, recipients } = await runWithContext(
+  // El trigger de la campana encola el correo en la misma transacción.
+  const lead = await runWithContext(
     { rol: "auth", tenantId: tenant.id },
     async (tx) => {
       // Si viene con propiedad, debe ser del tenant; se asigna al agente creador.
@@ -123,7 +97,7 @@ export async function createPublicLead(
       } else {
         // Las consultas generales comparten el mismo turno que los handoffs del
         // agente. Si no hay vendedores disponibles, el lead se crea igual y el
-        // aviso cae en los admins mediante leadRecipients.
+        // aviso cae en los administradores.
         await assignment.syncActiveSellers(tx, tenant.id);
         assignedTo = await assignment.chooseSeller(tx, tenant.id);
         if (assignedTo) await assignment.markAssigned(tx, assignedTo);
@@ -143,29 +117,11 @@ export async function createPublicLead(
       });
 
       await emitEvent(tx, "lead.created", leadPayload(lead));
-      const recipients = await leadRecipients(tx, tenant.id, assignedTo);
-      return { lead, recipients };
+      return lead;
     }
   );
 
-  // Fuera de la transaccion: no bloquea el commit ni arriesga el timeout de 5s.
-  await sendLeadEmails(recipients, lead);
   return { id: lead.id };
-}
-
-export interface LeadFilters {
-  estado?: "nueva" | "en_contacto" | "ganada" | "perdida";
-  canal?: "web" | "whatsapp" | "instagram" | "messenger" | "manual";
-  clasificacion?: "potencial" | "fantasma";
-  assignedTo?: string;
-  propertyId?: string;
-  q?: string;
-  sinTomar?: boolean;
-  /** true = solo leads con una derivación de Agente IA todavía sin tomar. */
-  atencion?: boolean;
-  excluirAgenteWeb?: boolean;
-  page: number;
-  limit: number;
 }
 
 const derivacionSelect = {
@@ -174,39 +130,7 @@ const derivacionSelect = {
 
 export async function listLeads(auth: AccessClaims, f: LeadFilters) {
   return runWithContext(ctxOf(auth), async (tx) => {
-    const where: Prisma.LeadWhereInput = {
-      ...(f.estado ? { estado: f.estado } : {}),
-      ...(f.canal ? { canal: f.canal } : {}),
-      ...(f.clasificacion ? { clasificacion: f.clasificacion } : {}),
-      ...(f.assignedTo ? { assignedTo: f.assignedTo } : {}),
-      ...(f.propertyId ? { propertyId: f.propertyId } : {}),
-      ...(f.sinTomar === true
-        ? { tomadoAt: null }
-        : f.sinTomar === false
-          ? { tomadoAt: { not: null } }
-          : {}),
-      // "Necesita atención": Agente IA derivó a un humano y el handoff sigue
-      // pendiente. Es distinto de `sinTomar`, que mira el lead y también
-      // incluye las consultas de la web (que no tienen derivación).
-      ...(f.atencion === true
-        ? { conversations: { some: { handoffs: { some: { resultado: "pendiente" } } } } }
-        : {}),
-      // Separacion agente/consultas: el panel esconde las conversaciones del
-      // agente web (canal "web" con canal_ref seteado). El formulario deja
-      // canal_ref en null, asi que las consultas reales quedan.
-      ...(f.excluirAgenteWeb
-        ? { NOT: { canal: "web", canalRef: { not: null }, conversations:{none:{channelAccountId:{not:null}}} } }
-        : {}),
-      ...(f.q
-        ? {
-            OR: [
-              { nombre: { contains: f.q, mode: "insensitive" as const } },
-              { email: { contains: f.q, mode: "insensitive" as const } },
-              { telefono: { contains: f.q, mode: "insensitive" as const } }
-            ]
-          }
-        : {})
-    };
+    const where = { ...leadWhere(f), ...await filtroTemperatura(tx, f.temperatura) };
     const [data, total] = await Promise.all([
       tx.lead.findMany({
         where,
@@ -287,7 +211,7 @@ export async function createManualLead(
   });
 }
 
-export async function getLead(auth: AccessClaims, id: string) {
+export async function getLead(auth: AccessClaims, id: string, incluirNotas = true) {
   return runWithContext(ctxOf(auth), async (tx) => {
     const lead = await tx.lead.findUnique({
       where: { id },
@@ -295,7 +219,7 @@ export async function getLead(auth: AccessClaims, id: string) {
         property: { select: { id: true, titulo: true, operacion: true, precio: true } },
         assignee: { select: { id: true, nombre: true } },
         takenBy: { select: { id: true, nombre: true } },
-        notes: {
+        notes: incluirNotas && {
           orderBy: { createdAt: "desc" },
           include: { user: { select: { id: true, nombre: true } } }
         },
@@ -326,14 +250,15 @@ export async function getLead(auth: AccessClaims, id: string) {
   });
 }
 
-export async function fichaDelLead(auth: AccessClaims, id: string, cursor?: string, cursorPropiedades?: string, cursorReacciones?: string) {
+export async function fichaDelLead(auth: AccessClaims, id: string, cursor?: string, cursorPropiedades?: string, cursorReacciones?: string, seleccion?: string, equipo?: number) {
   const tenantId = auth.tenantId!;
   return runWithContext(ctxOf(auth), async tx => {
-    const lead = await tx.lead.findFirst({
-      where: { id, tenantId, ...(auth.rol === "agente" ? { assignedTo: auth.userId } : {}) },
-      select: { id: true }
+    const rapida = await resumenFicha(tx,auth,id,seleccion);
+    const ediciones = await tx.leadFichaEdicion.findMany({
+      where:{tenantId,leadId:id,...(equipo && {version:{lt:equipo}})},
+      orderBy:{version:"desc"},take:51,
+      include:{actor:{select:{nombre:true}},busqueda:{select:{nombre:true}}}
     });
-    if (!lead) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     const [mensaje, campo] = cursor?.split(":") ?? [];
     const [actual, propiedades, reacciones, filas] = await Promise.all([
       fichaVigente(tx, tenantId, id),
@@ -352,14 +277,10 @@ export async function fichaDelLead(auth: AccessClaims, id: string, cursor?: stri
       conversacion_id: fila.mensaje.conversationId, fecha: fila.mensaje.createdAt,
       campo: fila.campo, valor: fila.valor, cita: fila.cita }));
     const ultima = historial.at(-1);
-    return { actual, propiedades_compartidas: propiedades, reacciones_propiedades: reacciones, historial,
+    return { actual: seleccion ? rapida.datos : actual, rapida, ediciones:ediciones.slice(0,50),
+      siguiente_equipo: ediciones.length > 50 ? ediciones[49]!.version : null, propiedades_compartidas: propiedades, reacciones_propiedades: reacciones, historial,
       siguiente: filas.length > 50 && ultima ? `${ultima.mensaje_id}:${ultima.campo}` : null };
-  });
-}
-
-async function bloquearChatsDelCanal(tx: Tx, leadId: string) {
-  await tx.$queryRaw`SELECT id FROM conversations WHERE lead_id=${leadId}::uuid
-    AND channel_account_id IS NOT NULL AND estado <> 'cerrada' ORDER BY id FOR UPDATE`;
+  },{isolationLevel:"RepeatableRead"});
 }
 
 /**
@@ -433,22 +354,20 @@ export async function updateLead(
   }
 ) {
   return runWithContext(ctxOf(auth), async (tx) => {
-    if (data.assignedTo !== undefined || data.clasificacion === "fantasma") await bloquearChatsDelCanal(tx, id);
     if (data.assignedTo !== undefined && auth.rol !== "admin") {
       throw new ApiError("FORBIDDEN", "Solo un admin puede reasignar consultas.");
     }
-    const current = await tx.lead.findUnique({ where: { id } });
-    if (!current) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    if (auth.rol === "agente" && current.assignedTo !== auth.userId) {
-      throw new ApiError("FORBIDDEN", "La consulta no está asignada a tu usuario.");
-    }
+    const current = await bloquearConsulta(tx, auth, id);
     if (data.estado === "ganada" || data.estado === "perdida") {
       throw new ApiError("VALIDATION_ERROR", "Para cerrar la consulta, indicá el resultado y sus detalles.");
     }
     if (data.assignedTo !== undefined && data.assignedTo !== current.assignedTo &&
         await tx.conversation.count({ where: { leadId: id, channelAccountId: { not: null }, estado: { not: "cerrada" } } }))
       throw new ApiError("CONFLICT", "La asignación de este chat se gestiona en la derivación.");
-    const { count } = await tx.lead.updateMany({ where: { id, estado: current.estado }, data });
+    const saleDelBot = data.clasificacion === "fantasma" && current.etapa === "con_agente" &&
+      (!data.estado || data.estado === "nueva");
+    const { count } = await tx.lead.updateMany({ where: { id, estado: current.estado },
+      data: { ...data, ...(saleDelBot && { etapa: "para_contactar" }) } });
     if (count === 0) throw new ApiError("CONFLICT", "La consulta cambió mientras la editabas. Actualizá la página.");
     if (data.estado && data.estado !== current.estado) {
       await tx.leadStatusHistory.create({ data: {
@@ -472,14 +391,47 @@ export type CloseLeadInput =
   | { resultado: "ganada"; operacion: "venta" | "alquiler"; nota?: string }
   | { resultado: "perdida"; motivo: "no_califica" | "sin_respuesta" | "sin_interes" | "presupuesto" | "eligio_otra" | "otro"; nota?: string };
 
-export async function closeLead(auth: AccessClaims, id: string, input: CloseLeadInput) {
-  return runWithContext(ctxOf(auth), async (tx) => {
-    await bloquearChatsDelCanal(tx, id);
-    const current = await tx.lead.findUnique({ where: { id } });
-    if (!current) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    if (auth.rol === "agente" && current.assignedTo !== auth.userId) {
-      throw new ApiError("FORBIDDEN", "La consulta no está asignada a tu usuario.");
+// Una clave reutilizada por otro vendedor puede quedar oculta por RLS.
+// La restricción única sigue siendo la última garantía en ese caso.
+function conflictoOperacion(error: unknown): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" &&
+      String(error.meta?.target).includes("operacion_id")) {
+    throw new ApiError("CONFLICT", "La operación corresponde a otros datos.");
+  }
+  throw error;
+}
+
+export async function moverEtapa(auth: AccessClaims, id: string, cambio: Cambio) {
+  return medirOperacion(auth.tenantId!, "movimiento", repetida => runWithContext(ctxOf(auth), async tx => {
+    const actual = await bloquearConsulta(tx, auth, id);
+    const repetido = await preparar(tx, auth, actual, cambio, cambio.etapa, cambio.motivo);
+    if (repetido) { repetida(); return repetido; }
+    const estado = validarMovimiento(actual.etapa, cambio);
+    if (cambio.etapa === "recontacto" && !actual.assignedTo)
+      throw new ApiError("VALIDATION_ERROR", "Asigná un responsable antes de registrar el recontacto.");
+    const lead = await tx.lead.update({
+      where: { id, tenantId: actual.tenantId, etapaVersion: cambio.version },
+      data: { etapa: cambio.etapa, estado }
+    });
+    if (lead.etapa === "recontacto" || (lead.etapa === "en_seguimiento" && actual.etapa === "para_contactar")) {
+      await programarContacto(tx, lead, "manual:" + cambio.operacion_id, lead.etapaDesde);
     }
+    if (estado !== actual.estado) {
+      await tx.leadStatusHistory.create({ data: {
+        tenantId: actual.tenantId, leadId: id, actorId: auth.userId, fromState: actual.estado, toState: estado
+      } });
+    }
+    await emitEvent(tx, "lead.updated", leadPayload(lead));
+    return resultado(lead);
+  }).catch(conflictoOperacion));
+}
+
+export async function closeLead(auth: AccessClaims, id: string, input: CloseLeadInput & Partial<Operacion>) {
+  return medirOperacion(auth.tenantId!, "cierre", repetida => runWithContext(ctxOf(auth), async (tx) => {
+    const current = await bloquearConsulta(tx, auth, id);
+    const repetido = await preparar(tx, auth, current, input, input.resultado,
+      input.resultado === "ganada" ? input.operacion : input.motivo);
+    if (repetido) { repetida(); return repetido; }
     const { count } = await tx.lead.updateMany({
       where: { id, estado: current.estado }, data: { estado: input.resultado }
     });
@@ -499,8 +451,8 @@ export async function closeLead(auth: AccessClaims, id: string, input: CloseLead
     } });
     const lead = (await tx.lead.findUnique({ where: { id } }))!;
     await emitEvent(tx, "lead.updated", leadPayload(lead));
-    return lead;
-  });
+    return input.operacion_id ? resultado(lead) : lead;
+  }).catch(conflictoOperacion));
 }
 
 /** Borra la consulta (solo admin, ver policy `leads_delete`). Cascade limpia hijos. */

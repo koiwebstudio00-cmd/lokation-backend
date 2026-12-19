@@ -1,8 +1,10 @@
+import { Prisma } from "@prisma/client";
 import { Router } from "express";
 import { z } from "zod";
 import { runWithContext } from "../../lib/prisma.js";
 import { ApiError } from "../../lib/errors.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
+import { programarContacto } from "../crm/seguimiento.js";
 import { aceptarRespuesta } from "./respuestas-vendedor.js";
 import { busquedaSchema, contextoPanel, hiloDelLead, panelBusquedas, textoOferta } from "./busquedas.js";
 
@@ -33,13 +35,14 @@ oportunidadesRoutes.patch(base + "/:id", async (req, res) => {
     id = uuid.parse(req.params.id);
   const body = busquedaSchema.partial().extend({ activa: z.boolean().optional() }).strict().parse(req.body);
   await runWithContext(contextoPanel(auth), async (tx) => {
-    await hiloDelLead(tx, lead, true);
+    const chat = await hiloDelLead(tx, lead, true);
     const n =
       await tx.$executeRaw`UPDATE martina_busquedas SET activa=coalesce(${body.activa ?? null}::boolean,activa),
-      nombre=coalesce(${body.nombre ?? null},nombre), criterios=coalesce(${body.criterios ? JSON.stringify(body.criterios) : null}::jsonb,criterios),
+      nombre=coalesce(${body.nombre ?? null},nombre),
+      ${body.criterios ? Prisma.sql`criterios=${JSON.stringify(body.criterios)}::jsonb,` : Prisma.empty}
       siguiente_paso=CASE WHEN ${"siguiente_paso" in body} THEN ${body.siguiente_paso ?? null} ELSE siguiente_paso END,
       fecha_paso=CASE WHEN ${"fecha_paso" in body} THEN ${body.fecha_paso ?? null}::date ELSE fecha_paso END
-      WHERE id=${id}::uuid AND lead_id=${lead}::uuid AND (NOT principal OR ${!body.criterios})`;
+      WHERE id=${id}::uuid AND lead_id=${lead}::uuid AND conversation_id=${chat.id}::uuid AND (NOT principal OR ${!body.criterios})`;
     if (!n)
       throw new ApiError(
         "CONFLICT",
@@ -109,9 +112,10 @@ oportunidadesRoutes.post(base + "/avances", async (req, res) => {
     .strict()
     .parse(req.body);
   await runWithContext(contextoPanel(auth), async (tx) => {
-    const c = await hiloDelLead(tx, lead, true);
-    await tx.$queryRaw`SELECT id FROM conversations WHERE id=${c.id}::uuid FOR UPDATE`;
-    if (c.vendedorId !== auth.userId || c.estado !== "humano")
+    const inicial = await hiloDelLead(tx, lead, true);
+    await tx.$queryRaw`SELECT id FROM conversations WHERE id=${inicial.id}::uuid FOR UPDATE`;
+    const c = await hiloDelLead(tx,lead,true);
+    if (c.id !== inicial.id || c.vendedorId !== auth.userId || c.lead.assignedTo !== auth.userId || c.estado !== "humano")
       throw new ApiError("CONFLICT", "Tomá la consulta para registrar su avance.");
     if (b.oportunidad_id) {
       const [enviada] = await tx.$queryRaw<
@@ -121,13 +125,18 @@ oportunidadesRoutes.post(base + "/avances", async (req, res) => {
         WHERE o.id=${b.oportunidad_id}::uuid AND o.conversation_id=${c.id}::uuid AND (m.rol='agente_ia' OR m.aceptado_at IS NOT NULL) LIMIT 1`;
       if (!enviada) throw new ApiError("CONFLICT", "Elegí una oferta enviada en este chat.");
     }
-    await tx.$executeRaw`INSERT INTO martina_avances(id,tenant_id,conversation_id,actor_id,oportunidad_id,etapa,nota)
+    const creado = await tx.$executeRaw`INSERT INTO martina_avances(id,tenant_id,conversation_id,actor_id,oportunidad_id,etapa,nota)
       VALUES(${b.id}::uuid,${auth.tenantId}::uuid,${c.id}::uuid,${auth.userId}::uuid,${b.oportunidad_id ?? null}::uuid,${b.etapa},${b.nota ?? null}) ON CONFLICT DO NOTHING`;
     const [guardado] =
       (await tx.$queryRaw`SELECT id FROM martina_avances WHERE id=${b.id}::uuid AND conversation_id=${c.id}::uuid AND actor_id=${auth.userId}::uuid
       AND etapa=${b.etapa} AND nota IS NOT DISTINCT FROM ${b.nota ?? null} AND oportunidad_id IS NOT DISTINCT FROM ${b.oportunidad_id ?? null}::uuid`) as {
         id: string;
       }[];
+    if (creado && b.etapa === "contacto") {
+      await tx.$queryRaw`SELECT id FROM leads WHERE id=${lead}::uuid FOR UPDATE`;
+      const actual = await tx.lead.findUniqueOrThrow({ where: { id: lead } });
+      if (actual.etapa === "en_seguimiento") await programarContacto(tx, actual, "avance:" + b.id, new Date());
+    }
     if (!guardado) throw new ApiError("CONFLICT", "La operación pertenece a otro avance.");
   });
   res.status(201).json({ id: b.id });

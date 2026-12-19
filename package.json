@@ -20,6 +20,10 @@
     "db:generate": "prisma generate",
     "test:prepare": "tsx scripts/migrate-test.ts",
     "pilot:openai": "node --import tsx scripts/pilot-openai.mjs",
+    "crm:ensayo": "tsx scripts/ensayo-crm.ts",
+    "crm:piloto": "tsx scripts/piloto-crm.ts",
+    "crm:medir": "tsx scripts/medir-crm.ts",
+    "crm:conciliar": "tsx scripts/conciliar-crm.ts",
     "seed": "tsx prisma/seed.ts",
     "seed:verify": "tsx scripts/verify-demo.ts",
     "seed:inmobiliaria-demo": "tsx scripts/seed-inmobiliaria-demo.ts",
@@ -30,6 +34,7 @@
     "seed:community": "tsx scripts/seed-community.ts",
     "seed:clients": "tsx scripts/seed-clients.ts",
     "martina:conciliar": "tsx scripts/conciliar-martina.ts",
+    "test:pipeline:e2e": "node --import tsx scripts/prueba-pipeline.mjs",
     "test:bandeja:e2e": "node --import tsx scripts/prueba-bandeja.mjs"
   },
   "dependencies": {

@@ -1,6 +1,7 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildTestApp } from "./http-app.js";
+import { rentalDay } from "../src/modules/rentals/billing.worker.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
@@ -111,7 +112,8 @@ describe.runIf(DB_AVAILABLE)("Borradores de contrato de alquiler", () => {
 
   it("edita, activa y finaliza con historial sin permitir dos vigentes en la misma propiedad", async () => {
     // Termina en 20 días: finalizar solo se admite desde 30 días antes del fin (B-1).
-    const endSoon = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+    const today = rentalDay();
+    const endSoon = new Date(Date.parse(today) + 20 * 86_400_000).toISOString().slice(0, 10);
     const edited = await adminA.patch(`/v1/rental-contracts/${contractId}`).set("x-csrf-token", csrfA)
       .send({ start_date: "2026-01-01", end_date: endSoon, monthly_rent: "450000.25" });
     expect(edited.status).toBe(200);
@@ -136,12 +138,12 @@ describe.runIf(DB_AVAILABLE)("Borradores de contrato de alquiler", () => {
     expect(duplicate.status).toBe(409);
 
     const finished = await adminA.post(`/v1/rental-contracts/${contractId}/finish`)
-      .set("x-csrf-token", csrfA).send({ note: "Entrega de llaves registrada", effective_date: new Date().toISOString().slice(0,10) });
+      .set("x-csrf-token", csrfA).send({ note: "Entrega de llaves registrada", effective_date: today });
     expect(finished.status).toBe(200);
     expect(finished.body.contract.status).toBe("finalizado");
     expect(finished.body.contract.closedAt).toBeTruthy();
     expect((await adminA.post(`/v1/rental-contracts/${contractId}/finish`).set("x-csrf-token", csrfA)
-      .send({ note: "Intento duplicado", effective_date: new Date().toISOString().slice(0,10) })).status).toBe(409);
+      .send({ note: "Intento duplicado", effective_date: today })).status).toBe(409);
 
     const activity = await adminA.get("/v1/rental-activity").query({ contract_id: contractId, tipo: "contrato" });
     expect(activity.body.data.map((entry: { action: string }) => entry.action)).toEqual([

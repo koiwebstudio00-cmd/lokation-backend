@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildTestApp } from "./http-app.js";
+import { issueRentalCharges, rentalDay } from "../src/modules/rentals/billing.worker.js";
 import {
   adminDb,
   DB_AVAILABLE,
@@ -14,7 +15,7 @@ import {
 describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
   const app = buildTestApp();
   const db = adminDb;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = rentalDay();
   const year = Number(today.slice(0, 4));
   async function login(email: string) {
     const client = request.agent(app);
@@ -310,9 +311,6 @@ describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
       await operator
         .post(path + "/activate", { note: "Contrato firmado" })
         .expect(200);
-      const { issueRentalCharges } = await import(
-        "../src/modules/rentals/billing.worker.js"
-      );
       await issueRentalCharges(today);
       expect(await issueRentalCharges(today)).toBe(0);
       const charge = (await seller.get(path + "/charges").expect(200)).body

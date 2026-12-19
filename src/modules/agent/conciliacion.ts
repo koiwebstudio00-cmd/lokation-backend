@@ -1,3 +1,4 @@
+import { contactoConfirmado } from "../crm/movimientos.js";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { zernioFetch } from "../../lib/zernio.js";
@@ -93,6 +94,8 @@ export async function conciliarEnvio(o: Opciones, leer = mensajesRecientes) {
         data: { estadoEnvio: "aceptado", aceptadoAt: fecha, providerMessageId: remoto.id },
       });
       if (!count) throw new ApiError("CONFLICT", "El intento cambió durante la revisión.");
+      const autor = await tx.conversationMessage.findUniqueOrThrow({ where: { id: mensaje }, select: { autorPanelId: true } });
+      if (autor.autorPanelId) await contactoConfirmado(tx, o.tenant, c.lead, String(mensaje), autor.autorPanelId, fecha);
     } else {
       const { count } = await tx.outboundMessageAttempt.updateMany({
         where: {

@@ -1,3 +1,4 @@
+import "dotenv/config";
 import process from "node:process";
 import { URL } from "node:url";
 import { setTimeout as demorar } from "node:timers/promises";
@@ -71,7 +72,7 @@ try {
   const tenantId = equipo.tenant.id;
   const { config } = await import(raiz + "/src/config.ts");
   config.AGENT_CODE_TENANT_IDS = tenantId;
-  await adminDb().tenant.update({ where: { id: tenantId }, data: { agentEnabled: true,
+  await adminDb().tenant.update({ where: { id: tenantId }, data: { agentEnabled: true, crmLectura:true, crmFichaEditable:true,
     configSitio: { url_publica: "https://inmo.example" }, agentConfig: { model: "prueba", instructions: "Atendé la consulta." } } });
   const cuenta = await adminDb().channelAccount.create({ data: { tenantId, conectadaPor: equipo.admin.id,
     canal: "whatsapp", zernioProfileId: "test", zernioAccountId: "cuenta-simulada-" + ejecucion } });
@@ -170,8 +171,59 @@ try {
   }
 
   const primeraPagina = await abrirEnPanel(cookie);
+  await primeraPagina.setViewportSize({width:1440,height:900});
+  const editar = primeraPagina.getByRole("button",{name:"Editar ficha",exact:true});
+  const dialogo = primeraPagina.getByRole("dialog",{name:"Editar ficha"});
+  await editar.click({timeout:10000});
+  await dialogo.getByLabel("Campo").selectOption("presupuesto_max");
+  await dialogo.getByLabel("Valor").fill("93000");
+  await dialogo.getByLabel("Motivo de la edición").fill("Confirmación por teléfono");
+  await dialogo.getByRole("button",{name:"Guardar corrección"}).click();
+  await dialogo.waitFor({state:"hidden",timeout:10000});
+  await primeraPagina.getByText("93.000",{exact:true}).filter({visible:true}).waitFor({timeout:10000});
+  const modificada = await (await fetch(base + "/v1/leads/" + lead.id + "/ficha",{headers:{cookie}})).json();
+  assert.equal(modificada.rapida.datos.presupuesto_max,93000);
+  assert.equal(modificada.ediciones[0].actorId,equipo.agente.id);
+  await editar.click();
+  await dialogo.getByLabel("Campo").selectOption("presupuesto_max");
+  await dialogo.getByLabel("Motivo de la edición").fill("Recuperar el último mensaje");
+  await dialogo.getByRole("button",{name:"Liberar corrección"}).click();
+  await dialogo.waitFor({state:"hidden",timeout:10000});
+  await primeraPagina.getByText("95.000",{exact:true}).filter({visible:true}).waitFor({timeout:10000});
+  log("OK edición y liberación desde la ficha rápida con recuperación de evidencia.");
   const primerBorrador = primeraPagina.getByRole("textbox", { name: "Respuesta al lead" });
   await primerBorrador.fill("Borrador de la primera asignación");
+  const fichaCompleta = primeraPagina.getByRole("link", { name: "Ver ficha de Martina" });
+  const actividadInicial = primeraPagina.getByRole("region", { name: "Actividad de la consulta" });
+  await fichaCompleta.waitFor({ timeout: 10000 });
+  assert.equal(await fichaCompleta.getAttribute("href"), ruta);
+  const chatEscritorio = await actividadInicial.boundingBox();
+  const fichaEscritorio = await fichaCompleta.boundingBox();
+  assert.ok(chatEscritorio && fichaEscritorio && fichaEscritorio.x >= chatEscritorio.x + chatEscritorio.width,
+    "La ficha debe quedar a la derecha de la conversación en escritorio");
+
+  await primeraPagina.setViewportSize({ width: 768, height: 1024 });
+  const resumen = primeraPagina.getByRole("button", { name: "Ficha y gestión" });
+  await resumen.waitFor({ timeout: 10000 });
+  assert.equal(await resumen.getAttribute("aria-expanded"), "false");
+  assert.equal(await fichaCompleta.isVisible(), false);
+  await resumen.click();
+  await fichaCompleta.waitFor({ timeout: 10000 });
+  assert.equal(await resumen.getAttribute("aria-expanded"), "true");
+  await resumen.click();
+  await fichaCompleta.waitFor({ state: "hidden", timeout: 10000 });
+  assert.equal(await primerBorrador.inputValue(), "Borrador de la primera asignación");
+  assert.ok(await primerBorrador.isEditable());
+  log("OK ficha lateral en escritorio y resumen plegable en tablet con borrador intacto.");
+  assert.equal((await adminDb().lead.findUniqueOrThrow({ where: { id: lead.id } })).tomadoAt, null);
+  assert.equal(await actividadInicial.getByText("Busco casa hasta 90000 USD", { exact: true }).count(), 1);
+  await primeraPagina.getByRole("button", { name: "Nota interna", exact: true }).click();
+  await primeraPagina.getByLabel("Nueva nota interna").fill("Solo para ventas");
+  await primeraPagina.getByRole("button", { name: "Agregar nota" }).click();
+  await primeraPagina.getByText("Solo para ventas", { exact: true }).waitFor();
+  assert.equal(await primerBorrador.inputValue(), "Borrador de la primera asignación");
+  assert.equal(salidas.length, 2);
+  assert.equal((await adminDb().lead.findUniqueOrThrow({ where: { id: lead.id } })).tomadoAt, null);
   const nuevo = await adminDb().user.create({ data: { tenantId, rol: "agente", nombre: "Segundo vendedor",
     email: "segundo-" + ejecucion + "@example.test", passwordHash: equipo.agente.passwordHash } });
   await adminDb().handoff.updateMany({ where: { conversationId: turno2.conversationId, resultado: "pendiente" },
@@ -179,24 +231,125 @@ try {
   const { processHandoffsOnce } = await import(raiz + "/src/modules/agent/handoff.worker.ts");
   await processHandoffsOnce([tenantId]);
   await primerBorrador.waitFor({ state: "detached", timeout: 10000 });
+  await primeraPagina.getByText("Busco casa hasta 90000 USD", {exact:true}).waitFor({state:"detached"});
   assert.equal((await adminDb().lead.findUniqueOrThrow({ where: { id: lead.id } })).assignedTo, nuevo.id);
+  for(const sesion of [cookie,otraCookie]) {
+    for(const path of ["/leads/"+lead.id+"/hilo","/conversations/"+turno2.conversationId+"/messages"]) {
+      const respuesta=await fetch(base+"/v1"+path,{headers:{cookie:sesion}});
+      assert.equal(respuesta.status,404);
+      assert.ok(!(await respuesta.text()).includes("Solo para ventas"));
+    }
+  }
   const sesionFinal = await iniciarSesion(nuevo.email);
   const page = await abrirEnPanel(sesionFinal);
   const caja = page.getByRole("textbox", { name: "Respuesta al lead" });
+  await page.setViewportSize({ width: 360, height: 780 });
   await caja.fill("Te contacto desde Cubiko");
+  const limite = await page.locator("[data-mobile-nav]").evaluate(el => el.getBoundingClientRect().top);
+  const pie = await caja.evaluate(el => el.closest("form").getBoundingClientRect().bottom);
+  assert.ok(pie <= limite, "El compositor debe quedar sobre la navegación inferior");
   await entrada("c","Prefiero el turno de la tarde");
   await ingresarPendientes(new Set([tenantId]));
   await page.getByText("Prefiero el turno de la tarde",{exact:true}).waitFor({timeout:10000});
   assert.equal(await caja.inputValue(),"Te contacto desde Cubiko");
-  await page.getByRole("button",{name:"Enviar",exact:true}).click();
-  await page.locator("li").getByText("Te contacto desde Cubiko",{exact:true}).waitFor({timeout:10000});
+  // El servidor registra la respuesta pero el navegador pierde la confirmación.
+  // Interceptar sólo este envío, sin interrumpir las actualizaciones del hilo.
+  let confirmacionPerdida = false;
+  await page.route(ui + "/consultas/" + lead.id, async route => {
+    const req = route.request();
+    if (confirmacionPerdida || req.method() !== "POST" || !req.postData()?.includes("Te contacto desde Cubiko")) {
+      return route.fallback();
+    }
+    const resultado = await route.fetch();
+    confirmacionPerdida = resultado.ok();
+    await route.abort("connectionreset");
+  });
+  await page.getByRole("button", { name: "Enviar", exact: true }).click();
+  const reintentar = page.getByRole("button", { name: "Reintentar", exact: true });
+  await reintentar.waitFor({ timeout: 10000 });
+  assert.ok(confirmacionPerdida);
+  assert.equal(await caja.inputValue(), "Te contacto desde Cubiko");
+  const enviados = { conversationId: turno2.conversationId, rol: "vendedor" };
+  assert.equal(await adminDb().conversationMessage.count({ where: enviados }), 1);
+  await reintentar.click();
+  await caja.and(page.locator(":placeholder-shown:enabled")).waitFor({ timeout: 10000 });
+  assert.equal(await caja.inputValue(), "");
+  assert.equal(await adminDb().conversationMessage.count({ where: enviados }), 1);
+  const actividad = page.getByRole("region", { name: "Actividad de la consulta" });
+  await actividad.getByText("Te contacto desde Cubiko", { exact: true }).waitFor({ timeout: 10000 });
   assert.ok(await despacharRespuesta());
-  await page.locator("li").filter({hasText:"Te contacto desde Cubiko"}).getByText(/Aceptado por el canal/).waitFor({timeout:10000});
+  await actividad.locator("li").filter({hasText:"Te contacto desde Cubiko"}).getByText(/Aceptado por el canal/).waitFor({timeout:10000});
   assert.equal(salidas.length,3);
   assert.equal(salidas.at(-1).message,"Te contacto desde Cubiko");
   const registrada=await adminDb().conversationMessage.findFirstOrThrow({where:{conversationId:turno2.conversationId,rol:"vendedor"}});
   assert.equal(registrada.autorPanelId,nuevo.id);
   const csrf = sesionFinal.split("; ").find(c=>c.startsWith("csrf_token=")).slice("csrf_token=".length);
+  log("OK confirmación perdida en Chromium, borrador recuperado y reintento sin duplicar el mensaje.");
+  // Repetir también por API después del acuse del proveedor.
+  const reintento = await fetch(base + "/v1/conversations/" + turno2.conversationId + "/messages", {
+    method: "POST", headers: { cookie: sesionFinal, "X-CSRF-Token": csrf, "Content-Type": "application/json" },
+    body: JSON.stringify({ operacion_id: registrada.operacionPanelId, asignacion_id: registrada.asignacionEnvioId,
+      contenido: registrada.contenido })
+  });
+  assert.equal(reintento.status, 202);
+  assert.equal((await reintento.json()).id, String(registrada.id));
+  assert.equal(await despacharRespuesta(), false);
+  assert.equal(salidas.length, 3);
+  // El vendedor elige mover la consulta después de registrar una visita.
+  await adminDb().tenant.update({where:{id:tenantId},data:{crmLectura:true,crmEscritura:true}});
+  const adicional = await adminDb().martinaBusqueda.create({data:{
+    tenantId,leadId:lead.id,conversationId:turno2.conversationId,nombre:"Alquiler temporal",
+    criterios:{operacion:"alquilar",moneda:"ARS",presupuesto_max:470000},siguientePaso:"Pedir reglamento"
+  }});
+  const completa = await page.context().newPage();
+  completa.setDefaultTimeout(10000);
+  await completa.route("**/*", route => new URL(route.request().url()).hostname==="127.0.0.1" ? route.continue() : route.abort());
+  await completa.goto(ui+ruta);
+  await completa.getByLabel(/Principal y 1 búsqueda/).selectOption(adicional.id);
+  await completa.getByText("470.000",{exact:true}).filter({visible:true}).waitFor();
+  assert.equal(await completa.getByText("95.000",{exact:true}).filter({visible:true}).count(),0);
+  const consultaActual = () => adminDb().lead.findUniqueOrThrow({where:{id:lead.id}});
+  const antes = await consultaActual();
+  await completa.getByLabel("Avance comercial").selectOption("visita_agendada");
+  await completa.getByRole("button",{name:"Registrar avance",exact:true}).click();
+  const mover = completa.getByRole("button",{name:"Mover consulta",exact:true});
+  await mover.waitFor();
+  assert.equal((await consultaActual()).etapa,antes.etapa);
+  await mover.click();
+  await completa.getByText("Etapa actualizada.",{exact:true}).waitFor();
+  assert.equal((await consultaActual()).etapa,"visita");
+  assert.equal((await adminDb().martinaBusqueda.findUniqueOrThrow({where:{id:adicional.id}})).siguientePaso,"Pedir reglamento");
+  await completa.close();
+  log("OK búsqueda adicional y visita con cambio de etapa solo al confirmar.");
+  // El contacto aceptado anterior permite registrar una pausa y un
+  // recontacto explícito. Se simula la respuesta con el navegador sin red.
+  const { operar } = await import("./operacion-crm.ts");
+  await operar(adminDb(),tenantId,"activar");
+  for(const etapa of ["en_seguimiento","dormida","recontacto"]) {
+    const actual=await consultaActual();
+    const cambio=await fetch(base+"/v1/leads/"+lead.id+"/etapa",{
+      method:"PATCH",headers:{cookie:sesionFinal,"X-CSRF-Token":csrf,"Content-Type":"application/json"},
+      body:JSON.stringify({etapa,version:actual.etapaVersion,operacion_id:randomUUID(),motivo:"Llamada registrada"})
+    });
+    assert.equal(cambio.status,200);
+  }
+  assert.ok((await consultaActual()).recontactoVenceAt);
+  await page.getByText("Recontacto",{exact:true}).first().waitFor({timeout:10000});
+  await caja.fill("Borrador al reconectar");
+  await page.context().setOffline(true);
+  await demorar(800);
+  await entrada("recuperada","Retomemos el viernes");
+  await ingresarPendientes(new Set([tenantId]));
+  const regreso=await consultaActual();
+  assert.equal(regreso.etapa,"en_seguimiento");
+  assert.equal(regreso.recontactoVenceAt,null);
+  await page.context().setOffline(false);
+  await actividad.getByText("Retomemos el viernes",{exact:true}).waitFor({timeout:20000});
+  assert.equal(await caja.inputValue(),"Borrador al reconectar");
+  assert.equal(salidas.length,3);
+  await caja.fill("");
+  await operar(adminDb(),tenantId,"pausar");
+  log("OK recuperación de recontacto, reconexión y borrador, sin otro envío.");
   const cierre=await fetch(base+"/v1/leads/"+lead.id+"/close",{method:"POST",headers:{cookie: sesionFinal,"X-CSRF-Token":csrf,"Content-Type":"application/json"},body:JSON.stringify({resultado:"ganada",operacion:"venta"})});
   assert.equal(cierre.status,200);
   await caja.waitFor({state:"detached"});

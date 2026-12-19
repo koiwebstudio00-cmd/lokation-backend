@@ -7,8 +7,9 @@
 import { actualizarPrincipal } from "./busquedas.js";
 import { ApiError } from "../../lib/errors.js";
 import { emitEvent } from "../../lib/events.js";
+import { respuestaEntrante } from "../crm/seguimiento.js";
 import { sumarMinutosHabiles, vencimientoDeDerivacion } from "../../lib/horario.js";
-import { sendMail, type Mail } from "../../lib/mailer.js";
+import { politica } from "../crm/politica.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { config } from "../../config.js";
@@ -18,7 +19,7 @@ import { perfilAColumnas, renderResumen, type Resumen } from "./resumen.js";
 import { identityTerms, normalizeSearchText, resolvePropertyType, zoneAlternatives } from "./property-search.js";
 import { TIPOS_FILTRO } from "../../lib/property-opciones.js";
 import * as followups from "./followup.repo.js";
-import { fichaVigente, resumenConFicha } from "./ficha.js";
+import { fichaFuente, fichaVigente, resumenConFicha } from "./ficha.js";
 import { reaccionesDelLead, resumenDeReacciones } from "./reacciones.js";
 import { baseSitio, compartidasDelLead } from "./propiedades-compartidas.js";
 
@@ -69,7 +70,7 @@ function mensajePayload(m: {
 
 type ConversationRow = Awaited<ReturnType<typeof repo.findConversacion>>;
 
-function conversacionPayload(c: NonNullable<ConversationRow>) {
+export function conversacionPayload(c: NonNullable<ConversationRow>) {
   return {
     id: c.id,
     lead_id: c.leadId,
@@ -317,7 +318,11 @@ export async function abrirConversacionEnTx(tx: Tx, tenantId: string, input: Abr
   }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { leadId: true } });
   const memoria = anterior ? await fichaVigente(tx, tenantId, anterior.leadId) : {};
   const { estado_conversacion: _estado, proximo_paso_sugerido: _paso, urgencia: _urgencia, ...preferencias } = memoria;
+  const atiendeMartina = tieneIdentidad && await tx.tenant.findFirst({
+    where: { id: tenantId, estado: "activo", agentEnabled: true }, select: { id: true }
+  });
   const lead = await repo.insertLead(tx, {
+    ...(atiendeMartina && { etapa: "con_agente" }),
     fichaAnterior: preferencias,
     tenantId,
     propertyId,
@@ -434,6 +439,10 @@ export async function registrarMensajesEnTx(tx: Tx, tenantId: string, conversati
     });
   }
 
+  if (lastLeadIndex >= 0 && conv.estado !== "cerrada") {
+    await respuestaEntrante(tx, tenantId, conv.leadId, recibidoAt ?? now);
+  }
+
   // El mensaje normal de Sofi abre la ventana. Los mensajes del propio
   // worker llevan metadata y avanzan su paso por una operación atómica
   // separada, por lo que nunca deben reiniciar el reloj desde el paso 1.
@@ -524,7 +533,7 @@ export async function derivar(
   conversationId: string,
   input: { motivo: string; resumen?: Resumen; operationKey?: string }
 ) {
-  const { response, mail } = await runWithContext(agentCtx(tenantId), async (tx) => {
+  const { response } = await runWithContext(agentCtx(tenantId), async (tx) => {
     // Serializa dos ejecuciones del mismo turno antes de elegir vendedor.
     if (!(await followups.lock(tx, conversationId))) {
       throw new ApiError("NOT_FOUND", "El recurso no existe.");
@@ -544,14 +553,14 @@ export async function derivar(
           vendedor,
           conversation: conversacionPayload(conv),
           lead: { id: conv.leadId, estado: lead!.estado, assigned_to: lead!.assignedTo }
-        }, mail: null };
+        } };
       }
     }
     if (input.operationKey && conv.estado==="esperando_humano" && !conv.vendedorId) {
       const [pendiente] = await tx.$queryRaw<{motivo:string}[]>`SELECT motivo FROM martina_derivaciones_pendientes
         WHERE conversation_id=${conversationId}::uuid AND operacion=${input.operationKey}`;
       if (pendiente?.motivo===input.motivo) return {response:{en_espera:true,handoff:null,vendedor:null,conversation:conversacionPayload(conv),
-        lead:{id:conv.leadId,estado:"nueva",assigned_to:null}},mail:null};
+        lead:{id:conv.leadId,estado:"nueva",assigned_to:null}}};
     }
     if (conv.estado !== "bot" || !conv.tenant.agentEnabled) {
       throw new ApiError("CONFLICT", "El agente ya no controla esta conversación.");
@@ -564,8 +573,9 @@ export async function derivar(
         VALUES (${tenantId}::uuid,${conversationId}::uuid,${input.motivo},${input.operationKey??null})`;
       const enEspera=await repo.updateConversacion(tx,conversationId,{estado:"esperando_humano",followupDueAt:null,followupStep:0,followupClaimedAt:null,
         ...(input.resumen && {resumen:repo.aJson(input.resumen),resumenAt:new Date()})});
+      await tx.lead.updateMany({ where: { id: conv.leadId, tenantId, etapa: "con_agente" }, data: { etapa: "para_contactar" } });
       return {response:{en_espera:true,handoff:null,vendedor:null,conversation:conversacionPayload(enEspera),
-        lead:{id:conv.leadId,estado:"nueva",assigned_to:null}},mail:null};
+        lead:{id:conv.leadId,estado:"nueva",assigned_to:null}}};
     }
     if (!vendedorId) {
       throw new ApiError(
@@ -594,12 +604,10 @@ export async function derivar(
         },
         vendedor: asignado.vendedor,
         conversation: conversacionPayload(asignado.conversation),
-        lead: { id: conv.leadId, estado: "en_contacto", assigned_to: vendedorId }
+        lead: { id: conv.leadId, estado: asignado.estado, assigned_to: vendedorId }
       },
-      mail: asignado.mail
     };
   });
-  if (mail) await sendMail(mail);
   return response;
 }
 
@@ -626,8 +634,8 @@ export async function consultarDerivacionDelTurno(
 /**
  * El corazón del handoff, compartido entre la derivación y la reasignación por
  * timeout. Todo pasa en la transacción del caller: elegir, asignar, dejar el
- * brief y encolar el evento de webhook. Devuelve el correo listo para que el
- * caller lo envíe después del commit: nunca se espera SMTP dentro de la tx.
+ * brief y encolar el evento de webhook. La notificación de asignación encola
+ * el correo para el worker, que verifica el destinatario tras el commit.
  */
 async function asignar(
   tx: Tx,
@@ -645,7 +653,7 @@ async function asignar(
 ) {
   await repo.marcarAsignado(tx, p.vendedorId);
 
-  const ficha = await fichaVigente(tx, p.tenantId, p.leadId);
+  const ficha = await fichaFuente(tx, p.tenantId, p.leadId);
   const previa = p.resumen ?? (await requireConversacion(tx, p.conversationId)).resumen;
   const resumen = previa || Object.keys(ficha).length ? resumenConFicha(previa, ficha) : undefined;
   const conversation = await repo.updateConversacion(tx, p.conversationId, {
@@ -668,14 +676,25 @@ async function asignar(
       : {})
   });
 
+  // En el piloto la derivación no equivale al primer contacto. Respetar
+  // los avances explícitos durante una reasignación y el contrato previo fuera del piloto.
+  const { crmEscritura } = await tx.tenant.findUniqueOrThrow({
+    where: { id: p.tenantId }, select: { crmEscritura: true }
+  });
+  if (crmEscritura) {
+    await tx.lead.updateMany({ where: { id: p.leadId, tenantId: p.tenantId, etapa: "con_agente" },
+      data: { etapa: "para_contactar" } });
+  }
   await repo.updateLead(tx, p.leadId, {
-    estado: "en_contacto",
+    ...(!crmEscritura && { estado: "en_contacto" as const }),
     assignedTo: p.vendedorId,
     ...(p.clasificacion ? { clasificacion: p.clasificacion } : {})
   });
 
   const asignadoAt = new Date();
-  const reassignable = p.reassignable ?? true;
+  const { reglas } = await politica(tx,p.tenantId);
+  const turno = reglas.asignacion;
+  const reassignable = (p.reassignable ?? true) && turno.activa;
   const handoff = await repo.insertHandoff(tx, {
     tenantId: p.tenantId,
     conversationId: p.conversationId,
@@ -684,7 +703,7 @@ async function asignar(
     operationKey: p.operationKey,
     reassignable,
     asignadoAt,
-    venceAt: reassignable ? sumarMinutosHabiles(asignadoAt, config.HANDOFF_TIMEOUT_MIN) : null
+    venceAt: reassignable ? sumarMinutosHabiles(asignadoAt, turno.plazo, turno) : null
   });
 
   const vendedor = await repo.findVendedor(tx, p.vendedorId);
@@ -692,7 +711,8 @@ async function asignar(
 
   // El brief queda como nota del lead: el vendedor lo encuentra donde ya mira.
   const reacciones = await reaccionesDelLead(tx, p.tenantId, p.leadId, 5, { conversacionId: p.conversationId });
-  const brief = [resumen && Object.keys(resumen).length ? renderResumen(resumen) : null,
+  const efectivo = resumenConFicha(resumen, await fichaVigente(tx, p.tenantId, p.leadId));
+  const brief = [Object.keys(efectivo).length ? renderResumen(efectivo) : null,
     resumenDeReacciones(reacciones.data)].filter(Boolean).join("\n\n");
   if (brief) await repo.insertNotaDelAgente(tx, p.tenantId, p.leadId, brief);
 
@@ -704,19 +724,7 @@ async function asignar(
     handoff_id: handoff.id
   });
 
-  const mail: Mail | null = vendedor && lead
-    ? {
-      to: vendedor.email,
-      subject: `Consulta nueva de ${lead.nombre} (${p.motivo})`,
-      text:
-        `Te asignamos una consulta que venía atendiendo el agente.\n\n` +
-        `Nombre: ${lead.nombre}\nTeléfono: ${lead.telefono ?? "-"}\n\n` +
-        `${brief || "(sin resumen todavía)"}\n\n` +
-        `Verla y tomarla: ${config.FRONT_URL}/consultas/${p.leadId}`
-    }
-    : null;
-
-  return { handoff, conversation, vendedor, mail };
+  return { handoff, conversation, vendedor, estado: lead!.estado };
 }
 
 /**
@@ -730,9 +738,9 @@ export async function finalizarSeguimientoFantasma(
   claimedAt: Date,
   now = new Date()
 ) {
-  const { result, mail } = await runWithContext(agentCtx(tenantId), async (tx) => {
+  const { result } = await runWithContext(agentCtx(tenantId), async (tx) => {
     if (!(await followups.lock(tx, conversationId))) {
-      return { result: { assigned: false, reason: "not_found" }, mail: null };
+      return { result: { assigned: false, reason: "not_found" } };
     }
     const conv = await repo.findConversacion(tx, conversationId);
     if (
@@ -743,7 +751,7 @@ export async function finalizarSeguimientoFantasma(
       !conv.followupDueAt ||
       conv.followupDueAt > now
     ) {
-      return { result: { assigned: false, reason: "cancelled" }, mail: null };
+      return { result: { assigned: false, reason: "cancelled" } };
     }
 
     await repo.sincronizarVendedores(tx, tenantId);
@@ -755,7 +763,7 @@ export async function finalizarSeguimientoFantasma(
         claimedAt,
         new Date(now.getTime() + FOLLOWUP_RETRY_MS)
       );
-      return { result: { assigned: false, reason: "no_seller" }, mail: null };
+      return { result: { assigned: false, reason: "no_seller" } };
     }
 
     const assigned = await asignar(tx, {
@@ -774,10 +782,8 @@ export async function finalizarSeguimientoFantasma(
         sellerId: vendedorId,
         handoffId: assigned.handoff.id
       },
-      mail: assigned.mail
     };
   });
-  if (mail) await sendMail(mail);
   return result;
 }
 
@@ -839,8 +845,7 @@ async function revisarDerivacion(tx: Tx, tenantId: string, id: string, ahora: Da
     await tx.handoff.update({ where: { id }, data: { reintentarAt } });
     return {
       cambio: { conversation_id: h.conversationId, anterior: h.vendedorId,
-        nuevo: null, motivo: "sin_vendedores_disponibles" },
-      mail: null
+        nuevo: null, motivo: "sin_vendedores_disponibles" }
     };
   }
 
@@ -852,7 +857,6 @@ async function revisarDerivacion(tx: Tx, tenantId: string, id: string, ahora: Da
   return {
     cambio: { conversation_id: h.conversationId, lead_id: h.leadId, anterior: h.vendedorId,
       nuevo: siguiente, vendedor: asignado.vendedor, handoff_id: asignado.handoff.id },
-    mail: asignado.mail
   };
 }
 
@@ -862,7 +866,7 @@ export async function repartirSinVendedor(tenantId: string) {
   const pendientes = await runWithContext(ctx, tx=>tx.$queryRaw<{conversation_id:string}[]>`SELECT conversation_id
     FROM martina_derivaciones_pendientes WHERE tenant_id=${tenantId}::uuid AND proximo_intento<=now() ORDER BY proximo_intento LIMIT 50`);
   for(const {conversation_id:id} of pendientes) {
-    const mail = await runWithContext(ctx,async tx=>{
+    await runWithContext(ctx,async tx=>{
       if(!await followups.lock(tx,id)) return null;
       const [q]=await tx.$queryRaw<{motivo:string;operacion:string|null}[]>`SELECT motivo,operacion FROM martina_derivaciones_pendientes
         WHERE conversation_id=${id}::uuid AND proximo_intento<=now() FOR UPDATE`;
@@ -876,14 +880,13 @@ export async function repartirSinVendedor(tenantId: string) {
           await tx.$executeRaw`UPDATE martina_derivaciones_pendientes SET proximo_intento=now()+interval '1 minute' WHERE conversation_id=${id}::uuid`;
           return null;
         }
-        const asignado=await asignar(tx,{tenantId,conversationId:id,leadId:c.leadId,vendedorId,motivo:q.motivo,operationKey:q.operacion??undefined});
+        await asignar(tx,{tenantId,conversationId:id,leadId:c.leadId,vendedorId,motivo:q.motivo,operationKey:q.operacion??undefined});
         await tx.$executeRaw`DELETE FROM martina_derivaciones_pendientes WHERE conversation_id=${id}::uuid`;
-        return asignado.mail;
+        return;
       }
       await tx.$executeRaw`DELETE FROM martina_derivaciones_pendientes WHERE conversation_id=${id}::uuid`;
       return null;
     });
-    if(mail) await sendMail(mail);
   }
 }
 
@@ -899,7 +902,6 @@ export async function procesarVencidos(tenantId: string) {
       const revision = await runWithContext(ctx, tx => revisarDerivacion(tx, tenantId, id, new Date()));
       if (revision) {
         reasignados.push(revision.cambio);
-        if (revision.mail) await sendMail(revision.mail);
       }
     } catch (error) {
       // Una fila fallida se conserva para la próxima pasada. Las demás avanzan.
@@ -983,6 +985,11 @@ export async function liberarConversacion(auth: AccessClaims, conversationId: st
   return runWithContext(sessionCtx(auth), async (tx) => {
     await followups.lock(tx, conversationId);
     const actual = await requireConversacion(tx, conversationId);
+    const lead = await tx.lead.findUnique({ where: { id: actual.leadId }, select: { estado: true, assignedTo: true } });
+    if (!lead || (auth.rol === "agente" && lead.assignedTo !== auth.userId))
+      throw new ApiError("NOT_FOUND", "El recurso no existe.");
+    if (actual.estado === "cerrada" || ["ganada", "perdida"].includes(lead.estado))
+      throw new ApiError("CONFLICT", "La consulta ya está cerrada.");
     if (actual.channelAccountId && actual.vendedorId)
       throw new ApiError("CONFLICT", "La atención asignada continúa hasta el cierre.");
     const conv = await repo.updateConversacion(tx, conversationId, { estado: "bot" });

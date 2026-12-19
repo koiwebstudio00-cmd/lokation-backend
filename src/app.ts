@@ -22,6 +22,7 @@ import { agentRoutes, conversationRoutes } from "./modules/agent/routes.js";
 import { analyticsRoutes } from "./modules/analytics/routes.js";
 import { platformRoutes } from "./modules/platform/routes.js";
 import { authRoutes } from "./modules/auth/routes.js";
+import { gestionRoutes } from "./modules/crm/gestion.routes.js";
 import { crmRoutes } from "./modules/crm/routes.js";
 import { feedbackRoutes } from "./modules/feedback/routes.js";
 import { exportRoutes } from "./modules/export/routes.js";
@@ -117,6 +118,7 @@ export function buildApp() {
   v1.use(chatWebRoutes);
   v1.use(simulacionesRoutes);
   v1.use(oportunidadesRoutes);
+  v1.use(gestionRoutes);
   v1.use(crmRoutes);
   v1.use(feedbackRoutes);
   v1.use(webhookRoutes);

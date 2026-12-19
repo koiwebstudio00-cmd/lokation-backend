@@ -5,6 +5,7 @@ import request from "supertest";
 import { buildTestApp } from "./http-app.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import {
+  adminDb,
   DB_AVAILABLE,
   seedSuperAdmin,
   seedTenantWithUsers,
@@ -33,6 +34,26 @@ describe.runIf(DB_AVAILABLE)("Aislamiento RLS", () => {
     userId: A.admin.id,
     tenantId: A.tenant.id,
     rol: "admin" as const
+  });
+
+  it("impide circular desde el CRM de otro tenant hasta su historial y trabajos",async()=>{
+    const lead=await adminDb().lead.create({data:{tenantId:B.tenant.id,assignedTo:B.agente.id,
+      nombre:"Reservado",canal:"manual",mensaje:"Ficha privada"}});
+    const tarea=await adminDb().teamTask.create({data:{tenantId:B.tenant.id,assignedToId:B.agente.id,
+      createdById:B.admin.id,title:"Coordinar visita"}});
+    await adminDb().tareaConsulta.create({data:{tenantId:B.tenant.id,leadId:lead.id,taskId:tarea.id}});
+    await adminDb().$executeRaw`INSERT INTO crm_plazos(tenant_id,lead_id,responsable,version,ciclo,regla,inicio,vence,proximo)
+      VALUES(${B.tenant.id}::uuid,${lead.id}::uuid,${B.agente.id}::uuid,1,'ensayo','avance',now(),now(),now())`;
+    for (const ctx of [ctxAdminA(),ctxAgenteA()]) {
+      const oculto=await runWithContext(ctx,tx=>tx.$queryRaw`
+        SELECT id FROM lead_movimientos WHERE lead_id=${lead.id}::uuid
+        UNION ALL SELECT id FROM leads WHERE id=${lead.id}::uuid
+        UNION ALL SELECT task_id FROM tareas_consultas WHERE lead_id=${lead.id}::uuid
+        UNION ALL SELECT id FROM crm_plazos WHERE lead_id=${lead.id}::uuid`);
+      expect(oculto).toEqual([]);
+      expect(await runWithContext(ctx,tx=>tx.lead.updateMany({where:{id:lead.id},data:{estado:"en_contacto"}})))
+        .toEqual({count:0});
+    }
   });
 
   it("un agente solo ve usuarios de su tenant", async () => {

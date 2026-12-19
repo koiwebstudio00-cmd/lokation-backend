@@ -170,3 +170,45 @@ exige `id = ctx_tenant_id()`. Los endpoints solo serializan el enlace resultante
 no la configuración completa. Cobertura: `test/agent-search.test.ts`.
 
 Tests de integración obligatorios por tabla: (a) usuario de tenant B no ve/edita datos de tenant A; (b) agente no edita propiedad ajena de su propio tenant; (c) `public` nunca ve `notas` ni datos de usuarios; (d) admin no escala a super_admin. Ningún cambio de acceso se mergea sin su test.
+
+## CRM comercial
+
+El acceso a las consultas requiere el rol admin o agente. El vendedor anterior pierde acceso al hilo tras una reasignación. Los cursores de Pipeline y actividad se validan contra el usuario, la inmobiliaria y el rol. La API vuelve a consultar con RLS en cada página.
+
+La [operación del piloto](operacion-crm.md) se realiza desde la CLI con el rol de migración. `crm:piloto` exige el UUID de una inmobiliaria y acota a ella incluso los diagnósticos. `crm:conciliar` importa los registros pendientes de todas las inmobiliarias. Estas herramientas quedan fuera de las rutas HTTP.
+
+La ruta de capacidades requiere el mismo rol que Consultas. Los cinco indicadores de `tenants` empiezan desactivados. La escritura del tablero requiere lectura. Los servicios verifican capacidades dentro de la transacción, además de la autorización del router. La lista, la toma, las notas y el cierre anterior mantienen sus permisos.
+
+| Recurso | Admin | Agente | Community y otros tenants |
+| --- | --- | --- | --- |
+| Tablero y totales | Consultas visibles del tenant | Política efectiva de `leads`, incluidas las restricciones del canal | Sin acceso |
+| Actividad | Consulta del tenant | Requiere asignación actual y visibilidad de la consulta | Sin acceso |
+| Movimiento y cierre versionado | Consulta visible | Requiere asignación actual bajo bloqueo | Sin acceso |
+
+`lead_movimientos` referencia consulta y actor mediante claves compuestas con tenant. El rol de ejecución solo tiene SELECT con RLS. El trigger `crm_auditar` registra operaciones en la transacción de `leads`. La API omite la firma y la clave de repetición en la actividad. No se reutiliza el historial comercial para obtener la conversación. Una reasignación retira el acceso del vendedor anterior al historial.
+
+La política `estado_respuesta_panel` limita el alta desde el worker en `lead_status_history` a nueva → en contacto, con mensaje de vendedor aceptado del mismo tenant, consulta y autor. La notificación de bandeja aprovecha el disparador transaccional existente. La carga histórica omite esa señal. La función de carga por lotes queda reservada al propietario.
+
+Los filtros, los totales y el detalle de las tarjetas se calculan con el rol runtime. La señal de bandeja solo contiene una versión. El panel vuelve a consultar la API al conectar o recibir cambios de perfil, derivación o asignación. La prueba `npm run test:pipeline:e2e` verifica la pérdida de acceso y la recuperación tras reconectar.
+
+La cronología vuelve a resolver la consulta y su conversación en cada página bajo RLS y una única instantánea de lectura. Solo admin o responsable actual recibe el hilo. `lead_reasignaciones` conserva cambios manuales de responsable a partir de la migración, con referencias compuestas por tenant y SELECT restringido. El trigger omite una asignación producida por la primera toma. Las derivaciones se leen desde `handoffs`. Las notas notifican a la bandeja sin publicar su contenido.
+
+La función `crm_canal_activo` solo devuelve un booleano. Valida tenant, conversación y asignación para el vendedor. Las credenciales de las cuentas siguen fuera de su alcance. El endpoint de envío conserva el identificador de operación y la validación de la asignación antes de aceptar un mensaje nuevo.
+
+La tabla `lead_ficha_ediciones` solo admite lectura e inserción para el rol de aplicación bajo RLS. Se exige el tenant, el actor de la sesión, la consulta abierta y la capacidad `crm_ficha_editable`. El vendedor debe ser el responsable vigente. Cada edición se serializa por consulta y guarda su ámbito, versión, actor, fecha y motivo. El contexto interno de Martina puede leer para proyectar valores, pero no insertar, cambiar ni liberar correcciones. La API del motor omite motivos y autores. `criterios_fuente` conserva la última extracción antes de aplicar los valores protegidos a las coincidencias.
+
+### Seguimiento y tareas del CRM
+
+`tareas_consultas` tiene claves compuestas por tenant y RLS propia. Un admin puede vincular una tarea a una consulta de su inmobiliaria con lectura habilitada. El vendedor necesita ser responsable vigente de ambos registros. Tras reasignar la consulta, pierde el vínculo incluso en las respuestas a cambios de estado. Community conserva las tareas ordinarias sin acceso a vínculos. Los títulos neutros y la descripción vacía evitan que una tarea conserve detalles del interesado.
+
+`crm_plazos` es privada. Solo el worker lee la cola y procesa cada trabajo con el tenant correspondiente. La función de emisión revalida asignación, etapa, versión, actividad, capacidades y permisos antes de escribir en la campana. No se otorga INSERT general sobre notificaciones. Las reasignaciones y los cierres invalidan también los push pendientes del plazo. El contenido del aviso es genérico y la consulta se autoriza otra vez al abrirla.
+
+Cobertura en `test/crm-seguimiento.test.ts`, `test/martina-ficha.test.ts`, `test/crm-etapas.test.ts`, `test/bandeja-comercial.test.ts` y `test/crm-mirador.test.ts`.
+
+### Configuración y avisos comerciales
+
+- `crm_politicas` se escribe como admin y se lee en la inmobiliaria para calcular los plazos. El PUT bloquea la inmobiliaria y controla la versión. Los plazos conservan su calendario y las derivaciones su vencimiento.
+- `crm_canales` distingue la habilitación del administrador de la preferencia privada. Un vendedor solo puede actualizar su propia preferencia. `crm_auditoria` registra actor, fecha y valores anteriores y nuevos mediante disparadores. Solo admin puede consultar la auditoría de su inmobiliaria.
+- La campana conserva su audiencia. Para los canales externos se exige permiso vigente, habilitación y preferencia. El disparador de notificaciones identifica las consultas por columnas internas, sin deducirlas del texto o del enlace. Feedback, contratos y pagos conservan su circuito.
+- El worker revalida el push antes de consultar los dispositivos. `crm_correos` referencia una sola vez cada notificación. El worker reclama en la base, obtiene un destino autorizado para el tenant y envía fuera de la transacción. Un intento incierto o interrumpido tras el reclamo requiere conciliación manual. Nunca se reenvía automáticamente. La demo local inhibe la entrega externa.
+- Las analíticas globales siguen siendo de administración. Cobertura de dos inmobiliarias, asignación, revalidación y cierres en `test/crm-gestion.test.ts`.

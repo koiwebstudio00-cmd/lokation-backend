@@ -261,6 +261,20 @@ enum LeadCanal {
   @@map("lead_canal")
 }
 
+enum LeadEtapa {
+  con_agente
+  para_contactar
+  en_seguimiento
+  visita
+  negociacion
+  dormida
+  recontacto
+  ganada
+  perdida
+
+  @@map("lead_etapa")
+}
+
 enum LeadEstado {
   nueva
   en_contacto
@@ -384,6 +398,11 @@ enum FeedbackEstado {
 }
 
 model Tenant {
+  crmLectura          Boolean @default(false) @map("crm_lectura")
+  crmEscritura        Boolean @default(false) @map("crm_escritura")
+  crmFichaEditable    Boolean @default(false) @map("crm_ficha_editable")
+  crmAutomatizaciones Boolean @default(false) @map("crm_automatizaciones")
+  crmAvisos           Boolean @default(false) @map("crm_avisos")
   bandejaVersiones BandejaVersion[]
   captations Captation[]
 
@@ -460,6 +479,11 @@ model Tenant {
 }
 
 model User {
+  edicionesFicha LeadFichaEdicion[]
+  reasignacionesCRM LeadReasignacion[] @relation("ReasignacionActor")
+  asignacionesPreviasCRM LeadReasignacion[] @relation("ReasignacionAnterior")
+  asignacionesRecibidasCRM LeadReasignacion[] @relation("ReasignacionResponsable")
+  movimientosCRM LeadMovimiento[]
   mensajesPanel ConversationMessage[] @relation("autorMensajePanel")
   fic_payers_fic_payers_created_by_tenant_idTousers fic_payers[] @relation("fic_payers_created_by_tenant_idTousers")
   fic_payers_fic_payers_ended_by_tenant_idTousers   fic_payers[] @relation("fic_payers_ended_by_tenant_idTousers")
@@ -1070,7 +1094,57 @@ model RentalDocument {
   @@map("rental_documents")
 }
 
+model LeadMovimiento {
+  id          String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String     @map("tenant_id") @db.Uuid
+  leadId      String     @map("lead_id") @db.Uuid
+  version     Int
+  anterior    LeadEtapa?
+  etapa       LeadEtapa
+  desde       DateTime   @db.Timestamptz(3)
+  fecha       DateTime   @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(3)
+  origen      String
+  actorId     String?    @map("actor_id") @db.Uuid
+  motivo      String?
+  evento      String?
+  operacionId String     @default(dbgenerated("gen_random_uuid()")) @map("operacion_id") @db.Uuid
+  firma       String?
+  lead        Lead       @relation(fields: [leadId,tenantId], references: [id,tenantId], onDelete: Cascade, onUpdate: NoAction)
+  actor       User?      @relation(fields: [actorId,tenantId], references: [id,tenantId], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([tenantId,leadId,version])
+  @@unique([tenantId,operacionId])
+  @@index([tenantId,leadId,fecha(sort: Desc),id(sort: Desc)], map: "lead_movimientos_pagina")
+  @@map("lead_movimientos")
+}
+
+model LeadReasignacion {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  leadId        String   @map("lead_id") @db.Uuid
+  actorId       String   @map("actor_id") @db.Uuid
+  anteriorId    String?  @map("anterior_id") @db.Uuid
+  responsableId String?  @map("responsable_id") @db.Uuid
+  fecha         DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  lead          Lead     @relation(fields: [leadId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+  actor         User     @relation("ReasignacionActor", fields: [actorId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+  anterior      User?    @relation("ReasignacionAnterior", fields: [anteriorId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+  responsable   User?    @relation("ReasignacionResponsable", fields: [responsableId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenantId, leadId, fecha(sort: Desc), id(sort: Desc)], map: "lead_reasignaciones_pagina")
+  @@map("lead_reasignaciones")
+}
+
 model Lead {
+  tareas TareaConsulta[]
+  edicionesFicha LeadFichaEdicion[]
+  reasignaciones LeadReasignacion[]
+  movimientos       LeadMovimiento[]
+  etapa             LeadEtapa @default(dbgenerated())
+  etapaDesde        DateTime @default(dbgenerated()) @map("etapa_desde") @db.Timestamptz(3)
+  etapaEstimada     Boolean @default(false) @map("etapa_estimada")
+  etapaVersion      Int @default(1) @map("etapa_version")
+  recontactoVenceAt DateTime? @map("recontacto_vence_at") @db.Timestamptz(6)
   fichaAnterior Json @default("{}") @map("ficha_anterior")
   reaccionesPropiedad LeadPropiedadReaccion[]
   propiedadesCompartidas LeadPropiedadCompartida[]
@@ -1110,6 +1184,7 @@ model Lead {
   @@index([tenantId, estado])
   @@index([tenantId, canal])
   @@index([assignedTo])
+  @@index([tenantId,etapa,etapaDesde(sort: Desc),id(sort: Desc)], map: "leads_pipeline_idx")
   @@map("leads")
 }
 
@@ -1327,6 +1402,7 @@ model Conversation {
   messages       ConversationMessage[]
   handoffs       Handoff[]
 
+  edicionesFicha LeadFichaEdicion[]
   martinaAvances MartinaAvance[]
   martinaBusquedas MartinaBusqueda[]
   martinaDerivacionesPendientes MartinaDerivacionPendiente?
@@ -1373,6 +1449,28 @@ model ConversationMessage {
 
   @@index([conversationId, createdAt])
   @@map("conversation_messages")
+}
+
+model LeadFichaEdicion {
+  tenantId String @map("tenant_id") @db.Uuid
+  leadId String @map("lead_id") @db.Uuid
+  version Int
+  busquedaId String? @map("busqueda_id") @db.Uuid
+  conversationId String? @map("conversation_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  campo String
+  accion String
+  valor Json
+  motivo String
+  fecha DateTime @default(now()) @db.Timestamptz(6)
+  lead Lead @relation(fields: [leadId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+  actor User @relation(fields: [actorId, tenantId], references: [id, tenantId], onDelete: NoAction, onUpdate: NoAction)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  busqueda MartinaBusqueda? @relation(fields: [busquedaId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([leadId,version])
+  @@index([tenantId,leadId,busquedaId,campo,version(sort: Desc)], map: "ficha_ediciones_vigentes")
+  @@map("lead_ficha_ediciones")
 }
 
 model LeadFichaCambio {
@@ -1791,7 +1889,20 @@ model ClientOperation {
   @@map("client_operations")
 }
 
+model TareaConsulta {
+  taskId String @map("task_id") @db.Uuid
+  tenantId String @map("tenant_id") @db.Uuid
+  leadId String @map("lead_id") @db.Uuid
+  task TeamTask @relation(fields: [taskId,tenantId], references: [id,tenantId], onDelete: Cascade, onUpdate: NoAction)
+  lead Lead @relation(fields: [leadId,tenantId], references: [id,tenantId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([taskId,tenantId])
+  @@index([tenantId,leadId], map: "tareas_por_consulta")
+  @@map("tareas_consultas")
+}
+
 model TeamTask {
+  consulta TareaConsulta?
   id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId     String    @map("tenant_id") @db.Uuid
   createdById  String    @map("created_by_id") @db.Uuid
@@ -1809,6 +1920,7 @@ model TeamTask {
 
   @@index([tenantId, status, dueDate])
   @@index([tenantId, assignedToId, createdAt(sort: Desc)])
+  @@unique([id,tenantId])
   @@map("team_tasks")
 }
 
@@ -2105,6 +2217,8 @@ model MartinaBusqueda {
   nombre String
   principal Boolean @default(false)
   activa Boolean @default(true)
+  edicionesFicha LeadFichaEdicion[]
+  criteriosFuente Json? @map("criterios_fuente")
   criterios Json
   siguientePaso String?  @map("siguiente_paso")
   fechaPaso DateTime? @db.Date @map("fecha_paso")

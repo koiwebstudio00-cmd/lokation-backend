@@ -3,6 +3,10 @@ import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { config } from "../../config.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
+import { LeadEtapa } from "@prisma/client";
+import { actividad, capacidades, pagina, pipeline, propiedadesDeConsultas } from "./pipeline.js";
+import { edicionSchema, editarFicha, fichaRapida } from "./ficha.js";
+import { hiloConsulta } from "./hilo.js";
 import * as crm from "./service.js";
 
 export const crmRoutes = Router();
@@ -53,6 +57,8 @@ crmRoutes.post("/public/:tenant_slug/leads", publicLimiter, async (req, res) => 
 crmRoutes.use("/leads", requireAuth, requireRole("admin", "agente"));
 
 const filtersSchema = z.object({
+  temperatura: z.enum(["fria", "tibia", "caliente", "sin_evaluar"]).optional(),
+  etapa: z.nativeEnum(LeadEtapa).optional(),
   estado: z.enum(["nueva", "en_contacto", "ganada", "perdida"]).optional(),
   canal: z.enum(["web", "whatsapp", "instagram", "messenger", "manual"]).optional(),
   clasificacion: z.enum(["potencial", "fantasma"]).optional(),
@@ -69,22 +75,67 @@ const filtersSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(24)
 });
 
+function filtros(f: z.infer<typeof filtersSchema>) {
+  return {
+    etapa: f.etapa,
+    temperatura: f.temperatura,
+    estado: f.estado,
+    canal: f.canal,
+    clasificacion: f.clasificacion,
+    ...(f.atencion !== undefined ? { atencion: f.atencion === "true" } : {}),
+    assignedTo: f.assigned_to,
+    propertyId: f.property_id,
+    q: f.q,
+    sinTomar: f.sin_tomar === undefined ? undefined : f.sin_tomar === "true",
+    excluirAgenteWeb: f.excluir_agente_web === "true",
+    page: f.page,
+    limit: f.limit
+  };
+}
+
+const tablero = filtersSchema.merge(pagina).extend({
+  cierres: z.enum(["todos", "recientes"]).default("recientes")
+});
+const operacion = {
+  operacion_id: z.string().uuid().toLowerCase(),
+  version: z.number().int().positive().max(2147483647)
+};
+const movimiento = z.object({
+  ...operacion,
+  etapa: z.enum(["para_contactar", "en_seguimiento", "visita", "negociacion", "dormida", "recontacto"]),
+  motivo: z.string().trim().min(1).max(500).optional()
+}).strict();
+
+crmRoutes.get("/leads/capacidades", async (req, res) => {
+  res.json(await capacidades(req.auth!));
+});
+
+crmRoutes.get("/leads/propiedades", async (req, res) => {
+  res.json({ data: await propiedadesDeConsultas(req.auth!) });
+});
+
+crmRoutes.get("/leads/pipeline", async (req, res) => {
+  const q = tablero.parse(req.query);
+  res.json(await pipeline(req.auth!, filtros(q), q));
+});
+
+crmRoutes.get("/leads/:id/hilo", async (req, res) => {
+  res.json(await hiloConsulta(req.auth!, idParam().parse(req.params.id), pagina.parse(req.query)));
+});
+
+crmRoutes.get("/leads/:id/actividad", async (req, res) => {
+  res.json(await actividad(req.auth!, idParam().parse(req.params.id), pagina.parse(req.query)));
+});
+
+crmRoutes.patch("/leads/:id/etapa", async (req, res) => {
+  const lead = await crm.moverEtapa(req.auth!, idParam().parse(req.params.id), movimiento.parse(req.body));
+  res.json({ lead });
+});
+
 crmRoutes.get("/leads", async (req, res) => {
   const f = filtersSchema.parse(req.query);
   res.json(
-    await crm.listLeads(req.auth!, {
-      estado: f.estado,
-      canal: f.canal,
-      clasificacion: f.clasificacion,
-      ...(f.atencion !== undefined ? { atencion: f.atencion === "true" } : {}),
-      assignedTo: f.assigned_to,
-      propertyId: f.property_id,
-      q: f.q,
-      sinTomar: f.sin_tomar === undefined ? undefined : f.sin_tomar === "true",
-      excluirAgenteWeb: f.excluir_agente_web === "true",
-      page: f.page,
-      limit: f.limit
-    })
+    await crm.listLeads(req.auth!, filtros(f))
   );
 });
 
@@ -101,14 +152,25 @@ function cursorDeFicha(sufijo: z.ZodString) {
 }
 
 const paginaFicha = z.object({
+  busqueda_id: z.string().uuid().optional(),
+  cursor_equipo: z.coerce.number().int().positive().optional(),
   cursor: cursorDeFicha(z.string().regex(/^[a-z_]{1,40}$/)),
   cursor_propiedades: cursorDeFicha(z.string().uuid()),
   cursor_reacciones: z.string().regex(/^[1-9]\d{0,18}$/).refine(v => /^\d{1,19}$/.test(v) && BigInt(v) <= 9223372036854775807n).optional()
 });
 
+crmRoutes.get("/leads/:id/ficha/rapida", requireRole("admin","agente"), async (req,res) => {
+  const q = paginaFicha.parse(req.query);
+  res.json(await fichaRapida(req.auth!,idParam().parse(req.params.id),q.busqueda_id));
+});
+
+crmRoutes.patch("/leads/:id/ficha", requireRole("admin","agente"), async (req,res) => {
+  res.json(await editarFicha(req.auth!,idParam().parse(req.params.id),edicionSchema.parse(req.body)));
+});
+
 crmRoutes.get("/leads/:id/ficha", requireRole("admin", "agente"), async (req, res) => {
   const q = paginaFicha.parse(req.query);
-  res.json(await crm.fichaDelLead(req.auth!, idParam().parse(req.params.id), q.cursor, q.cursor_propiedades, q.cursor_reacciones));
+  res.json(await crm.fichaDelLead(req.auth!, idParam().parse(req.params.id), q.cursor, q.cursor_propiedades, q.cursor_reacciones, q.busqueda_id, q.cursor_equipo));
 });
 
 crmRoutes.post("/leads", async (req, res) => {
@@ -137,7 +199,7 @@ crmRoutes.post("/leads/:id/take", async (req, res) => {
 });
 
 crmRoutes.get("/leads/:id", async (req, res) => {
-  res.json({ lead: await crm.getLead(req.auth!, idParam().parse(req.params.id)) });
+  res.json({ lead: await crm.getLead(req.auth!, idParam().parse(req.params.id), req.query.sin_notas !== "true") });
 });
 
 crmRoutes.patch("/leads/:id", async (req, res) => {
@@ -171,18 +233,22 @@ crmRoutes.patch("/leads/:id", async (req, res) => {
   res.json({ lead });
 });
 
+const opcional = z.object(operacion).partial().shape;
 const closeSchema = z.discriminatedUnion("resultado", [
   z.object({
+    ...opcional,
     resultado: z.literal("ganada"),
     operacion: z.enum(["venta", "alquiler"]),
     nota: z.string().trim().max(1000).optional()
   }).strict(),
   z.object({
+    ...opcional,
     resultado: z.literal("perdida"),
     motivo: z.enum(["no_califica", "sin_respuesta", "sin_interes", "presupuesto", "eligio_otra", "otro"]),
     nota: z.string().trim().max(1000).optional()
   }).strict()
-]);
+]).refine(c => (c.operacion_id === undefined) === (c.version === undefined),
+  "Indicá juntos operacion_id y version.");
 
 crmRoutes.post("/leads/:id/close", async (req, res) => {
   const id = idParam().parse(req.params.id);

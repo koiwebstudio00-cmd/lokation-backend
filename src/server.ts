@@ -1,3 +1,5 @@
+import { iniciarCorreos } from "./modules/crm/correos.js";
+import { iniciarSeguimientos } from "./modules/crm/seguimiento.js";
 import { iniciarOportunidades } from "./modules/agent/oportunidades.worker.js";
 import { conectarBandeja } from "./modules/bandeja/realtime.js";
 import { iniciarDespachoHumano } from "./modules/agent/respuestas-vendedor.js";
@@ -23,6 +25,8 @@ const http = app.listen(config.PORT, () => {
   startZernioEventsWorker();
   startFollowupWorker();
   startHandoffWorker();
+  iniciarSeguimientos();
+  iniciarCorreos();
   iniciarDespachoHumano();
   iniciarOportunidades();
   startPushWorker();

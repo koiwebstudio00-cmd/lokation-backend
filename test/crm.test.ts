@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { operar } from "../scripts/operacion-crm.js";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildTestApp } from "./http-app.js";
@@ -571,4 +573,49 @@ describe.runIf(DB_AVAILABLE)("CRM de leads", () => {
     expect((await adminA.agent.get("/v1/leads?atencion=true")).body.data.some((l: { id: string }) => l.id === lead.id)).toBe(false);
   });
 
+
+  it("ensaya lectura, edición, simulación, pausa y regreso al cliente anterior por tenant", async () => {
+    const db=adminDb(), tenantId=A.tenant.id;
+    const fase=(paso:Parameters<typeof operar>[2])=>operar(db,tenantId,paso);
+    const otra=await operar(db,B.tenant.id,"estado");
+    const l=await db.lead.create({data:{tenantId,assignedTo:A.agente.id,canal:"manual",
+      nombre:"Ensayo privado",mensaje:"Contenido confidencial"}});
+    const ruta="/v1/leads/"+l.id;
+    const mover=(etapa:string,version:number)=>adminA.agent.patch(ruta+"/etapa")
+      .set("x-csrf-token",adminA.csrf).send({etapa,version,operacion_id:randomUUID()});
+    await expect(fase("activar")).rejects.toThrow("edición");
+    await fase("lectura");
+    await adminA.agent.get("/v1/leads/pipeline").expect(200);
+    await mover("en_seguimiento",1).expect(403);
+    await fase("edicion");
+    const antes=await fase("estado");
+    const ensayo=await fase("simular");
+    expect(ensayo).toHaveProperty("simulacion.canales");
+    expect(JSON.stringify(ensayo)).not.toContain(l.nombre);
+    expect(await fase("estado")).toEqual(antes);
+    await fase("activar");
+    await mover("en_seguimiento",1).expect(200);
+    const pendientes=()=>db.$queryRaw`SELECT estado FROM crm_plazos WHERE lead_id=${l.id}::uuid ORDER BY regla`;
+    expect(await pendientes()).toEqual([{estado:"pendiente"},{estado:"pendiente"}]);
+    await fase("pausar");
+    expect(await pendientes()).toEqual([{estado:"cancelado"},{estado:"cancelado"}]);
+    await mover("visita",2).expect(200);
+    await fase("revertir");
+    await fase("revertir");
+    await adminA.agent.get("/v1/leads/pipeline").expect(403);
+    await mover("negociacion",3).expect(403);
+    expect((await adminA.agent.get(ruta+"/hilo").expect(200)).body.tablero).toBe(false);
+    await adminA.agent.patch(ruta).set("x-csrf-token",adminA.csrf).send({estado:"en_contacto"}).expect(200);
+    expect((await adminA.agent.get(ruta)).body.lead.etapa).toBe("visita");
+    await adminA.agent.post(ruta+"/close").set("x-csrf-token",adminA.csrf)
+      .send({resultado:"ganada",operacion:"venta"}).expect(200);
+    expect((await fase("estado")).medidas.diferencias).toBe(0);
+    await fase("lectura");
+    await fase("edicion");
+    await fase("activar");
+    expect(await pendientes()).toEqual([{estado:"cancelado"},{estado:"cancelado"}]);
+    expect((await db.leadMovimiento.findMany({where:{leadId:l.id},orderBy:{version:"asc"}})).map(x=>x.etapa))
+      .toEqual(["para_contactar","en_seguimiento","visita","ganada"]);
+    expect(await operar(db,B.tenant.id,"estado")).toEqual(otra);
+  });
 });

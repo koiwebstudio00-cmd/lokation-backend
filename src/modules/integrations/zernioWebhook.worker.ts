@@ -16,6 +16,7 @@
 // mensaje descartado.
 //
 // El transporte legado de n8n se conserva únicamente para WhatsApp.
+import { contactoConfirmado } from "../crm/movimientos.js";
 import { createHash, randomUUID } from "node:crypto";
 import { abrirConversacionEnTx, registrarMensajesEnTx, derivar } from "../agent/service.js";
 import { dispatchAgentMessage } from "../agent/dispatch.service.js";
@@ -211,7 +212,7 @@ async function registrarIntervencionHumana(
     const providerMessageId =
       payload.message?.platformMessageId ?? payload.message?.id ?? payload.id ?? event.zernioEventId;
     const attachment = payload.message?.attachments?.[0];
-    await webhookRepo.insertExternalMessage(tx, {
+    const externo = await webhookRepo.insertExternalMessage(tx, {
       tenantId: cuenta.tenantId,
       conversationId: conversation.id,
       contenido: contenidoSalienteDe(payload),
@@ -229,6 +230,7 @@ async function registrarIntervencionHumana(
     await webhookRepo.markConversationHuman(tx, conversation.id);
     await webhookRepo.closePendingHandoff(tx, conversation.id, tomadoAt);
     const toma = await webhookRepo.markLeadTakenFromBusinessApp(tx, conversation.leadId, tomadoAt);
+    if (externo.count) await contactoConfirmado(tx, cuenta.tenantId, conversation.leadId, event.id, undefined, event.recibidoAt);
     if (toma.count > 0) {
       const lead = await webhookRepo.findLeadForEvent(tx, conversation.leadId);
       if (lead) await emitEvent(tx, "lead.updated", leadEventPayload(lead));

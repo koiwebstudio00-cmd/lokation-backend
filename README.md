@@ -1,9 +1,12 @@
-# Lokation · backend
+# Cubiko AI · backend
 
-> Identidad vigente: **Lokation es la plataforma SaaS. Ubikka es una inmobiliaria registrada**, con web propia en ubikka-site, separada del template web-publica. [Estado actual](../docs/ESTADO_ACTUAL.md) y [backlog](../docs/FEATURES_FUTURAS.md) pertenecen al repositorio de documentación y requieren el workspace completo para estos enlaces relativos.
+API y procesos en segundo plano para inmobiliarias. El CRM comercial se habilita por inmobiliaria y conserva la bandeja y los cierres anteriores. La validación de las fases 0 a 7 se hizo en desarrollo local.
 
+## CRM comercial
 
-API y workers de Lokation. Este repositorio Git local se creó a partir del estado de trabajo de un prototipo técnico; el remoto actual es `lokation-backend`.
+- Para integrar el panel, consultar el [contrato HTTP](docs/api-spec.md) y la [matriz de permisos](docs/permisos-rls.md).
+- Para preparar la demo de 24 consultas, seguir la [guía de Mirador](docs/plan-seed-inmobiliaria-demo.md). Usar `/consultas?vista=pipeline&cierres=todos` para incluir cierres históricos.
+- Para repetir las pruebas, migrar o suspender el piloto, seguir la [guía operativa](docs/operacion-crm.md). El [registro por fase](docs/plan-crm-comercial.md) incluye las mediciones, las huellas del seed y las capturas.
 
 ## Martina y la bandeja de consultas
 

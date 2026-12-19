@@ -1,3 +1,4 @@
+import { contactoConfirmado } from "../crm/movimientos.js";
 import { validarNovedad } from "./busquedas.js";
 import { propiedadesEnMensaje } from "./propiedades-compartidas.js";
 import { ApiError } from "../../lib/errors.js";
@@ -30,6 +31,8 @@ export async function aceptarRespuesta(auth: AccessClaims, id: string, input: Re
       throw new ApiError("CONFLICT", "Cambió la atención de este lead. Actualizá la conversación.");
     if (!chat.channelAccountId || !chat.providerConversationId)
       throw new ApiError("CONFLICT", "Este hilo todavía no tiene un canal de salida conectado.");
+    const [cuenta] = await tx.$queryRaw<{ activa: boolean }[]>`SELECT crm_canal_activo(${id}::uuid) AS activa`;
+    if (!cuenta?.activa) throw new ApiError("CONFLICT", "El canal ya no está conectado.");
     if (oportunidadId) {
       const [habilitada] = await tx.$queryRaw<{id:string}[]>`SELECT o.id FROM martina_oportunidades o JOIN martina_coincidencias m USING(tenant_id,busqueda_id,propiedad_id,conversation_id)
         JOIN conversations c ON c.id=o.conversation_id JOIN tenants t ON t.id=o.tenant_id WHERE c.id=${id}::uuid AND o.id=${oportunidadId}::uuid
@@ -93,6 +96,7 @@ export async function despacharRespuesta(send = sendThroughZernio) {
       await tx.conversationMessage.update({ where: { id: m.id }, data: {
         estadoEnvio: "aceptado", aceptadoAt: new Date(), providerMessageId: providerMessageId(res)
       } });
+      await contactoConfirmado(tx, fila.tenant_id, c.leadId, String(m.id), m.autorPanelId!);
       if (propiedades.length) await tx.leadPropiedadCompartida.createMany({ data: propiedades.map(p => ({
         tenantId: fila.tenant_id, leadId: c.leadId, mensajeId: m.id, propiedadId: p.id, titulo: p.titulo, slug: p.slug, orden: p.orden
       })), skipDuplicates: true });

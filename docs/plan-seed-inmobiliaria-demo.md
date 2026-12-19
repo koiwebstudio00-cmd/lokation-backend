@@ -1,6 +1,10 @@
 # Cubiko · Plan de implementación del seed de una inmobiliaria demo
 
-**Alcance acordado el 1 de diciembre de 2026.** Esta entrega documenta la implementación futura. La propuesta es crear una inmobiliaria independiente, **Inmobiliaria Mirador Demo** (`cubiko-mirador-demo`), con fichas y operaciones ficticias verosímiles de Tucumán, fotos reales de banco y documentos que se puedan abrir. El destino inicial propuesto es la base de desarrollo local. El análisis corresponde al backend en `dev`, revisión `6b01f7c`.
+**Estado al 19 de diciembre de 2026** — Implementado y verificado en desarrollo local. Inmobiliaria Mirador Demo (`cubiko-mirador-demo`) reúne cinco usuarios, ocho propiedades con portada, cuatro contratos, 24 consultas en nueve etapas, 20 tareas, cuatro carpetas, cuatro PDF y tres publicaciones de Feedback. Las operaciones son ficticias. El [registro de la fase 7](plan-crm-comercial.md#registro-de-la-fase-7--19-de-diciembre-de-2026) conserva las dos huellas, la distribución por etapa y las comprobaciones de aislamiento y de ausencia de envíos.
+
+## Ampliación del CRM · 18 de diciembre de 2026
+
+El comando de carga conserva las 16 consultas originales y agrega las 8 instantáneas de [la matriz comercial](plan-crm-comercial.md) con las nueve etapas. En la fase 2 se agregan seis hilos simulados con doce mensajes, seis búsquedas principales, una derivación pendiente sin reasignación automática y dos notas para los casos web y manual. En la fase 3 se agrega una derivación histórica vencida antes del pase pendiente de CRM-02, cuatro pases tomados y una nota interna de CRM-03. Cada registro se identifica por una clave estable. El verificador lee las cronologías con el rol de la aplicación. No se conectan cuentas ni se programan envíos. En una instalación limpia se habilita la lectura del tablero de Mirador. La escritura del tablero, la IA y los seguimientos quedan apagados. La fase 4 habilita la edición de la ficha en una nueva Mirador. En una demo existente se conservan las preferencias, fechas y datos editados. La fase 6 agrega envíos históricos confirmados en CRM-07 y CRM-08. El segundo incluye la respuesta y un plazo cancelado. El verificador estricto espera 24 consultas, 27 movimientos y 18 mensajes. La instalación limpia tiene ocho cierres computables. En una demo actualizada con `--usada` el verificador reconoce por ID las 16 importaciones originales y las excluye de las tasas comerciales. No usarlo como herramienta para limpiar una base en uso.
 
 ## Ejecutar la implementación local
 
@@ -11,9 +15,13 @@ npm run seed:inmobiliaria-demo
 npm run seed:inmobiliaria-demo:verify
 ```
 
+La ficha de Elena Navarro (CRM-03) agrega tres mensajes a los doce originales, dos presupuestos sucesivos en USD, una corrección humana, una segunda búsqueda en ARS, una propiedad recomendada, interés, solicitud de visita y un avance vinculado a una oportunidad. Se reutiliza la oportunidad existente si ya se había procesado esa coincidencia. En una demo usada, `npm run seed:inmobiliaria-demo:verify -- --usada` reporta aparte eventos de facturación y documentos adicionales. Ambos se incluyen en la huella. El comando sin parámetro conserva la validación estricta.
+
 El verificador usa la API del propio backend, el rol de runtime de PostgreSQL y un admin de las demos locales A/B para la prueba de aislamiento. Imprime una huella de los registros y archivos. Para reproducir la prueba de idempotencia, repetir ambos comandos y comparar las dos huellas. La fecha base se fija en la primera carga y se conserva en el tenant. Se puede indicar `DEMO_INMOBILIARIA_FECHA=AAAA-MM-DD` en esa primera ejecución. Las fotos y los PDF se leen de [los recursos de la demo](../prisma/demo-inmobiliaria/assets).
 
-## Punto de partida
+## Punto de partida del plan original
+
+Las secciones siguientes conservan el diseño del 1 de diciembre. Las 16 consultas de la matriz original son un subconjunto de las 24 actuales.
 
 | Lo que existe en el backend | Decisión para la demo |
 | --- | --- |
@@ -23,7 +31,7 @@ El verificador usa la API del propio backend, el rol de runtime de PostgreSQL y 
 | El [ciclo de alquiler](../src/modules/rentals/contracts.ts) marca la propiedad como `alquilada` al activar. El [listado de cartera](../src/modules/rentals/portfolio.ts) deriva la etiqueta visible de las fechas y del estado persistido. | Usar tres contratos `vigente` que ya comenzaron y un `finalizado` por vencimiento natural con fecha efectiva de cierre. |
 | Las [fotos](../src/modules/images/service.ts) se sirven desde el almacenamiento público. Los [documentos](../src/modules/rentals/documents.ts) usan almacenamiento privado y la [bóveda](../src/modules/rentals/vault.ts) evalúa la cadena de permisos de las carpetas. | Validar bytes y descarga para cada archivo. Probar los permisos con identidades del panel, además de contar filas. |
 
-## Datos que se cargarán
+## Datos de la muestra original
 
 ### Equipo, propiedades y alquileres
 
@@ -61,14 +69,14 @@ Agregar una nota humana con autor, fecha y contexto útil por consulta. Registra
 
 ### Tareas, archivos y feedback
 
-Crear **20 tareas**, cuatro por integrante, una en cada estado admitido por el [módulo de tareas](../src/modules/tasks/routes.ts). Un admin figura como creador. Incluir descripción accionable, prioridad y fecha límite, con vencimientos pasados y futuros coherentes.
+Crear **20 tareas**, cuatro por integrante, una en cada estado admitido por el [módulo de tareas](../src/modules/tasks/routes.ts). Un admin figura como creador. Incluir prioridad y fecha límite, con vencimientos pasados y futuros coherentes. La tarea vinculada a CRM-04 usa título neutro y descripción vacía. Las demás llevan una descripción accionable. La actualización de una demo anterior solo sustituye el texto original de la visita de ventas.b.
 
 | Asignación | Pendiente | En curso | Completada | Cancelada |
 | --- | --- | --- | --- | --- |
 | Admin de dirección | Revisar valores de venta | Preparar reunión de cartera | Aprobar ficha P05 | Reunión comercial duplicada |
 | Admin de alquileres | Revisar depósito P01 | Conciliar documentación P02 | Archivar cierre P04 | Reprogramación de entrega P04 |
 | Vendedor A | Confirmar visita P07 | Responder sobre gastos P05 | Entregar inventario P03 | Segunda visita P05 desistida |
-| Vendedor B | Coordinar visita P04 | Preparar propuesta P06 | Actualizar fotos P08 | Visita P06 reprogramada |
+| Vendedor B | Coordinar visita (CRM-04, P08) | Preparar propuesta P06 | Actualizar fotos P08 | Visita P06 reprogramada |
 | Community | Redactar publicación P04 | Editar carrusel P08 | Preparar portada P06 | Publicación duplicada P05 |
 
 Crear **cuatro carpetas y cuatro PDF legibles**. Cada documento tendrá título, nombre original, MIME, tamaño real, autor y `visibility = interna`. Un admin cargará los documentos con `accessMode = inherit` dentro de su carpeta. Así el recorrido comprueba tanto la jerarquía como el permiso efectivo.
@@ -94,7 +102,7 @@ Crear **tres entradas de feedback** con `autorId`, `autorNombre`, título, descr
 
 - En una base local migrada, ejecutar el nuevo comando dos veces con la misma fecha base. Verificar mismos IDs y hashes, cinco integrantes activos (2/2/1), ocho fichas completas con portada y cuatro contratos sobre cuatro inmuebles distintos. La segunda pasada tampoco duplica notas, eventos, avisos ni archivos. Repetir después de interrumpir la carga entre escritura de bytes y confirmación de filas.
 - Abrir la URL de **cada** portada en `/media` y comprobar HTTP 200, MIME de imagen y contenido decodificable. Descargar los cuatro PDF con una sesión autorizada y verificar nombre, tamaño, hash y contenido. Con un vendedor sin permiso o un usuario ajeno, la descarga privada debe fallar también por ID directo. Las fotos son públicas por diseño.
-- Abrir la bandeja con los filtros del panel y contar cuatro consultas por canal, una por estado dentro de cada canal. Inspeccionar los 16 detalles, los campos exigidos, la cronología y las notas de cierre. Desde cada vendedor, comprobar al menos su WhatsApp asignado. Desde community, comprobar que carece de acceso al CRM y a los datos internos de las propiedades.
+- Comprobar las 24 consultas con `cierres=todos`. En el subconjunto de las 16 originales hay cuatro por canal, una por estado dentro de cada canal. Inspeccionar los detalles, los campos exigidos, la cronología y las notas de cierre. Desde cada vendedor, comprobar al menos su WhatsApp asignado. Desde community, comprobar que carece de acceso al CRM y a los datos internos de las propiedades.
 - Consultar Alquileres como admin. Deben aparecer tres contratos vigentes en propiedades alquiladas y uno finalizado con fin pasado, cierre y ficha republicada. Comprobar importes, partes e historial en el detalle.
 - Como admin, verificar 20 tareas. Como cada vendedor y como community, ver las cuatro propias. Comprobar los permisos de la tabla de carpetas, incluida la diferencia entre editar y leer la agenda. Verificar tres publicaciones de feedback con sus autores desde la demo.
 - Con el cliente de runtime y un segundo tenant de prueba, comprobar aislamiento de consultas, alquileres, tareas, documentos y feedback. Comprobar que siguen pasando `npm run seed:verify` sobre sus fixtures A/B y las pruebas existentes de CRM, contratos, community, bóveda y feedback. El cambio queda acotado a comandos, recursos y verificación del seed.
