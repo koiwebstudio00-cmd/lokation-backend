@@ -1,7 +1,9 @@
 import { providerMessageId, type SendResult } from "./dispatch.service.js";
 import { zernioFetch } from "../../lib/zernio.js";
+import { cupoRestante } from "../../lib/limites.js";
 import { runWithContext } from "../../lib/prisma.js";
 import * as agentRepo from "./repo.js";
+import { correspondeInsistir } from "./seguimiento-criterio.js";
 import * as followups from "./followup.repo.js";
 import * as outbound from "./outbound.repo.js";
 import { finalizarSeguimientoFantasma } from "./service.js";
@@ -65,11 +67,13 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
           agentRepo.findTenantFollowupSettings(tx, claimed.tenantId),
           agentRepo.findActiveChannelAccount(tx, claimed.channelAccountId!)
         ]);
-        return { settings, channel };
+        const permitido = settings?.estado === "activo" && settings.agentEnabled && settings.followupEnabled &&
+          await correspondeInsistir(tx, claimed.tenantId, claimed.leadId, claimed.id, claimed.followupStep);
+        return { settings, channel, permitido };
       }
     );
     const { settings, channel } = context;
-    if (settings?.estado !== "activo" || !settings.agentEnabled || !settings.followupEnabled) {
+    if (!settings || !context.permitido) {
       await runWithContext(WORKER_CTX, (tx) =>
         followups.cancel(tx, claimed.id, claimed.followupClaimedAt!)
       );
@@ -102,9 +106,11 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
 
     // Si la API estuvo caída más de la ventana admitida, no enviamos mensajes
     // viejos fuera de contexto: pasamos directamente a la clasificación final.
+    // Lo mismo si la inmobiliaria ya usó los seguimientos del mes.
     if (
-      claimed.lastLeadMessageAt &&
-      now.getTime() - claimed.lastLeadMessageAt.getTime() >= FOLLOWUP_WINDOW_MS
+      (claimed.lastLeadMessageAt &&
+        now.getTime() - claimed.lastLeadMessageAt.getTime() >= FOLLOWUP_WINDOW_MS) ||
+      await cupoRestante(claimed.tenantId, "seguimientos") <= 0
     ) {
       await runWithContext(WORKER_CTX, (tx) =>
         followups.promoteToFinal(tx, claimed.id, claimed.followupClaimedAt!, now)

@@ -1,3 +1,4 @@
+import { esChatDeAlquiler } from "./pedidos-alquiler.js";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { zernioFetch } from "../../lib/zernio.js";
@@ -150,7 +151,8 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
         tenantId: input.tenantId, leadId: current.leadId, mensajeId: mensaje.id,
         propiedadId: p.id, slug: p.slug, titulo: p.titulo, orden: p.orden
       })) });
-      if (!input.handoffId && current.canal === "whatsapp" && current.followupEnabled) {
+      if (!input.handoffId && current.canal === "whatsapp" && current.followupEnabled &&
+          !await esChatDeAlquiler(tx, input.conversationId)) {
         await tx.conversation.update({ where: { id: input.conversationId }, data: {
           followupStep: 1,
           followupDueAt: new Date(Date.now() + FOLLOWUP_DELAY_MS),

@@ -7,6 +7,7 @@ describe.runIf(DB_AVAILABLE)("Límite de propiedades", () => {
   const app = buildTestApp();
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let b: typeof a;
+  let plan: string;
 
   async function sesion(email: string) {
     const agente = request.agent(app);
@@ -20,12 +21,13 @@ describe.runIf(DB_AVAILABLE)("Límite de propiedades", () => {
   let otra: typeof admin;
 
   const borrador = (titulo: string) => ({ titulo, operacion: "venta", tipo: "casa", precio: 1000, estado: "borrador" });
-  const limitar = (propertyLimit: number) =>
-    adminDb().tenant.update({ where: { id: a.tenant.id }, data: { propertyLimit } });
+  const limitar = (propiedades: number | null) =>
+    adminDb().tenant.update({ where: { id: a.tenant.id }, data: { limites: { propiedades } } });
   const total = () => adminDb().property.count({ where: { tenantId: a.tenant.id } });
 
   beforeAll(async () => {
     await truncateAll();
+    plan = (await adminDb().plan.findFirstOrThrow({ where: { nombre: "Inicial" } })).id;
     a = await seedTenantWithUsers("limite-a");
     b = await seedTenantWithUsers("limite-b");
     admin = await sesion(a.admin.email);
@@ -34,7 +36,7 @@ describe.runIf(DB_AVAILABLE)("Límite de propiedades", () => {
   });
   beforeEach(async () => {
     await adminDb().property.deleteMany({});
-    await adminDb().tenant.updateMany({ data: { propertyLimit: 80 } });
+    await adminDb().tenant.updateMany({ data: { planId: plan, limites: {} } });
   });
 
   it("arranca en 80 y cuenta todo el inventario, también para el vendedor", async () => {
@@ -85,6 +87,9 @@ describe.runIf(DB_AVAILABLE)("Límite de propiedades", () => {
     await admin.enviar("post", "/properties", borrador("Reemplazo")).expect(201);
     await limitar(2);
     await admin.enviar("post", "/properties", borrador("Con el límite ampliado")).expect(201);
+    await limitar(null);
+    await admin.enviar("post", "/properties", borrador("Sin límite")).expect(201);
+    expect((await admin.get("/properties/quota")).body).toEqual({ usadas: 3, limite: null });
   });
 
   it("crea el alquiler con propiedad nueva mientras haya lugar", async () => {

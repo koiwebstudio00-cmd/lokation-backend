@@ -21,7 +21,6 @@ export async function resumenFicha(tx: Tx, auth: AccessClaims, id: string, selec
     where: { tenantId, id, ...(auth.rol === "agente" && { assignedTo: auth.userId }) },
     select: { nombre: true, estado: true, etapa: true, etapaVersion: true, fichaAnterior: true, createdAt: true,
       property: { select: { id: true, titulo: true, estado: true } },
-      tenant: { select: { crmFichaEditable: true, crmEscritura: true } },
       conversations: { orderBy: [...orden], take: 1, select: { id: true, temperatura: true, resumen: true, resumenAt: true,
         intencion: true, tipoPropiedad: true, zonas: true, ciudad: true, dormitoriosMin: true,
         moneda: true, presupuestoMin: true, presupuestoMax: true } } }
@@ -84,8 +83,8 @@ export async function resumenFicha(tx: Tx, auth: AccessClaims, id: string, selec
   const compromiso = busqueda?.siguientePaso || null;
   return {
     version: Math.max(0,...cambios.map(c => c.version)), datos, fuentes, falta: faltantes(datos),
-    editable: lead.tenant.crmFichaEditable && !["ganada","perdida"].includes(lead.estado),
-    puede_mover: lead.tenant.crmEscritura, etapa:lead.etapa, etapa_version:lead.etapaVersion,
+    editable: !["ganada","perdida"].includes(lead.estado),
+    etapa:lead.etapa, etapa_version:lead.etapaVersion,
     conversacion_id: chat?.id ?? null, busqueda_id: adicional, busquedas,
     origen: lead.property?.estado === "borrador" ? null : lead.property,
     compromiso, fecha: busqueda?.fechaPaso?.toISOString().slice(0,10) ?? null,
@@ -117,8 +116,6 @@ export async function editarFicha(auth:AccessClaims,id:string,d:z.infer<typeof e
     await tx.$queryRaw`SELECT id FROM conversations WHERE tenant_id=${tenantId}::uuid AND lead_id=${id}::uuid ORDER BY id FOR UPDATE`;
     const lead = await bloquearConsulta(tx,auth,id);
     if (["ganada","perdida"].includes(lead.estado)) throw new ApiError("CONFLICT","La consulta está cerrada.");
-    const t = await tx.tenant.findUniqueOrThrow({where:{id:tenantId},select:{crmFichaEditable:true}});
-    if (!t.crmFichaEditable) throw new ApiError("FORBIDDEN","La edición de fichas está deshabilitada.");
     const chat = await tx.conversation.findFirst({where:{tenantId,leadId:id},orderBy:[...orden],select:{id:true}});
     const conversationId = d.campo === "temperatura" ? chat?.id ?? null : null;
     if (!chat && d.campo === "temperatura") throw new ApiError("CONFLICT","No hay conversación para evaluar.");

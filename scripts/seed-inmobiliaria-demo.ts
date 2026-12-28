@@ -181,7 +181,7 @@ try {
     assert(/^\d{4}-\d{2}-\d{2}$/.test(date) && base.toISOString().startsWith(date), "Fecha base inválida.");
     if (existing) assert.equal(existing.createdAt.toISOString().slice(0,10), date, "La demo ya tiene otra fecha base.");
     else await tx.tenant.create({ data: { id: tenantId, slug, nombre: "Inmobiliaria Mirador Demo",
-      agentEnabled: false, followupEnabled: false, crmLectura: true, crmFichaEditable: true, createdAt: base } });
+      agentEnabled: false, followupEnabled: false, crmAutomatizaciones: false, crmAvisos: false, createdAt: base } });
     await tx.$executeRaw`SELECT set_config('app.crm_demo','1',true)`;
     await staff(tx);
     await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true),

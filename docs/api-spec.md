@@ -53,10 +53,11 @@
 | Método | Ruta | Rol | Descripción |
 |---|---|---|---|
 | GET | `/tenants` | super_admin | Lista con estado y contadores |
-| POST | `/tenants` | super_admin | `{ nombre, slug, admin_email }` → crea tenant + invitación de admin (ver `onboarding.md`) |
+| POST | `/tenants` | super_admin | `{ nombre, slug, admin_email, plan_id?, martina? }` → crea tenant + invitación de admin (ver `onboarding.md`). Sin `plan_id` usa el plan más antiguo |
 | GET | `/tenants/current` | admin, agente | Tenant propio con config |
 | PATCH | `/tenants/current` | admin | `{ logo_url?, config_sitio?, agente_activo?, seguimiento_activo?, seguimiento_mensaje_1?, seguimiento_mensaje_2? }`. Los mensajes son texto no vacío de hasta 1000 caracteres |
-| PATCH | `/tenants/:id` | super_admin | Suspender/reactivar |
+| PATCH | `/tenants/:id` | super_admin | `{ estado }` suspende o reactiva. `{ plan_id?, limites?, martina? }` cambia el plan, las excepciones o habilita Martina |
+| GET | `/tenants/current/consumo` | admin | Mensajes y seguimientos de Martina de este mes, con su límite |
 
 *(Dominios/subdominios custom: fuera de alcance por ahora.)*
 
@@ -91,7 +92,7 @@ Un borrador no lo ven el sitio, el export, el agente de IA ni el portal (RLS), y
 
 **Campos editables** (alta y PATCH): descripción, dirección, `zona`, `ciudad`, `punto_referencia`, ambientes, `dormitorios` (0 = Monoambiente), baños, superficies, `notas`, `requisitos`, mapa `lat/lng/link_maps`; alquiler `destino`, `plazo_contrato` (+ `a_convenir`), `plazo_otro`, `ajuste` (+ `semestral`, `anual`), `ajuste_otro`, `indice_ajuste` (+ `casa_propia`, `otro`, `a_convenir`), `indice_otro`, `indice_fijo_pct`, `expensas`, `mascotas` (+ `a_convenir`), `amoblado` (+ `semiamoblado`), `precio_alquiler`, `moneda_alquiler`; formulario único `cochera`, `cochera_cubierta`, `ambientes_lista`, `medidas_lote`, `comodidades`, `servicios` (listas de etiquetas cerradas), `acepta_ninos`, `garantia`, `deposito`, `deposito_detalle`, `disponibilidad`, `disponible_desde` (`AAAA-MM-DD`).
 
-- **Límite:** cada inmobiliaria tiene un máximo de propiedades (`tenants.property_limit`, 80 por defecto). Cuenta todo el inventario, también borradores, privadas y las de Alquileres. Al llegar, las altas (`POST /properties`, `POST /rental-properties` y `POST /rental-contracts` con `nueva_propiedad`) responden `422 LIMIT_EXCEEDED`; editar y eliminar siguen funcionando.
+- **Límite:** cada inmobiliaria tiene el máximo de propiedades de su plan (80 en el inicial) o uno propio. `limite: null` es sin límite. Cuenta todo el inventario, también borradores, privadas y las de Alquileres. Al llegar, las altas (`POST /properties`, `POST /rental-properties` y `POST /rental-contracts` con `nueva_propiedad`) responden `422 LIMIT_EXCEEDED`; editar y eliminar siguen funcionando.
 - **Tipos:** `departamento, casa, duplex, quinta, local_comercial, oficina, galpon, estacionamiento, terreno, otro`. `monoambiente` ya no es un tipo: si llega se guarda como departamento con 0 dormitorios.
 - **`user_id` (responsable):** solo admin puede mandar otro usuario, y tiene que ser un admin o agente activo del tenant (`400` si no; `403` si lo intenta un agente).
 - **`datos_internos`:** `{ llaves, visitas, garantia_detalle }`. Se guardan en `property_datos_internos`; nunca salen por el export, el sitio, el agente, el portal, los webhooks ni a `community`.
@@ -116,19 +117,19 @@ Gestión de consultas/leads. Canales activos en el código: formularios del siti
 | GET | `/leads` | admin, agente | Admin: todos; agente: asignados, de sus propiedades y libres, salvo WhatsApp sin asignar mientras Sofía lo atiende. Cada lead incluye `tomadoAt`, `tomadoPor`, `tomadoOrigen` (`panel\|whatsapp_business_app\|sistema`) y `takenBy` (`id`, `nombre`; null si no se conoce la persona física). Filtros: `estado, canal, clasificacion, assigned_to, property_id, sin_tomar, q` (nombre/email/teléfono). `sin_tomar=true` filtra `tomadoAt=null`; `false`, los ya tomados |
 | POST | `/leads` | admin, agente | Alta manual (`canal = manual`), ej. consulta telefónica |
 | POST | `/leads/:id/take` | admin, agente asignado o agente sobre lead libre no WhatsApp | Registra la primera toma de forma idempotente y transfiere `assignedTo` al usuario actual. Un WhatsApp controlado por Sofía debe pasar primero por el handoff. No cambia `estado`. Si hay conversación activa, la pasa a humano y cierra el handoff pendiente |
-| POST | `/conversations/:id/take` | admin, agente asignado | Toma el chat mediante la misma operación universal: marca y asigna el lead al usuario actual, pasa la conversación a humano y cierra el handoff |
+| POST | `/conversations/:id/take` | admin, agente asignado | Toma el chat mediante la misma operación universal: marca y asigna el lead al usuario actual, pasa la conversación a humano y cierra el handoff. Un admin puede tomar un chat conectado mientras lo atiende Martina o espera a otra persona (ese handoff queda `rechazado`); si otra persona ya lo atiende responde `409`. |
 | GET | `/leads/:id` | quien lo ve | Lead + notas de seguimiento + propiedad asociada + datos de toma (`tomadoAt`, `tomadoPor`, `tomadoOrigen`, `takenBy`) |
 | PATCH | `/leads/:id` | admin, agente asignado | `{ estado?: nueva\|en_contacto, clasificacion?: potencial\|fantasma\|null, assigned_to? }` (reasignar: solo admin) → evento `lead.updated`. Marcar `fantasma` manualmente apaga a Sofía y cancela seguimientos, pero no asigna ni cambia el responsable |
 | POST | `/leads/:id/notes` | quien lo ve | `{ nota }` — historial de seguimiento |
 | GET | `/leads/stats` | admin | Contadores por estado, canal y clasificación (`por_clasificacion`, con `sin_clasificar` para los null) |
 
-### CRM comercial · capacidades, etapas y actividad
+### CRM comercial · etapas y actividad
 
 Rutas bajo `/v1`, con sesión de admin o agente y CSRF para escrituras. Las columnas nuevas de la consulta son `etapa`, `etapaDesde`, `etapaEstimada`, `etapaVersion` y `recontactoVenceAt`. La fecha estimada identifica una importación histórica. La versión inicial es 1 y cambia con la etapa o corrección de cierre. La toma por sí misma conserva esa versión.
 
 | Método | Ruta | Contrato |
 | --- | --- | --- |
-| GET | `/leads/capacidades` | Devuelve los booleanos `crmLectura`, `crmEscritura`, `crmFichaEditable`, `crmAutomatizaciones` y `crmAvisos`. La edición de la ficha requiere `crmFichaEditable`. `crmAutomatizaciones` controla las reglas de seguimiento y `crmAvisos` los avisos comerciales. |
+| GET | `/leads/opciones` | Devuelve `diasCierres`, los días de cierres recientes que muestra el tablero. El tablero, los movimientos y la ficha editable están disponibles para toda inmobiliaria. Los recordatorios y sus avisos se eligen en `/crm/gestion`. |
 | GET | `/leads/propiedades` | Devuelve `data` con `id` y `titulo` de propiedades visibles con consultas de la bandeja. Excluye borradores y el probador web. |
 | GET | `/leads/pipeline` | Requiere lectura. Una columna por etapa o solo la elegida con `etapa`. Cada columna tiene `etapa`, `total`, `tarjetas` y `siguiente`. El corte temporal aparece en `cierres_desde`. |
 | GET | `/leads/:id/ficha/rapida` | Admin o vendedor asignado. Devuelve datos y fuentes por campo, versión, búsquedas, faltantes, compromiso, temperatura y hasta tres recomendaciones y reacciones recientes. Acepta `busqueda_id` para seleccionar otra búsqueda. |
@@ -155,7 +156,7 @@ Las tarjetas incluyen identidad, etapa y versión, canal, responsable, propiedad
 
 El filtro `temperatura` acepta `fria`, `tibia`, `caliente` y `sin_evaluar`. Usa el hilo visible más reciente, con desempate por ID. Sin evaluar incluye consultas sin conversación. `atencion=true` requiere una derivación pendiente y `sin_tomar=true` selecciona consultas sin fecha de toma.
 
-Para comparar con la lista, enviar los mismos `q`, `canal`, `assigned_to`, `property_id`, `estado`, `etapa`, `temperatura`, `clasificacion`, `atencion`, `sin_tomar`, `excluir_agente_web` y elegir `cierres=todos`. El valor predeterminado `recientes` usa `diasCierres` de `/v1/leads/capacidades` para ganadas y perdidas (30 días por defecto). Pipeline y actividad admiten `limit` de 1 a 50 (15 por defecto) y orden descendente por fecha e ID. Para continuar una columna enviar su `etapa` y el `cursor` opaco devuelto en `siguiente`, conservando los filtros. Un valor nulo indica fin.
+Para comparar con la lista, enviar los mismos `q`, `canal`, `assigned_to`, `property_id`, `estado`, `etapa`, `temperatura`, `clasificacion`, `atencion`, `sin_tomar`, `excluir_agente_web` y elegir `cierres=todos`. El valor predeterminado `recientes` usa `diasCierres` de `/v1/leads/opciones` para ganadas y perdidas (30 días por defecto). Pipeline y actividad admiten `limit` de 1 a 50 (15 por defecto) y orden descendente por fecha e ID. Para continuar una columna enviar su `etapa` y el `cursor` opaco devuelto en `siguiente`, conservando los filtros. Un valor nulo indica fin.
 
 Ejemplo de movimiento con versión 2 y respuesta abreviada del servidor
 
@@ -170,7 +171,7 @@ Content-Type: application/json
 {"lead":{"id":"4762534c-ebe5-4a3b-9280-555337a8007c","estado":"en_contacto","etapa":"visita","etapaVersion":3,"etapaDesde":"2026-12-18T15:00:00.000Z"}}
 ```
 
-Los cambios versionados devuelven esta proyección también al reintentar la misma operación. Reutilizar un UUID con otro contenido o enviar una versión vencida devuelve 409. Tras un conflicto volver a leer antes de decidir. El servidor rechaza datos o cursores inválidos con 400, capacidades insuficientes con 403 y recursos ocultos por RLS con 404.
+Los cambios versionados devuelven esta proyección también al reintentar la misma operación. Reutilizar un UUID con otro contenido o enviar una versión vencida devuelve 409. Tras un conflicto volver a leer antes de decidir. El servidor rechaza datos o cursores inválidos con 400, permisos insuficientes con 403 y recursos ocultos por RLS con 404.
 
 Solo el sistema establece `con_agente`. Para devolver a `para_contactar` se exige motivo. Se puede pasar a `dormida` desde `en_seguimiento` y a `recontacto` desde `dormida` con constancia en el motivo. Una visita o negociación representa confirmación manual. Los cierres se corrigen por la ruta de cierre. La [matriz de estados](plan-crm-comercial.md) especifica la compatibilidad con los cuatro estados previos.
 
@@ -183,6 +184,7 @@ Solo el sistema establece `con_agente`. Para devolver a `para_contactar` se exig
 | `GET /v1/tasks?leadId=<uuid>` | Mantiene paginación y filtros. Solo cuenta vínculos visibles. Cada tarea lleva `consulta` con `leadId` y `lead.assignedTo`, o null. |
 | `POST /v1/tasks` | Admin. Agregar `leadId` opcional, `assignedToId` de un admin o del vendedor vigente y `dueDate` opcional en formato AAAA-MM-DD. |
 | `PATCH /v1/tasks/:id` | Admin puede cambiar el vínculo o quitarlo mediante `leadId: null`. El responsable puede cambiar únicamente `status`. |
+| `martina` en cada tarea | Pedido de un inquilino o propietario que anotó Martina: `{ tipo, contacto, requestId, conversation: { leadId } }`, o null. `contacto` es `inquilino`, `propietario` o `sin_verificar`. `leadId` también filtra estas tareas. El estado de la tarea y el de la solicitud se siguen entre sí. |
 
 Para una tarea vinculada, elegir como título Coordinar visita, Realizar seguimiento, Preparar propuesta o Revisar documentación. La descripción queda vacía. El estado de la tarea es independiente de visitas, etapas y cierres.
 
@@ -291,7 +293,23 @@ vendedor, silencia el bot y marca la atención con usuario desconocido; uno con
 
 ### Seguimiento automático de WhatsApp
 
-`agente_activo` es el interruptor global de Sofía para el tenant. Cuando está
+### Planes, límites y consumo
+
+`super_admin` administra los planes en `/platform/plans` (`GET`, `POST`, `PATCH /:id`, `DELETE /:id`; un plan en uso no se elimina). Un plan es `{ nombre, limites }`. Las claves de `limites` son `propiedades`, `usuarios`, `canales`, `mensajes_ia` y `seguimientos`; `null` o ausente es sin límite. `tenants.limites` guarda las excepciones de una inmobiliaria con la misma forma: una clave presente pisa al plan.
+
+| Límite | Al completarlo |
+|---|---|
+| `propiedades`, `usuarios`, `canales` | El alta responde `422 LIMIT_EXCEEDED`. Lo existente sigue funcionando. En usuarios cuentan las invitaciones pendientes; en canales, WhatsApp e Instagram |
+| `mensajes_ia` (mes) | Las consultas nuevas pasan al equipo con el motivo `limite_mensual` y un aviso fijo. No se llama al modelo |
+| `seguimientos` (mes) | No se mandan más recordatorios ni novedades hasta el mes siguiente |
+
+El mes es calendario, en horario de Tucumán. Se avisa a los administradores al 80 % y al completar cada cupo; al completarlo también a la plataforma. Un mensaje se cuenta al enviarse: borrar la consulta no devuelve cupo.
+
+`consumo_mensual` suma mensajes, seguimientos y los tokens que informa `agent-ia` en `uso` (respuestas, lectura de adjuntos y pruebas). `GET /platform/tenants/:id` agrega `metricas`: uso del plan, actividad del mes y doce meses de consumo. Son solo totales, sin nombres, teléfonos ni mensajes.
+
+`tenants.martina_habilitada` se cambia únicamente desde la plataforma. Deshabilitarla corta las credenciales de `agent-ia` para esa inmobiliaria y cancela los seguimientos. Las consultas siguen entrando.
+
+`agente_activo` es la pausa de Martina que maneja la inmobiliaria. Encenderla requiere `martina_habilitada`; si no, responde 409. Cuando está
 en `false`, `conversation.bot_activo` se devuelve en `false` aunque la
 conversación conserve `estado=bot`, y se cancelan todos los seguimientos
 pendientes. Al volver a encenderlo no se reponen vencimientos anteriores: Sofía
@@ -373,9 +391,23 @@ Respuesta: `{ data, meta }`. Cada propiedad agrega `precio_consulta` y
 `moneda_consulta` según la operación, sin modificar `precio`/`moneda` existentes.
 `meta` agrega `filtros_aplicados` y `advertencias` (array de strings).
 
+Sin `sort` se ordena por relevancia: destacada, con fotos, dormitorios justos, precio cercano al presupuesto y carga reciente. `sort=recent` conserva el orden anterior. `tipo=monoambiente` incluye los departamentos con 0 dormitorios.
+
+`alternativas_mas_dormitorios` trae hasta tres opciones cuando la búsqueda fija `dormitorios_max`, `precio_max` y `moneda`: más dormitorios y hasta un 10% sobre el tope, con `diferencias` en texto. Nunca cuentan como coincidencias.
+
+### Buscar parecidas
+
+`GET /agent/properties/:idOrSlug/similares`: propiedades ofrecibles parecidas a una de referencia, con `agent:read`. Acepta `operacion`, `precio_max`, `moneda`, `mascotas`, `excluir_slugs`, `conversacion_id` (omite las descartadas en ese chat) y `limit` (default 5, máximo 10). Filtra por operación, tipo compatible, un dormitorio de diferencia y entre 70% y 130% del precio; `precio_max` reemplaza ese techo y, si su `moneda` es otra, se busca en esa moneda sin convertir. Ordena por zona, ciudad, tipo, dormitorios y precio.
+
+Cada resultado agrega `precio_consulta`, `moneda_consulta` y `diferencias`. `meta.referencia` es la propiedad consultada. La referencia puede estar reservada, vendida, alquilada o próxima a publicarse; borradores, pausadas y ajenas responden 404.
+
+### Propiedades que ya no se ofrecen
+
+`ver_propiedad`, `identify` y `similares` devuelven de una reservada, vendida, alquilada o próxima solo `{ id, titulo, estado, disponible: false }`: sin precio, dirección, fotos ni enlace.
+
 ### Identificar una referencia
 
-`GET /agent/properties/identify?referencia=...`: string obligatorio, 1 a 500
+`GET /agent/properties/identify?referencia=...&direccion_estricta=true`: con `direccion_estricta`, una referencia con altura se compara solo con la dirección; un título que la mencione no la reemplaza y no se proponen otras alturas. `referencia` es un string obligatorio, 1 a 500
 caracteres. Acepta dirección/título, UUID, slug generado con prefijo de operación
 y URL del dominio público configurado para el tenant. No descarga URLs.
 Enlaces externos requieren otra referencia; no se leen redes sociales.
@@ -383,10 +415,53 @@ Enlaces externos requieren otra referencia; no se leen redes sociales.
 Respuesta 200: `{ resultado, propiedad, candidatos, total, motivo? }`.
 `resultado`: `identificada`, `ambigua` o `no_identificada`. `propiedad` es null
 salvo identificación; `candidatos` contiene hasta 5 propiedades públicas para
-aclarar, no confirmaciones. `total` puede superar cinco. No filtra estado,
-para reconocer una unidad vendida o reservada sin ofrecerla como disponible.
+aclarar, no confirmaciones. `total` puede superar cinco. Reconoce también
+una unidad reservada, vendida, alquilada o próxima, sin ofrecerla.
 Si la altura no coincide, las referencias similares quedan ambiguas; nunca se
 confirma automáticamente otra altura. Tampoco se elige una unidad si hay varias.
+
+### Configuración de Martina
+
+`PATCH /tenants/current` acepta en `agent_config` los datos propios de la inmobiliaria, todos opcionales. Los requisitos para alquilar no van acá: son de cada propiedad. Campos: `nombre` (40), `presentacion` (160), `quien_atiende` (60), `ciudad` (100), `tono` (300), `faq` (4000), `reglas_catalogo` (2000), `instructions` (6000), `model`, y `plantilla_novedades` con `idioma_plantilla`. Sin configuración, Martina atiende con la guía común de `agent-ia`. `GET /agent/config` agrega `inmobiliaria: { nombre }`.
+
+### Origen de cada mensaje y adjuntos
+
+`GET /agent/conversations/:id/context` agrega `inmobiliaria`, `campos_corregidos` (campos de la ficha que editó el equipo) y, por mensaje, `cita` (`{ rol, extracto }` o `{ desconocida: true }`), `anuncio` (`{ headline, body }` del aviso por el que llegó) y `automatico` en los recordatorios.
+
+Los adjuntos de WhatsApp e Instagram se bajan de Zernio (la API key solo viaja a `zernio.com`) y se guarda una copia privada en `LOCAL_STORAGE_DIR/private`, con el tipo tomado del contenido y hasta 20 MB. Se guardan aunque el chat lo atienda una persona. Al borrar la consulta se borran sus archivos.
+
+| Adjunto | Qué lee Martina |
+|---|---|
+| Audio (OGG, MP3, M4A, WebM) | `[Audio]` y la transcripción |
+| Imagen (JPG, PNG, WebP) | `[Imagen, sin verificar]`, qué es y las referencias a propiedades |
+| PDF, Word (`docx`), planilla (`xlsx`), texto o CSV | `[Archivo, sin verificar]`, qué es, qué pide y las referencias |
+| Video, HEIC, `doc`, `xls` o ilegible | `[Video, sin leer]` o equivalente: Martina pide que se lo cuenten |
+
+La lectura la hace `agent-ia` por `POST /adjunto` y reemplaza una única vez el contenido del mensaje. De la documentación personal (identidad, recibos, contratos, comprobantes) se indica solo de qué se trata. Si un adjunto no se puede bajar o su formato no se admite, el chat se deriva a una persona.
+
+`GET /leads/:id/hilo` agrega `archivos: [{ id, nombre, mime, size }]` a los mensajes que los tienen. `GET /conversations/archivos/:id/ticket` (sesión del panel) devuelve `{ url }`, válida por cinco minutos, para quien puede ver ese mensaje.
+
+### Datos de la propiedad para Martina
+
+`GET /agent/properties`, `/identify`, `/:idOrSlug` y `/similares` incluyen `garantia`, `deposito`, `deposito_detalle`, `acepta_ninos`, `disponibilidad`, `disponible_desde`, `cochera`, `cochera_cubierta`, `ambientes_lista`, `comodidades`, `servicios`, `medidas_lote`, `punto_referencia` e `indice_otro`. El detalle interno de la garantía no sale. Los filtros de zona y `q` también miran `punto_referencia`.
+
+### Seguimientos
+
+Un recordatorio sale solo si quedó una pregunta de Martina sin responder. No se envía a quien se despidió, lo está pensando o pidió la baja. A quien ya contó qué busca se le manda uno solo y no se marca como `fantasma`. Tras el segundo sin respuesta, la consulta pasa a `dormida` con un responsable. Si la persona vuelve a escribir antes de que alguien tome el chat, vuelve a `con_agente` y Martina la retoma; al derivarla otra vez la recibe el mismo responsable si sigue disponible.
+
+Los dos textos los escribe la inmobiliaria en Ajustes (`seguimiento_mensaje_1` y `seguimiento_mensaje_2`), con uno propuesto por defecto. **Pendiente:** que Martina los redacte con IA según cada charla cuando la inmobiliaria no escribió los suyos. Los recordatorios salen dentro de las 24 horas del último mensaje del lead. Pasado ese plazo WhatsApp solo admite plantillas aprobadas por Meta, que gestiona cada inmobiliaria: hoy se usa una para avisar de propiedades nuevas.
+
+### Pedidos de inquilinos y propietarios
+
+`GET /agent/conversations/:id/context` agrega `alquileres: { contactos, pedidos }`. `contactos` trae los contratos de quien escribe, reconocido por el número que informa WhatsApp (teléfono o WhatsApp de Personas), con `rol`, `contrato_id`, propiedad y estado. `pedidos` trae lo ya anotado en el chat. No incluye importes ni datos de la otra parte.
+
+`POST /agent/conversations/:id/pedido-alquiler` con scope `agent:write` recibe `{ turn_id, tipo, titulo, detalle, contrato_id?, nombre?, direccion? }`. `tipo` es `consulta`, `reclamo`, `reparacion` u `otro`. La prioridad la fija la API: `alta` para reclamos y reparaciones, `normal` (media) para el resto. Crea una tarea para el responsable de la propiedad o un admin, la solicitud de Alquileres del contrato y un aviso. Reintentar un turno no duplica: hay a lo sumo un pedido por tipo en cada turno.
+
+Responde `{ registrado: true, prioridad }`, o `{ registrado: false, motivo }` con `elegir_propiedad` (más de un contrato, con `opciones`) o `faltan_datos` (teléfono sin reconocer y sin `nombre` y `direccion`). Con esos dos datos queda una tarea sin verificar, sin solicitud. Los chats de alquileres no reciben los seguimientos automáticos de venta.
+
+### Derivación sin vendedores
+
+Si la inmobiliaria no tiene vendedores activos, la derivación se asigna a un admin activo. Si tiene vendedores y ninguno está disponible, espera como hasta ahora.
 
 ### Catálogo en contexto
 

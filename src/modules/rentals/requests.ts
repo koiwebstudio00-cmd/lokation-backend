@@ -260,7 +260,8 @@ requestRoutes.get(paths("/:id"), async (req, res) => {
     const messages =
       await tx.$queryRaw`SELECT m.id,m.kind,m.body,m.internal,m.created_at,
    ${ctx.rol === "portal" ? Prisma.sql`jsonb_build_object('section',m.event->>'section')` : Prisma.sql`m.event`} AS entry,
-   CASE WHEN m.author_account_id IS NOT NULL THEN ${requester} ELSE coalesce((SELECT nombre FROM users WHERE id=m.author_user_id),'Equipo') END AS author,
+   CASE WHEN m.author_account_id IS NOT NULL THEN ${requester} WHEN m.event->>'origen'='martina' THEN 'Martina'
+     ELSE coalesce((SELECT nombre FROM users WHERE id=m.author_user_id),'Equipo') END AS author,
    CASE WHEN m.author_account_id IS NOT NULL THEN (SELECT CASE WHEN a.person_id=c.tenant_person_id THEN 'Inquilino' ELSE 'Propietario' END FROM rental_portal_accesses a JOIN rental_contracts c ON c.id=r.contract_id WHERE a.tenant_id=r.tenant_id AND a.account_id=m.author_account_id AND a.person_id IN(c.tenant_person_id,c.owner_person_id) LIMIT 1) END AS role,
    coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'nombre',a.original_name,'mime',a.mime,'size',a.size) ORDER BY a.created_at)
      FROM rental_request_attachments a WHERE a.message_id=m.id),'[]') AS attachments

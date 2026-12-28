@@ -398,11 +398,8 @@ enum FeedbackEstado {
 }
 
 model Tenant {
-  crmLectura          Boolean @default(false) @map("crm_lectura")
-  crmEscritura        Boolean @default(false) @map("crm_escritura")
-  crmFichaEditable    Boolean @default(false) @map("crm_ficha_editable")
-  crmAutomatizaciones Boolean @default(false) @map("crm_automatizaciones")
-  crmAvisos           Boolean @default(false) @map("crm_avisos")
+  crmAutomatizaciones Boolean @default(true) @map("crm_automatizaciones")
+  crmAvisos           Boolean @default(true) @map("crm_avisos")
   bandejaVersiones BandejaVersion[]
   captations Captation[]
 
@@ -423,8 +420,11 @@ model Tenant {
   /// Profile de Zernio (1:1 con el tenant), creado lazy al conectar el primer
   /// canal. Ver plan-implementacion-zernio.md §4.3.
   zernioProfileId       String?      @map("zernio_profile_id")
-  /// Máximo de propiedades cargadas. 80 por defecto; se ajusta según el plan.
-  propertyLimit         Int          @default(80) @map("property_limit")
+  /// Plan, excepciones de sus límites y habilitación de Martina: solo desde la
+  /// app de superadmin. `agentEnabled` es la pausa que maneja la inmobiliaria.
+  planId                String?      @map("plan_id") @db.Uuid
+  limites               Json         @default("{}")
+  martinaHabilitada     Boolean      @default(false) @map("martina_habilitada")
   createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
 
   notifications         Notification[]
@@ -476,8 +476,36 @@ model Tenant {
   martinaSimulaciones MartinaSimulacion[]
   martinaTurnos MartinaTurno[]
   martinaVisitantes MartinaVisitante[]
+  plan              Plan?              @relation(fields: [planId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  consumo           ConsumoMensual[]
 
   @@map("tenants")
+}
+
+/// Límites por clave: propiedades, usuarios, canales, mensajes_ia y seguimientos. Ausente o nulo: sin límite.
+model Plan {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  nombre    String
+  limites   Json     @default("{}")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenants   Tenant[]
+
+  @@map("planes")
+}
+
+/// Lo escriben un trigger de mensajes y `consumo_ia`, nunca la aplicación.
+model ConsumoMensual {
+  tenantId      String   @map("tenant_id") @db.Uuid
+  mes           DateTime @db.Date
+  concepto      String
+  modelo        String   @default("")
+  cantidad      Int      @default(0)
+  tokensEntrada BigInt   @default(0) @map("tokens_entrada")
+  tokensSalida  BigInt   @default(0) @map("tokens_salida")
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, mes, concepto, modelo])
+  @@map("consumo_mensual")
 }
 
 model User {
@@ -1409,6 +1437,7 @@ model Conversation {
   martinaBusquedas MartinaBusqueda[]
   martinaDerivacionesPendientes MartinaDerivacionPendiente?
   martinaOportunidades MartinaOportunidad[]
+  martinaPedidos MartinaPedido[]
   martinaTurnos MartinaTurno[]
 
   @@index([leadId])
@@ -1903,8 +1932,31 @@ model TareaConsulta {
   @@map("tareas_consultas")
 }
 
+/// Pedido de un inquilino o propietario que anotó Martina. Lo escribe solo la base.
+model MartinaPedido {
+  taskId         String   @map("task_id") @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  conversationId String?  @map("conversation_id") @db.Uuid
+  requestId      String?  @unique @map("request_id") @db.Uuid
+  personId       String?  @map("person_id") @db.Uuid
+  contacto       String
+  tipo           String
+  operacion      String
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  task         TeamTask      @relation(fields: [taskId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@id([taskId, tenantId])
+  @@unique([tenantId, operacion])
+  @@index([conversationId, createdAt(sort: Desc)], map: "martina_pedidos_chat")
+  @@index([personId], map: "martina_pedidos_persona")
+  @@map("martina_pedidos")
+}
+
 model TeamTask {
   consulta TareaConsulta?
+  martina  MartinaPedido?
   id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId     String    @map("tenant_id") @db.Uuid
   createdById  String    @map("created_by_id") @db.Uuid

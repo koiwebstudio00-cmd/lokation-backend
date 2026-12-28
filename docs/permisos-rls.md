@@ -162,6 +162,10 @@ Las respuestas que otra inmobiliaria dejó cuando el canal era compartido no se 
 
 ## 6. Verificación (criterio de terminado)
 
+`martina_pedidos` se lee junto con la tarea: el admin ve todos y cada integrante, los de sus tareas. Nadie la escribe desde la API. El contexto `agent` no lee personas, contratos, solicitudes ni tareas: usa `martina_contactos_alquiler`, `martina_pedidos_del_chat` y `martina_registrar_pedido`, que solo operan sobre un chat de su inmobiliaria y comprueban que el contrato sea de quien escribe. Cobertura: `test/martina-alquileres.test.ts`.
+
+El contenido de `conversation_messages` sigue sin permiso de escritura. `martina_guardar_lectura` es la única excepción: completa una vez el texto de un audio, una imagen o un archivo del lead, solo en el contexto `worker` y dentro de su inmobiliaria. `conversation_files` hereda la visibilidad del mensaje: quien no puede leer el chat no puede abrir el archivo. Solo `worker` inserta y nadie actualiza ni borra desde la API. Cobertura: `test/martina-ventas.test.ts`.
+
 El contexto interno `agent` (no el vendedor `agente`) tiene además lectura de
 su propio registro de `tenants`, mediante `tenants_agent_select`
 (`20260830230000_agent_tenant_site_read`). Se usa para `config_sitio.url_publica`
@@ -171,13 +175,23 @@ no la configuración completa. Cobertura: `test/agent-search.test.ts`.
 
 Tests de integración obligatorios por tabla: (a) usuario de tenant B no ve/edita datos de tenant A; (b) agente no edita propiedad ajena de su propio tenant; (c) `public` nunca ve `notas` ni datos de usuarios; (d) admin no escala a super_admin. Ningún cambio de acceso se mergea sin su test.
 
+## Planes y consumo
+
+| Recurso | super_admin | Admin | Los demás |
+|---|---|---|---|
+| `planes` | Todo | — | — |
+| `tenants.plan_id`, `limites`, `martina_habilitada` | Cambia | Lee | Lee su inmobiliaria |
+| `consumo_mensual` | Lee | Lee el suyo | — |
+
+El trigger `tenant_solo_plataforma` rechaza que otro rol cambie el plan, los límites o la habilitación, aunque la política de `tenants` le permita editar su fila. Nadie escribe `consumo_mensual` desde la API: lo hacen el trigger de mensajes y `consumo_ia` (`worker` y `admin`, solo en su inmobiliaria). `plataforma_metricas` devuelve totales y solo a `super_admin`. Cobertura: `test/planes.test.ts`.
+
 ## CRM comercial
 
 El acceso a las consultas requiere el rol admin o agente. El vendedor anterior pierde acceso al hilo tras una reasignación. Los cursores de Pipeline y actividad se validan contra el usuario, la inmobiliaria y el rol. La API vuelve a consultar con RLS en cada página.
 
-La [operación del piloto](operacion-crm.md) se realiza desde la CLI con el rol de migración. `crm:piloto` exige el UUID de una inmobiliaria y acota a ella incluso los diagnósticos. `crm:conciliar` importa los registros pendientes de todas las inmobiliarias. Estas herramientas quedan fuera de las rutas HTTP.
+`crm:conciliar` importa los registros pendientes de todas las inmobiliarias con el rol de migración. Queda fuera de las rutas HTTP. Ver la [operación del CRM](operacion-crm.md).
 
-La ruta de capacidades requiere el mismo rol que Consultas. Los cinco indicadores de `tenants` empiezan desactivados. La escritura del tablero requiere lectura. Los servicios verifican capacidades dentro de la transacción, además de la autorización del router. La lista, la toma, las notas y el cierre anterior mantienen sus permisos.
+El tablero, los movimientos y la ficha editable no dependen de ninguna opción: los habilita el rol. `crm_automatizaciones` y `crm_avisos` son preferencias de la inmobiliaria y arrancan encendidas.
 
 | Recurso | Admin | Agente | Community y otros tenants |
 | --- | --- | --- | --- |
@@ -201,7 +215,7 @@ La tabla `lead_ficha_ediciones` solo admite lectura e inserción para el rol de 
 
 `tareas_consultas` tiene claves compuestas por tenant y RLS propia. Un admin puede vincular una tarea a una consulta de su inmobiliaria con lectura habilitada. El vendedor necesita ser responsable vigente de ambos registros. Tras reasignar la consulta, pierde el vínculo incluso en las respuestas a cambios de estado. Community conserva las tareas ordinarias sin acceso a vínculos. Los títulos neutros y la descripción vacía evitan que una tarea conserve detalles del interesado.
 
-`crm_plazos` es privada. Solo el worker lee la cola y procesa cada trabajo con el tenant correspondiente. La función de emisión revalida asignación, etapa, versión, actividad, capacidades y permisos antes de escribir en la campana. No se otorga INSERT general sobre notificaciones. Las reasignaciones y los cierres invalidan también los push pendientes del plazo. El contenido del aviso es genérico y la consulta se autoriza otra vez al abrirla.
+`crm_plazos` es privada. Solo el worker lee la cola y procesa cada trabajo con el tenant correspondiente. La función de emisión revalida asignación, etapa, versión, actividad, preferencias y permisos antes de escribir en la campana. No se otorga INSERT general sobre notificaciones. Las reasignaciones y los cierres invalidan también los push pendientes del plazo. El contenido del aviso es genérico y la consulta se autoriza otra vez al abrirla.
 
 Cobertura en `test/crm-seguimiento.test.ts`, `test/martina-ficha.test.ts`, `test/crm-etapas.test.ts`, `test/bandeja-comercial.test.ts` y `test/crm-mirador.test.ts`.
 

@@ -1,4 +1,3 @@
-import { operar } from "../scripts/operacion-crm.js";
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { buildTestApp } from "./http-app.js";
@@ -32,7 +31,7 @@ describe.runIf(DB_AVAILABLE)("Ficha comercial de Martina", () => {
   beforeEach(async () => {
     await truncateAll();
     [a, b] = await Promise.all([seedTenantWithUsers("ficha-a"), seedTenantWithUsers("ficha-b")]);
-    await adminDb().tenant.updateMany({ data: { agentEnabled: true, configSitio: { url_publica: "https://ficha.example" } } });
+    await adminDb().tenant.updateMany({ data: { martinaHabilitada: true, agentEnabled: true, configSitio: { url_publica: "https://ficha.example" } } });
     [key, otraKey] = await Promise.all([credencial(a.admin.email), credencial(b.admin.email)]);
     const cuenta = await adminDb().channelAccount.create({ data: { tenantId: a.tenant.id, canal: "whatsapp",
       zernioProfileId: "perfil", zernioAccountId: "cuenta", conectadaPor: a.admin.id } });
@@ -56,8 +55,6 @@ describe.runIf(DB_AVAILABLE)("Ficha comercial de Martina", () => {
     const otro = await sesion(b.admin.email);
     const cuerpo = {campo:"presupuesto_max",accion:"corregir",valor:91000,motivo:"Llamada",version:0};
     const editar = (s: typeof admin, body:object) => s.browser.patch(ruta).set("x-csrf-token",s.csrf).send(body);
-    await editar(admin,cuerpo).expect(403);
-    await adminDb().tenant.update({where:{id:a.tenant.id},data:{crmFichaEditable:true,crmLectura:true}});
     await editar(otro,cuerpo).expect(404);
     await editar(vendedor,cuerpo).expect(404);
     await editar(admin,{...cuerpo,campo:"estado"}).expect(400);
@@ -77,13 +74,6 @@ describe.runIf(DB_AVAILABLE)("Ficha comercial de Martina", () => {
     expect(detalle.rapida).toEqual(rapida);
     expect(detalle.historial).toHaveLength(5);
     expect(detalle.ediciones).toHaveLength(1);
-    await operar(adminDb(),a.tenant.id,"revertir");
-    const clasica=(await admin.browser.get(ruta+"/rapida").expect(200)).body;
-    expect(clasica.editable).toBe(false);
-    expect(clasica.datos.presupuesto_max).toBe(91000);
-    await editar(admin,{...cuerpo,version:1}).expect(403);
-    await operar(adminDb(),a.tenant.id,"lectura");
-    await operar(adminDb(),a.tenant.id,"edicion");
     const principal = () => adminDb().martinaBusqueda.findFirstOrThrow({where:{leadId:lead,principal:true}});
     expect((await principal()).criterios).toMatchObject({presupuesto_max:91000});
     await editar(admin,{...cuerpo,accion:"liberar",valor:null,version:1}).expect(200);
@@ -101,7 +91,6 @@ describe.runIf(DB_AVAILABLE)("Ficha comercial de Martina", () => {
 
   it("separa búsquedas, temperatura, compromiso y aportes sin hilo", async () => {
     const tenantId = a.tenant.id;
-    await adminDb().tenant.update({where:{id:tenantId},data:{crmFichaEditable:true,crmLectura:true}});
     await adminDb().lead.update({where:{id:lead},data:{assignedTo:a.agente.id}});
     const admin = await sesion(a.admin.email);
     const vendedor = await sesion(a.agente.email);

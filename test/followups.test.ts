@@ -18,7 +18,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
     seeded = await seedTenantWithUsers("followups");
     await adminDb().tenant.update({
       where: { id: seeded.tenant.id },
-      data: { agentEnabled: true }
+      data: { martinaHabilitada: true, agentEnabled: true }
     });
   });
 
@@ -54,6 +54,12 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
     return { channel, lead, conversation };
   }
 
+  /** Un recordatorio retoma una pregunta de Martina que quedó sin responder. */
+  async function dejarPreguntaPendiente(conversationId: string) {
+    for (const [rol, contenido] of [["lead", "¿Tienen casas en el centro?"], ["agente_ia", "Sí. ¿Hasta cuánto podés gastar?"]] as const)
+      await adminDb().conversationMessage.create({ data: { tenantId: seeded.tenant.id, conversationId, rol, contenido } });
+  }
+
   it("suspender cancela seguimientos y reactivar no envía mensajes atrasados", async () => {
     const { conversation } = await conversationFixture();
     const dueAt = new Date("2026-09-14T10:00:00.000Z");
@@ -87,7 +93,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
     const answeredAt = new Date("2026-09-14T21:00:00.000Z");
     vi.setSystemTime(answeredAt);
     await registrarMensajes(seeded.tenant.id, conversation.id, [
-      { rol: "agente_ia", contenido: "Sí, sigue disponible." }
+      { rol: "agente_ia", contenido: "Sí, sigue disponible. ¿Querés coordinar una visita?" }
     ]);
     vi.useRealTimers();
 
@@ -173,6 +179,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
 
   it("un envío de resultado incierto no se reenvía automáticamente", async () => {
     const { conversation } = await conversationFixture();
+    await dejarPreguntaPendiente(conversation.id);
     const leadAt = new Date("2026-09-14T19:00:00.000Z");
     const dueAt = new Date("2026-09-14T21:00:00.000Z");
     await adminDb().conversation.update({
@@ -190,11 +197,12 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
 
     await processFollowupsOnce({ now: new Date("2026-09-14T22:00:00.000Z"), send });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(await adminDb().conversationMessage.count({ where: { conversationId: conversation.id } })).toBe(0);
+    expect(await adminDb().conversationMessage.count({ where: { conversationId: conversation.id } })).toBe(2);
   });
 
   it("completa un envío ya confirmado sin volver a llamar a Zernio", async () => {
     const { conversation } = await conversationFixture();
+    await dejarPreguntaPendiente(conversation.id);
     const leadAt = new Date("2026-09-14T19:00:00.000Z");
     const dueAt = new Date("2026-09-14T21:00:00.000Z");
     await adminDb().conversation.update({
@@ -214,7 +222,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
     expect(send).not.toHaveBeenCalled();
     const stored = await adminDb().conversation.findUniqueOrThrow({ where: { id: conversation.id } });
     expect(stored.followupStep).toBe(2);
-    const messages = await adminDb().conversationMessage.findMany({ where: { conversationId: conversation.id } });
+    const messages = await adminDb().conversationMessage.findMany({ where: { conversationId: conversation.id, providerMessageId: { not: null } } });
     expect(messages).toHaveLength(1);
     expect(messages[0]?.providerMessageId).toBe("zernio-confirmed");
     expect(messages[0]?.contenido).toBe("¿Seguís buscando?");
@@ -285,6 +293,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
     expect(tenant.followupFirstMessage).toBe("Mensaje configurable uno");
 
     const { conversation } = await conversationFixture();
+    await dejarPreguntaPendiente(conversation.id);
     const now = new Date("2026-09-14T10:00:00.000Z");
     await adminDb().conversation.update({
       where: { id: conversation.id },
@@ -297,6 +306,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
 
   it("dos pasadas concurrentes reclaman una etapa una sola vez", async () => {
     const { conversation } = await conversationFixture();
+    await dejarPreguntaPendiente(conversation.id);
     const now = new Date("2026-09-14T10:00:00.000Z");
     await adminDb().conversation.update({
       where: { id: conversation.id },
@@ -311,7 +321,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
 
     expect(send).toHaveBeenCalledTimes(1);
     const messages = await adminDb().conversationMessage.findMany({
-      where: { conversationId: conversation.id }
+      where: { conversationId: conversation.id, providerMessageId: "only-once" }
     });
     expect(messages).toHaveLength(1);
   });

@@ -4,7 +4,6 @@ import type { AccessClaims } from "../../lib/tokens.js";
 import { ApiError } from "../../lib/errors.js";
 import type { Tx } from "../../lib/prisma.js";
 import { programarContacto } from "./seguimiento.js";
-import { exigirPipeline } from "./pipeline.js";
 
 export type Operacion = { version: number; operacion_id: string };
 export type Cambio = Operacion & {
@@ -50,7 +49,6 @@ export async function preparar(tx: Tx, auth: AccessClaims, lead: Lead, input: Pa
     await eventoCRM(tx, { tipo, motivo, evento: "cierre" });
     return;
   }
-  await exigirPipeline(tx, lead.tenantId, true);
   const firma = createHash("sha256").update(JSON.stringify([lead.id, auth.userId, input])).digest("hex");
   const operacionId = input.operacion_id;
   // También serializa dos consultas diferentes que intentan consumir la misma clave.
@@ -72,8 +70,7 @@ export async function preparar(tx: Tx, auth: AccessClaims, lead: Lead, input: Pa
 export async function contactoConfirmado(tx: Tx, tenantId: string, leadId: string, evento: string, actorId?: string, fecha = new Date()) {
   await eventoCRM(tx, { evento });
   const { count } = await tx.lead.updateMany({
-    where: { id: leadId, tenantId, estado: "nueva", assignedTo: actorId,
-      tenant: { crmEscritura: true }, ...(actorId && { etapa: "para_contactar" }) },
+    where: { id: leadId, tenantId, estado: "nueva", assignedTo: actorId, ...(actorId && { etapa: "para_contactar" }) },
     data: { estado: "en_contacto" }
   });
   if (count && actorId) {
@@ -87,7 +84,7 @@ export async function contactoConfirmado(tx: Tx, tenantId: string, leadId: strin
   const [actual] = await tx.$queryRaw<{ etapa: LeadEtapa }[]>`
     SELECT l.etapa FROM leads l JOIN tenants t ON t.id=l.tenant_id
     WHERE l.id=${leadId}::uuid AND l.tenant_id=${tenantId}::uuid AND t.estado='activo'
-      AND t.crm_escritura AND t.crm_automatizaciones AND l.assigned_to IS NOT NULL
+      AND t.crm_automatizaciones AND l.assigned_to IS NOT NULL
       AND (${actorId ?? null}::uuid IS NULL OR l.assigned_to=${actorId ?? null}::uuid)
       AND (l.etapa<>'dormida' OR coalesce((SELECT (reglas->'sin_respuesta'->>'activa')::boolean
         FROM crm_politicas WHERE tenant_id=l.tenant_id),true))

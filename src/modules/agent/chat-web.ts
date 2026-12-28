@@ -2,7 +2,6 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Router, type Request } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
-import { config } from "../../config.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { ApiError } from "../../lib/errors.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
@@ -86,12 +85,7 @@ chatWebRoutes.get(ruta + "/cliente.js", (req, res) => {
 chatWebRoutes.post(ruta + "/sesion", escritura, async (req, res) => {
   const tenant = tenantWeb(req),
     cuenta = await cuentaWeb(tenant);
-  if (
-    !cuenta.tenant.agentEnabled ||
-    !config.AGENT_CODE_TENANT_IDS.split(",")
-      .map((s) => s.trim())
-      .includes(tenant)
-  )
+  if (!cuenta.tenant.agentEnabled)
     throw new ApiError("CONFLICT", "La atención del chat está pausada.");
   const token = randomBytes(32).toString("hex");
   await runWithContext(worker(tenant), async (tx) => {
@@ -119,13 +113,7 @@ chatWebRoutes.post(ruta + "/mensajes", escritura, async (req, res) => {
       },
       select: { estado: true },
     });
-    if (
-      (!vigente || vigente.estado === "bot") &&
-      (!cuenta.tenant.agentEnabled ||
-        !config.AGENT_CODE_TENANT_IDS.split(",")
-          .map((s) => s.trim())
-          .includes(tenant))
-    )
+    if ((!vigente || vigente.estado === "bot") && !cuenta.tenant.agentEnabled)
       throw new ApiError("CONFLICT", "La atención del chat está pausada.");
     const payload = {
       id: clave,

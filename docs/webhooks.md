@@ -90,7 +90,7 @@ reintento: el receptor debe deduplicar por `X-Ubikka-Delivery`.
 
 El endpoint `POST /webhooks/zernio` recibe eventos de WhatsApp antes del parser JSON global para poder verificar la firma HMAC sobre el body crudo. El backend deduplica por id de evento y procesa la cola de forma asíncrona:
 
-- `message.received`: agrupa mensajes por cuenta y conversación durante `ZERNIO_BUFFER_MS` (8 s por defecto) y envía el lote al workflow de n8n configurado en `N8N_WHATSAPP_WEBHOOK_URL`.
+- `message.received`: agrupa mensajes por cuenta y conversación durante `ZERNIO_BUFFER_MS` (8 s por defecto) y lo manda como un turno a `agent-ia`. El mensaje ya quedó en Consultas: si Martina no está habilitada, está pausada o completó su cupo del mes, lo atiende el equipo.
 - `message.sent` con `source = whatsapp_business_app`: registra intervención humana, pasa la conversación a modo humano, cierra handoffs pendientes y marca la primera toma con origen `whatsapp_business_app`.
 - `message.sent` con `source = cloud_api`: se audita, pero no se interpreta como toma humana porque puede ser una respuesta automática de Sofía.
 

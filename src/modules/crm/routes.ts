@@ -4,7 +4,7 @@ import { z } from "zod";
 import { config } from "../../config.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { LeadEtapa } from "@prisma/client";
-import { actividad, capacidades, pagina, pipeline, propiedadesDeConsultas } from "./pipeline.js";
+import { actividad, opciones, pagina, pipeline, propiedadesDeConsultas } from "./pipeline.js";
 import { edicionSchema, editarFicha, fichaRapida } from "./ficha.js";
 import { hiloConsulta } from "./hilo.js";
 import * as crm from "./service.js";
@@ -106,8 +106,8 @@ const movimiento = z.object({
   motivo: z.string().trim().min(1).max(500).optional()
 }).strict();
 
-crmRoutes.get("/leads/capacidades", async (req, res) => {
-  res.json(await capacidades(req.auth!));
+crmRoutes.get("/leads/opciones", async (req, res) => {
+  res.json(await opciones(req.auth!));
 });
 
 crmRoutes.get("/leads/propiedades", async (req, res) => {

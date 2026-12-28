@@ -13,6 +13,7 @@ describe.runIf(DB_AVAILABLE)("Credencial interna del servicio de IA", () => {
     await truncateAll();
     a = await seedTenantWithUsers("agent-token-a");
     b = await seedTenantWithUsers("agent-token-b");
+    await adminDb().tenant.update({ where: { id: a.tenant.id }, data: { martinaHabilitada: true } });
     await adminDb().property.create({ data: {
       tenantId: b.tenant.id, userId: b.agente.id, titulo: "Solo B",
       slug: "solo-b-token", operacion: "venta", tipo: "casa", precio: 100,

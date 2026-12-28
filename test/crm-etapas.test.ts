@@ -38,7 +38,6 @@ describe.runIf(DB_AVAILABLE)("Etapas del CRM", () => {
     const otro = await nuevo("agente");
     par = otro.id;
     const cm = await nuevo("community");
-    await db().tenant.update({ where: { id: a.tenant.id }, data: { crmLectura: true, crmEscritura: true } });
     admin = await sesion(a.admin.email);
     vendedor = await sesion(a.agente.email);
     vecino = await sesion(otro.email);
@@ -46,16 +45,12 @@ describe.runIf(DB_AVAILABLE)("Etapas del CRM", () => {
     externo = await sesion(b.admin.email);
   });
 
-  it("separa capacidades, aplica RLS al historial y retira acceso al reasignar", async () => {
+  it("está disponible para toda inmobiliaria, aplica RLS al historial y retira acceso al reasignar", async () => {
     const l = await alta();
     await community.get("/pipeline").expect(403);
-    await externo.get("/pipeline").expect(403);
-    expect((await externo.get("/capacidades")).body).toMatchObject({ crmLectura: false, crmEscritura: false });
-    expect((await vendedor.get("/capacidades")).body).toMatchObject({ crmLectura: true, crmEscritura: true,
-      crmAutomatizaciones: false, crmFichaEditable: false, crmAvisos: false });
-    await db().tenant.update({ where: { id: b.tenant.id }, data: { crmLectura: true } });
+    expect((await vendedor.get("/opciones").expect(200)).body).toEqual({ diasCierres: 30 });
     const propio = await externo.post("").send({ nombre: "Otro", mensaje: "Información" }).expect(201);
-    await externo.patch("/" + propio.body.lead.id + "/etapa").send(cambio("visita")).expect(403);
+    await externo.patch("/" + propio.body.lead.id + "/etapa").send(cambio("visita")).expect(200);
     await externo.get("/" + l.id + "/actividad").expect(404);
     await vecino.get("/" + l.id + "/actividad").expect(404);
     await vendedor.get("/" + l.id + "/actividad").expect(200);
@@ -110,30 +105,6 @@ describe.runIf(DB_AVAILABLE)("Etapas del CRM", () => {
     await vendedor.get("/pipeline").query({ ...q, cursor, etapa: "visita" }).expect(400);
     await vendedor.get("/pipeline?cursor=inv").expect(400);
     await vendedor.get("/pipeline?limit=200").expect(400);
-  });
-
-  it("invalida la actividad paginada al retirar la lectura de etapas", async () => {
-    const l = await alta();
-    const ruta = "/" + l.id;
-    await vendedor.post(ruta + "/notes").send({ nota: "Seguimiento" }).expect(201);
-    const hilo = ruta + "/hilo";
-    const inicial = (await vendedor.get(hilo + "?limit=1").expect(200)).body;
-    expect(inicial.siguiente).toBeTruthy();
-    const anterior = (await vendedor.get(hilo).query({ cursor: inicial.siguiente }).expect(200)).body;
-    expect(anterior.ambito).toEqual(inicial.ambito);
-    expect(anterior.data[0].datos.tipo).toBe("etapa");
-    const lectura = (activa: boolean) => db().tenant.update({ where: { id: a.tenant.id },
-      data: { crmLectura: activa, crmEscritura: activa } });
-    await lectura(false);
-    try {
-      await vendedor.get(hilo).query({ cursor: inicial.siguiente }).expect(400);
-      const actual = (await vendedor.get(hilo).expect(200)).body;
-      expect(actual.ambito).not.toEqual(inicial.ambito);
-      expect(actual.data).toHaveLength(1);
-      expect(actual.data[0].datos.tipo).toBe("nota");
-    } finally {
-      await lectura(true);
-    }
   });
 
   it("registra solo cambios de responsable y valida el cursor por usuario y consulta", async () => {
@@ -206,7 +177,7 @@ describe.runIf(DB_AVAILABLE)("Etapas del CRM", () => {
 
   it("deriva un bot conectado sin dar por hecho un primer contacto humano", async () => {
     const tenantId = a.tenant.id;
-    await db().tenant.update({ where: { id: tenantId }, data: { agentEnabled: true } });
+    await db().tenant.update({ where: { id: tenantId }, data: { martinaHabilitada: true, agentEnabled: true } });
     const cuenta = await db().channelAccount.create({ data: { tenantId, canal: "whatsapp",
       zernioProfileId: "simulado", zernioAccountId: "prueba-etapas", conectadaPor: a.admin.id } });
     const hilo = await abrirConversacion(tenantId, { canal: "whatsapp", canalRef: "123456789",

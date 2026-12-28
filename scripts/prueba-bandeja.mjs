@@ -70,9 +70,7 @@ try {
   const equipo = await seedTenantWithUsers("ficha-e2e-" + ejecucion);
   const ajeno = await seedTenantWithUsers("otra-e2e-" + ejecucion);
   const tenantId = equipo.tenant.id;
-  const { config } = await import(raiz + "/src/config.ts");
-  config.AGENT_CODE_TENANT_IDS = tenantId;
-  await adminDb().tenant.update({ where: { id: tenantId }, data: { agentEnabled: true, crmLectura:true, crmFichaEditable:true,
+  await adminDb().tenant.update({ where: { id: tenantId }, data: { martinaHabilitada: true, agentEnabled: true, crmAutomatizaciones: false, crmAvisos: false,
     configSitio: { url_publica: "https://inmo.example" }, agentConfig: { model: "prueba", instructions: "Atendé la consulta." } } });
   const cuenta = await adminDb().channelAccount.create({ data: { tenantId, conectadaPor: equipo.admin.id,
     canal: "whatsapp", zernioProfileId: "test", zernioAccountId: "cuenta-simulada-" + ejecucion } });
@@ -95,7 +93,7 @@ try {
     await entrada(letra,mensaje);
     modelo = new MockLanguageModelV4({ doGenerate: pasos });
     ultimo = undefined;
-    await processChannelEventsOnce({bufferMs:0, codeTenantIds:new Set([tenantId])});
+    await processChannelEventsOnce({bufferMs:0});
     assert.ok(ultimo, "el motor debe procesar el turno");
     return ultimo;
   }
@@ -103,7 +101,7 @@ try {
     const { simuladorLocal } = await import("./simulador-martina.mjs");
     await simuladorLocal({ db: adminDb(), equipo, ajeno, password: TEST_PASSWORD, tenantId, cuenta,
       modelo: pasos => { modelo = new MockLanguageModelV4({ doGenerate: pasos }); },
-      entrada, tool, texto, salidas, procesar: () => processChannelEventsOnce({bufferMs:0, codeTenantIds:new Set([tenantId])}),
+      entrada, tool, texto, salidas, procesar: () => processChannelEventsOnce({bufferMs:0}),
       despacharRespuesta });
   } else {
   await atender("a", "Busco casa hasta 90000 USD", [
@@ -220,7 +218,12 @@ try {
   await primeraPagina.getByRole("button", { name: "Nota interna", exact: true }).click();
   await primeraPagina.getByLabel("Nueva nota interna").fill("Solo para ventas");
   await primeraPagina.getByRole("button", { name: "Agregar nota" }).click();
-  await primeraPagina.getByText("Solo para ventas", { exact: true }).waitFor();
+  await resumen.click();
+  await primeraPagina.getByText("Historial de acciones y notas", { exact: true }).click();
+  await primeraPagina.getByRole("region", {name:"Historial de acciones"}).getByText("Solo para ventas", { exact: true }).waitFor();
+  assert.equal(await actividadInicial.getByText("Solo para ventas", { exact: true }).count(),0);
+  await resumen.click();
+  await actividadInicial.waitFor();
   assert.equal(await primerBorrador.inputValue(), "Borrador de la primera asignación");
   assert.equal(salidas.length, 2);
   assert.equal((await adminDb().lead.findUniqueOrThrow({ where: { id: lead.id } })).tomadoAt, null);
@@ -249,7 +252,7 @@ try {
   const pie = await caja.evaluate(el => el.closest("form").getBoundingClientRect().bottom);
   assert.ok(pie <= limite, "El compositor debe quedar sobre la navegación inferior");
   await entrada("c","Prefiero el turno de la tarde");
-  await ingresarPendientes(new Set([tenantId]));
+  await ingresarPendientes();
   await page.getByText("Prefiero el turno de la tarde",{exact:true}).waitFor({timeout:10000});
   assert.equal(await caja.inputValue(),"Te contacto desde Cubiko");
   // El servidor registra la respuesta pero el navegador pierde la confirmación.
@@ -296,7 +299,6 @@ try {
   assert.equal(await despacharRespuesta(), false);
   assert.equal(salidas.length, 3);
   // El vendedor elige mover la consulta después de registrar una visita.
-  await adminDb().tenant.update({where:{id:tenantId},data:{crmLectura:true,crmEscritura:true}});
   const adicional = await adminDb().martinaBusqueda.create({data:{
     tenantId,leadId:lead.id,conversationId:turno2.conversationId,nombre:"Alquiler temporal",
     criterios:{operacion:"alquilar",moneda:"ARS",presupuesto_max:470000},siguientePaso:"Pedir reglamento"
@@ -323,8 +325,8 @@ try {
   log("OK búsqueda adicional y visita con cambio de etapa solo al confirmar.");
   // El contacto aceptado anterior permite registrar una pausa y un
   // recontacto explícito. Se simula la respuesta con el navegador sin red.
-  const { operar } = await import("./operacion-crm.ts");
-  await operar(adminDb(),tenantId,"activar");
+  const recordatorios = activos => adminDb().tenant.update({where:{id:tenantId},data:{crmAutomatizaciones:activos,crmAvisos:activos}});
+  await recordatorios(true);
   for(const etapa of ["en_seguimiento","dormida","recontacto"]) {
     const actual=await consultaActual();
     const cambio=await fetch(base+"/v1/leads/"+lead.id+"/etapa",{
@@ -339,7 +341,7 @@ try {
   await page.context().setOffline(true);
   await demorar(800);
   await entrada("recuperada","Retomemos el viernes");
-  await ingresarPendientes(new Set([tenantId]));
+  await ingresarPendientes();
   const regreso=await consultaActual();
   assert.equal(regreso.etapa,"en_seguimiento");
   assert.equal(regreso.recontactoVenceAt,null);
@@ -348,7 +350,7 @@ try {
   assert.equal(await caja.inputValue(),"Borrador al reconectar");
   assert.equal(salidas.length,3);
   await caja.fill("");
-  await operar(adminDb(),tenantId,"pausar");
+  await recordatorios(false);
   log("OK recuperación de recontacto, reconexión y borrador, sin otro envío.");
   const cierre=await fetch(base+"/v1/leads/"+lead.id+"/close",{method:"POST",headers:{cookie: sesionFinal,"X-CSRF-Token":csrf,"Content-Type":"application/json"},body:JSON.stringify({resultado:"ganada",operacion:"venta"})});
   assert.equal(cierre.status,200);
@@ -367,7 +369,7 @@ try {
   await visitante.getByText("Mensaje recibido.").waitFor();
   modelo=new MockLanguageModelV4({doGenerate:[tool("registrar_ficha",{cambios:[],reacciones:[]},"ficha-inicial"),texto("¿En qué zona buscás alquilar?")]});
   const salidasAntes=salidas.length;
-  await processChannelEventsOnce({bufferMs:0,codeTenantIds:new Set([tenantId])});
+  await processChannelEventsOnce({bufferMs:0});
   await visitante.getByText("Martina: ¿En qué zona buscás alquilar?").waitFor({timeout:12000});
   await visitante.reload();
   await visitante.getByText("Martina: ¿En qué zona buscás alquilar?").waitFor();
@@ -378,7 +380,7 @@ try {
   const ig=await adminDb().channelAccount.create({data:{tenantId,conectadaPor:equipo.admin.id,canal:"instagram",zernioProfileId:"test",zernioAccountId:"ig-"+ejecucion}});
   await entrada("ig-1","Además quiero comprar para inversión",ig,"hilo-ig");
   modelo=new MockLanguageModelV4({doGenerate:[tool("registrar_ficha",{cambios:[],reacciones:[]},"ficha-inicial"),tool("registrar_otra_busqueda",{nombre:"Inversión",cambios:[{campo:"operacion",valor:"comprar",cita:"comprar",mensaje_proveedor_id:"ig-1"}]},"inversion"),texto("¿Qué propiedad te interesa?")]});
-  await processChannelEventsOnce({bufferMs:0,codeTenantIds:new Set([tenantId])});
+  await processChannelEventsOnce({bufferMs:0});
   const extras=await adminDb().$queryRaw`SELECT criterios FROM martina_busquedas WHERE tenant_id=${tenantId}::uuid AND nombre='Inversión'`;
   assert.equal(extras[0]?.criterios.operacion,"comprar");
   assert.equal(salidas.at(-1).accountId,ig.zernioAccountId);
@@ -386,7 +388,7 @@ try {
   assert.ok(await adminDb().conversation.findFirst({where:{tenantId,canal:"instagram",providerConversationId:"hilo-ig"}}));
   // Mensaje posterior al cierre desde la misma cuenta y contacto.
   await entrada("otra-operacion","Sigo buscando");
-  await ingresarPendientes(new Set([tenantId]));
+  await ingresarPendientes();
   const siguiente=await adminDb().conversation.findFirstOrThrow({where:{tenantId,channelAccountId:cuenta.id,estado:"bot"},include:{lead:true}});
   assert.notEqual(siguiente.leadId,lead.id);
   assert.equal(siguiente.lead.fichaAnterior.presupuesto_max,95000);

@@ -1,6 +1,6 @@
 # CRM comercial de Cubiko · Plan de implementación por fases
 
-**Estado** — 19 de diciembre de 2026. Fases 0 a 7 implementadas y verificadas en desarrollo local. Pendientes el despliegue y el piloto con clientes. Los contratos vigentes se describen en [la API](api-spec.md) y [los permisos](permisos-rls.md).
+**Estado** — 19 de diciembre de 2026. Fases 0 a 7 implementadas y verificadas en desarrollo local. Pendiente el despliegue. Desde el 28 de diciembre el tablero, los movimientos y la ficha editable están disponibles para todas las inmobiliarias, sin activación por etapas: donde este plan habla de piloto o de opciones apagadas, queda como registro. Los contratos vigentes se describen en [la API](api-spec.md) y [los permisos](permisos-rls.md).
 
 ## Objetivo y alcance
 

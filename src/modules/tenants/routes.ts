@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { limitesSchema } from "../../lib/limites.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import * as tenants from "./service.js";
 
@@ -18,13 +19,17 @@ tenantRoutes.post("/tenants", requireRole("super_admin"), async (req, res) => {
       slug: z
         .string()
         .regex(/^[a-z0-9][a-z0-9-]{1,48}$/, "Slug inválido (minúsculas, números y guiones)."),
-      admin_email: z.string().email()
+      admin_email: z.string().email(),
+      plan_id: z.string().uuid().optional(),
+      martina: z.boolean().optional()
     })
     .parse(req.body);
   const result = await tenants.createTenant(req.auth!, {
     nombre: body.nombre,
     slug: body.slug,
-    adminEmail: body.admin_email
+    adminEmail: body.admin_email,
+    planId: body.plan_id,
+    martina: body.martina
   });
   res.status(201).json({ tenant: result.tenant, ...(result.devInvitationUrl
     ? { dev_invitation_url: result.devInvitationUrl } : {}) });
@@ -37,6 +42,10 @@ tenantRoutes.get(
     res.json({ tenant: await tenants.currentTenant(req.auth!) });
   }
 );
+
+tenantRoutes.get("/tenants/current/consumo", requireRole("admin"), async (req, res) => {
+  res.json(await tenants.consumoDelMes(req.auth!));
+});
 
 tenantRoutes.patch("/tenants/current", requireRole("admin"), async (req, res) => {
   const body = z
@@ -56,8 +65,13 @@ tenantRoutes.patch("/tenants/current", requireRole("admin"), async (req, res) =>
       website_mode: z.enum(["managed", "custom"]).optional(),
       site_published: z.boolean().optional(),
       agent_config: z.object({
-        model: z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/, "Identificador de modelo OpenAI inválido."),
-        instructions: z.string().trim().min(20).max(6000),
+        // Todo es opcional: sin configuración, Martina atiende con la guía común.
+        model: z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/, "Identificador de modelo OpenAI inválido.").optional(),
+        nombre: z.string().trim().min(2).max(40).optional(),
+        presentacion: z.string().trim().max(160).optional(),
+        quien_atiende: z.string().trim().max(60).optional(),
+        ciudad: z.string().trim().max(100).optional(),
+        instructions: z.string().trim().max(6000).optional(),
         tono:z.string().trim().max(300).optional(), faq:z.string().trim().max(4000).optional(), reglas_catalogo:z.string().trim().max(2000).optional(),
         plantilla_novedades: z.string().regex(/^[a-z0-9_]{1,128}$/).optional(),
         idioma_plantilla: z.string().regex(/^[a-z]{2,3}(?:_[A-Z]{2})?$/).optional()
@@ -92,7 +106,13 @@ tenantRoutes.post("/tenants/:id/resend-invitation", requireRole("super_admin"), 
 
 tenantRoutes.patch("/tenants/:id", requireRole("super_admin"), async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
-  const body = z.object({ estado: z.enum(["activo", "suspendido"]) }).parse(req.body);
-  const tenant = await tenants.setTenantEstado(req.auth!, id, body.estado);
+  const body = z.union([
+    z.object({ estado: z.enum(["activo", "suspendido"]) }).strict(),
+    z.object({ plan_id: z.string().uuid().nullable(), limites: limitesSchema, martina: z.boolean() }).partial().strict()
+      .refine((b) => Object.keys(b).length > 0, "No hay cambios para guardar.")
+  ]).parse(req.body);
+  const tenant = "estado" in body
+    ? await tenants.setTenantEstado(req.auth!, id, body.estado)
+    : await tenants.updateTenantPlan(req.auth!, id, { planId: body.plan_id, limites: body.limites, martina: body.martina });
   res.json({ tenant });
 });

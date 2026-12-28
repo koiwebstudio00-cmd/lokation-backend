@@ -15,7 +15,10 @@ import { ACCESS_COOKIE } from "../../lib/cookies.js";
 import { emitirTicket } from "../bandeja/realtime.js";
 import { aceptarRespuesta } from "./respuestas-vendedor.js";
 import { fichaSchema, otraBusquedaSchema, registrarOtraBusqueda, registrarFicha } from "./ficha.js";
+import { pedidoSchema, registrarPedido } from "./pedidos-alquiler.js";
 import { zoneAlternatives } from "./property-search.js";
+import { sealTransfer } from "../../lib/file-transfer-tickets.js";
+import { privateFilePath } from "../../lib/rental-documents-storage.js";
 
 // ── Lo que consume n8n con X-Api-Key ─────────────────────────────────────────
 export const agentRoutes = Router();
@@ -76,7 +79,7 @@ const searchSchema = z.preprocess(dropEmpty, z.object({
   dormitorios_min: z.coerce.number().int().min(0).optional(),
   dormitorios_max: z.coerce.number().int().min(0).optional(),
   ambientes_exactos: z.coerce.number().int().min(0).optional(),
-  sort: z.enum(["recent", "price-asc", "price-desc"]).optional(),
+  sort: z.enum(["relevance", "recent", "price-asc", "price-desc"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
   // Tope bajo a propósito: al modelo hay que darle un puñado de opciones
   // buenas, no un catálogo. Más resultados = más tokens y peor respuesta.
@@ -129,8 +132,9 @@ agentRoutes.get(
 );
 
 agentRoutes.get("/agent/properties/identify", requireApiKey("agent:read"), agentLimiter, async (req, res) => {
-  const { referencia } = z.object({ referencia: z.string().trim().min(1).max(500) }).parse(req.query);
-  res.json(await agent.identificarPropiedad(tenantOf(req), referencia));
+  const { referencia, direccion_estricta } = z.object({ referencia: z.string().trim().min(1).max(500),
+    direccion_estricta: z.enum(["true", "false"]).optional() }).parse(req.query);
+  res.json(await agent.identificarPropiedad(tenantOf(req), referencia, direccion_estricta === "true"));
 });
 
 agentRoutes.get("/agent/properties/catalog", requireApiKey("agent:read"), agentLimiter, async (req, res) => {
@@ -149,6 +153,23 @@ agentRoutes.get(
     res.json(await agent.verPropiedad(tenantOf(req), idOrSlug));
   }
 );
+
+// Tool buscar_similares: parecidas a una propiedad que la persona consultó.
+const similaresSchema = z.preprocess(dropEmpty, z.object({
+  conversacion_id: z.string().uuid().optional(),
+  operacion: z.enum(["venta", "alquiler"]).optional(),
+  precio_max: z.coerce.number().min(0).optional(),
+  moneda: z.enum(["ARS", "USD"]).optional(),
+  mascotas: z.enum(MASCOTAS).optional(),
+  excluir_slugs: queryList(z.string().min(1).max(200).regex(/^[a-z0-9-]+$/), 50),
+  limit: z.coerce.number().int().min(1).max(10).default(5)
+}));
+agentRoutes.get("/agent/properties/:idOrSlug/similares", requireApiKey("agent:read"), agentLimiter, async (req, res) => {
+  const idOrSlug = z.string().trim().min(1).max(200).parse(req.params.idOrSlug);
+  const f = similaresSchema.parse(req.query);
+  res.json(await agent.buscarSimilares(tenantOf(req), idOrSlug, { operacion: f.operacion, precioMax: f.precio_max, moneda: f.moneda,
+    mascotas: f.mascotas, conversationId: f.conversacion_id, excluirSlugs: f.excluir_slugs, limit: f.limit }));
+});
 
 agentRoutes.get(
   "/agent/vendedores",
@@ -314,6 +335,11 @@ agentRoutes.post("/agent/conversations/:id/ficha", requireApiKey("agent:write"),
   res.json(await registrarFicha(tenantOf(req), idParam().parse(req.params.id), fichaSchema.parse(req.body)));
 });
 
+// Pedido de un inquilino o propietario: tarea del equipo y solicitud de Alquileres.
+agentRoutes.post("/agent/conversations/:id/pedido-alquiler", requireApiKey("agent:write"), agentLimiter, async (req, res) => {
+  res.json(await registrarPedido(tenantOf(req), idParam().parse(req.params.id), pedidoSchema.parse(req.body)));
+});
+
 agentRoutes.put(
   "/agent/conversations/:id/resumen",
   requireApiKey("agent:write"),
@@ -388,6 +414,27 @@ conversationRoutes.use("/conversations", requireAuth, requireRole("admin", "agen
 conversationRoutes.post("/conversations/realtime-ticket", async (req, res) => {
   const sesion = jwt.decode(req.cookies[ACCESS_COOKIE]) as jwt.JwtPayload;
   res.set("Cache-Control", "no-store").json(await emitirTicket(req.auth!, sesion.exp! * 1000));
+});
+
+// Archivos que llegaron por el chat. Los ve quien puede ver el mensaje. El
+// navegador los baja directo de la API con una autorización de cinco minutos.
+conversationRoutes.get("/conversations/archivos/:id/:operacion", async (req, res) => {
+  const id = idParam().parse(req.params.id);
+  const archivo = await agent.archivoDelChat(req.auth!, id);
+  if (req.params.operacion === "ticket") {
+    res.set("Cache-Control", "no-store").json(sealTransfer({ operation: "download", portal: false,
+      credential: req.cookies[ACCESS_COOKIE], path: `/conversations/archivos/${id}/contenido` }));
+    return;
+  }
+  if (req.params.operacion !== "contenido") throw new ApiError("NOT_FOUND", "El recurso no existe.");
+  // Solo se abre en el navegador lo que no puede ejecutar nada; el resto se descarga.
+  const visible = /^(?:image|audio|video)\//.test(archivo.mime) || archivo.mime === "application/pdf";
+  res.sendFile(privateFilePath(archivo.storage_key), { headers: {
+    "Content-Type": archivo.mime, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": `${visible ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(archivo.name)}`
+  } }, (error) => {
+    if (error && !res.headersSent) res.status(404).json({ error: { code: "NOT_FOUND", message: "El archivo ya no está disponible." } });
+  });
 });
 
 conversationRoutes.get("/conversations", async (req, res) => {

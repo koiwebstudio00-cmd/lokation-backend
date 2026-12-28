@@ -13,13 +13,15 @@ import { politica } from "../crm/politica.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { config } from "../../config.js";
-import { takeLeadInTx } from "../crm/service.js";
+import { contextoAlquileres } from "./pedidos-alquiler.js";
+import { atiendeOtro, takeLeadInTx } from "../crm/service.js";
 import * as repo from "./repo.js";
 import { perfilAColumnas, renderResumen, type Resumen } from "./resumen.js";
 import { identityTerms, normalizeSearchText, resolvePropertyType, zoneAlternatives } from "./property-search.js";
-import { TIPOS_FILTRO } from "../../lib/property-opciones.js";
+import { TIPOS_FILTRO, type Mascotas } from "../../lib/property-opciones.js";
 import * as followups from "./followup.repo.js";
 import { fichaFuente, fichaVigente, resumenConFicha } from "./ficha.js";
+import { ajustes, ediciones } from "./ficha-valores.js";
 import { reaccionesDelLead, resumenDeReacciones } from "./reacciones.js";
 import { baseSitio, compartidasDelLead } from "./propiedades-compartidas.js";
 
@@ -29,12 +31,14 @@ export async function configuracionDelAgente(tenantId: string) {
   return runWithContext(agentCtx(tenantId), async (tx) => {
     const tenant = await tx.tenant.findUnique({
       where: { id: tenantId },
-      select: { estado: true, agentEnabled: true, agentConfig: true, martinaConfigVersion:true }
+      select: { nombre: true, estado: true, agentEnabled: true, agentConfig: true, martinaConfigVersion:true }
     });
     if (!tenant || tenant.estado !== "activo") throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    return { enabled: tenant.agentEnabled, config: tenant.agentConfig, version:tenant.martinaConfigVersion };
+    return { enabled: tenant.agentEnabled, config: tenant.agentConfig, version:tenant.martinaConfigVersion,
+      inmobiliaria: { nombre: tenant.nombre } };
   });
 }
+const SIN_RESPUESTA = "seguimiento_sin_respuesta";
 const FOLLOWUP_DELAY_MS = 2 * 60 * 60 * 1000;
 const FOLLOWUP_RETRY_MS = 5 * 60 * 1000;
 const sessionCtx = (a: AccessClaims) => ({
@@ -124,6 +128,7 @@ function propertyPayload(p: PropertyRow, base: string) {
     requisitos: p.requisitos,
     direccion: p.direccion,
     zona: p.zona,
+    punto_referencia: p.puntoReferencia,
     ciudad: p.ciudad,
     ambientes: p.ambientes,
     dormitorios: p.dormitorios,
@@ -138,9 +143,23 @@ function propertyPayload(p: PropertyRow, base: string) {
     ajuste_otro: p.ajusteOtro,
     indice_ajuste: p.indiceAjuste,
     indice_fijo_pct: num(p.indiceFijoPct),
+    indice_otro: p.indiceOtro,
     expensas: p.expensas,
     mascotas: p.mascotas,
     amoblado: p.amoblado,
+    // Lo que se pide para alquilarla y lo que tiene, tal como se cargó en la propiedad.
+    garantia: p.garantia,
+    deposito: p.deposito,
+    deposito_detalle: p.depositoDetalle,
+    acepta_ninos: p.aceptaNinos,
+    disponibilidad: p.disponibilidad,
+    disponible_desde: p.disponibleDesde?.toISOString().slice(0, 10) ?? null,
+    cochera: p.cochera,
+    cochera_cubierta: p.cocheraCubierta,
+    ambientes_lista: p.ambientesLista,
+    comodidades: p.comodidades,
+    servicios: p.servicios,
+    medidas_lote: p.medidasLote,
     lat: num(p.lat),
     lng: num(p.lng),
     link_maps: p.linkMaps,
@@ -148,6 +167,33 @@ function propertyPayload(p: PropertyRow, base: string) {
     foto_portada: p.images[0]?.url ?? null
   };
 }
+
+/** De una que ya no se ofrece solo se cuenta el estado: sin precio, dirección, fotos ni enlace. */
+function vista(p: PropertyRow, base: string) {
+  return repo.esOfrecible(p.estado) ? propertyPayload(p, base)
+    : { id: p.id, titulo: p.titulo, estado: p.estado, disponible: false as const };
+}
+
+type Operacion = "venta" | "alquiler";
+/** Precio de la operación consultada. 0 y 1 significan "consultar": no sirven de referencia. */
+function precioDe(p: Pick<PropertyRow, "operacion" | "precio" | "moneda" | "precioAlquiler" | "monedaAlquiler">, op?: Operacion) {
+  const alquiler = op === "alquiler" && p.operacion === "ambos";
+  return { precio: num(alquiler ? p.precioAlquiler : p.precio), moneda: alquiler ? p.monedaAlquiler : p.moneda };
+}
+function conPrecio(p: PropertyRow, base: string, op?: Operacion) {
+  const { precio, moneda } = precioDe(p, op);
+  return { ...propertyPayload(p, base), precio_consulta: precio, moneda_consulta: moneda };
+}
+
+const importe = (n: number, moneda: string) => `${moneda === "ARS" ? "$" : "USD"} ${Math.round(n).toLocaleString("es-AR")}`;
+function masMenos(d: number, singular: string, plural: string) {
+  const n = Math.abs(d);
+  return d ? `${n} ${n === 1 ? singular : plural} ${d > 0 ? "más" : "menos"}` : "";
+}
+const mismaZona = (a: string | null, b: string | null) => normalizeSearchText(a ?? "") === normalizeSearchText(b ?? "");
+
+/** Margen sobre el tope para mostrar una con más dormitorios, siempre aclarando la diferencia. */
+const MARGEN_ALTERNATIVA = 0.1;
 
 // ── Tool: buscar_propiedades ─────────────────────────────────────────────────
 export async function buscarPropiedades(tenantId: string, f: repo.AgentPropertyFilters) {
@@ -159,14 +205,22 @@ export async function buscarPropiedades(tenantId: string, f: repo.AgentPropertyF
     ]);
 
     const base = baseSitio(tenant);
+    // Pidió dormitorios exactos con presupuesto: además de lo que cumple, hasta
+    // tres con más dormitorios cerca de ese tope. Nunca como si cumplieran.
+    const alternativas = f.page === 1 && f.dormitoriosMax !== undefined && f.precioMax !== undefined && f.moneda
+      ? (await repo.searchProperties(tx, { ...f, dormitorios: f.dormitoriosMax + 1, dormitoriosMax: undefined, ambientesExactos: undefined,
+          precioMax: Math.round(f.precioMax * (1 + MARGEN_ALTERNATIVA)), sort: undefined, limit: 3 })).data : [];
     return {
-      data: data.map((p) => ({ ...propertyPayload(p, base),
-        precio_consulta: num(f.operacion === "alquiler" && p.operacion === "ambos" ? p.precioAlquiler : p.precio),
-        moneda_consulta: f.operacion === "alquiler" && p.operacion === "ambos" ? p.monedaAlquiler : p.moneda
-      })),
+      data: data.map((p) => conPrecio(p, base, f.operacion)),
+      alternativas_mas_dormitorios: alternativas.map((p) => {
+        const item = conPrecio(p, base, f.operacion);
+        return { ...item, diferencias: [masMenos((p.dormitorios ?? 0) - f.dormitoriosMax!, "dormitorio", "dormitorios"),
+          item.precio_consulta !== null && item.precio_consulta > f.precioMax!
+            ? `${importe(item.precio_consulta - f.precioMax!, f.moneda!)} arriba del presupuesto` : ""].filter(Boolean) };
+      }),
       meta: { page: f.page, limit: f.limit, total,
         filtros_aplicados: { q: f.q ?? null, operacion: f.operacion ?? null, tipo: resolvePropertyType(f.tipo) ?? null,
-          estados: f.estado ? [f.estado] : ["disponible", "privado"], sort: f.sort ?? "recent",
+          estados: f.estado ? [f.estado] : [...repo.OFRECIBLES], sort: f.sort ?? "relevance",
           zonas: zoneAlternatives(f.zona, f.zonas), ciudad: f.ciudad ?? null,
           moneda: f.moneda ?? null, precio_min: f.precioMin ?? null, precio_max: f.precioMax ?? null,
           dormitorios_min: f.dormitorios ?? null, dormitorios_max: f.dormitoriosMax ?? null,
@@ -187,7 +241,7 @@ export async function catalogoPropiedades(tenantId: string) {
   return runWithContext(agentCtx(tenantId), async (tx) => ({ tipos: TIPOS_FILTRO, ubicaciones: await repo.propertyCatalog(tx) }));
 }
 
-export async function identificarPropiedad(tenantId: string, reference: string) {
+export async function identificarPropiedad(tenantId: string, reference: string, direccionEstricta = false) {
   return runWithContext(agentCtx(tenantId), async (tx) => {
     const base = baseSitio(await repo.findTenantSitio(tx, tenantId));
     let key = reference;
@@ -205,11 +259,16 @@ export async function identificarPropiedad(tenantId: string, reference: string) 
       } catch { return missing; }
     }
     if (direct) {
-      const property = await repo.findPropertyByIdOrSlug(tx, key);
-      return { resultado: property ? "identificada" : "no_identificada", propiedad: property ? propertyPayload(property, base) : null, candidatos: [], total: property ? 1 : 0 };
+      const property = (await repo.findReferencia(tx, key))?.publica;
+      return { resultado: property ? "identificada" : "no_identificada", propiedad: property ? vista(property, base) : null, candidatos: [], total: property ? 1 : 0 };
     }
     const terms = identityTerms(reference);
-    let found = await repo.identifyCandidates(tx, terms);
+    const soloDireccion = direccionEstricta && terms.some((term) => /^\d+$/.test(term));
+    let found = await repo.identifyCandidates(tx, terms, soloDireccion);
+    if (soloDireccion && !found.total) {
+      return { resultado: "no_identificada", propiedad: null, candidatos: [], total: 0,
+        motivo: "No se pudo confirmar esa dirección. No cambies la altura ni deduzcas disponibilidad." };
+    }
     let relaxed = false;
     if (!found.total && terms.some((term) => /^\d+$/.test(term))) {
       found = await repo.identifyCandidates(tx, terms.filter((term) => !/^\d+$/.test(term)));
@@ -223,8 +282,8 @@ export async function identificarPropiedad(tenantId: string, reference: string) 
     const identified = found.total === 1 && !relaxed && (exactTitle || specificAddress);
     return {
       resultado: identified ? "identificada" : found.total ? "ambigua" : "no_identificada",
-      propiedad: identified ? propertyPayload(first!, base) : null,
-      candidatos: identified ? [] : found.data.map((property) => propertyPayload(property, base)),
+      propiedad: identified ? vista(first!, base) : null,
+      candidatos: identified ? [] : found.data.map((property) => vista(property, base)),
       total: found.total,
       motivo: identified ? "Coincidencia de referencia dentro del inventario." : relaxed && found.total
         ? "Hay referencias similares, pero la altura no coincide. Confirmar con el cliente; no asumir que es la misma unidad."
@@ -236,17 +295,54 @@ export async function identificarPropiedad(tenantId: string, reference: string) 
 // ── Tool: ver_propiedad ──────────────────────────────────────────────────────
 // Trae UNA propiedad por slug o id. Es la forma confiable de recuperar algo que
 // el agente ya le mostró al lead (para pasarle el link o más datos), sin
-// depender de que una búsqueda difusa vuelva a encontrarla. Devuelve la
-// propiedad con su `estado` aunque no esté disponible: así el agente puede
-// avisar que se reservó en vez de negar que exista.
+// depender de que una búsqueda difusa vuelva a encontrarla. Si dejó de
+// ofrecerse, devuelve solo su estado para avisar "esa ya se reservó".
 export async function verPropiedad(tenantId: string, idOrSlug: string) {
   return runWithContext(agentCtx(tenantId), async (tx) => {
-    const [prop, tenant] = await Promise.all([
-      repo.findPropertyByIdOrSlug(tx, idOrSlug),
+    const [referencia, tenant] = await Promise.all([
+      repo.findReferencia(tx, idOrSlug),
       repo.findTenantSitio(tx, tenantId)
     ]);
-    if (!prop) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    return { property: propertyPayload(prop, baseSitio(tenant)) };
+    if (!referencia) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+    return { property: vista(referencia.publica, baseSitio(tenant)) };
+  });
+}
+
+// ── Tool: buscar_similares ───────────────────────────────────────────────────
+/** Parecidas a una que la persona consultó, con lo que cambia de una a otra. */
+export async function buscarSimilares(tenantId: string, idOrSlug: string, f: {
+  operacion?: Operacion; precioMax?: number; moneda?: "ARS" | "USD"; mascotas?: Mascotas;
+  conversationId?: string; excluirSlugs?: string[]; limit: number;
+}) {
+  return runWithContext(agentCtx(tenantId), async (tx) => {
+    if (f.conversationId) await requireConversacion(tx, f.conversationId);
+    const [referencia, tenant] = await Promise.all([repo.findReferencia(tx, idOrSlug), repo.findTenantSitio(tx, tenantId)]);
+    if (!referencia) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+    const { ficha, publica, ofrecible } = referencia;
+    const op: Operacion = f.operacion ?? (ficha.operacion === "ambos" ? (ficha.precioAlquiler !== null ? "alquiler" : "venta") : ficha.operacion);
+    const ref = precioDe(ficha, op);
+    const precio = ref.precio !== null && ref.precio > 1 ? ref.precio : null;
+    const { data, total } = await repo.searchSimilar(tx, {
+      operacion: op, tipo: ficha.tipo, precio, moneda: ref.moneda, dormitorios: ficha.dormitorios, zona: ficha.zona, ciudad: ficha.ciudad,
+      exceptoId: ficha.id, tope: f.precioMax === undefined ? undefined : { max: f.precioMax, moneda: f.moneda ?? ref.moneda },
+      mascotas: f.mascotas, conversationId: f.conversationId, excluirSlugs: f.excluirSlugs, limit: f.limit
+    });
+    const base = baseSitio(tenant);
+    return {
+      data: data.map((p) => {
+        const item = conPrecio(p, base, op);
+        const cambia = precio && item.precio_consulta && item.moneda_consulta === ref.moneda ? item.precio_consulta - precio : 0;
+        return { ...item, diferencias: [
+          p.tipo !== ficha.tipo ? `es ${p.tipo.replaceAll("_", " ")}` : "",
+          p.dormitorios !== null && ficha.dormitorios !== null ? masMenos(p.dormitorios - ficha.dormitorios, "dormitorio", "dormitorios") : "",
+          p.zona && !mismaZona(p.zona, ficha.zona) ? `queda en ${p.zona}` : "",
+          p.ciudad && !mismaZona(p.ciudad, ficha.ciudad) ? `en ${p.ciudad}` : "",
+          // De una que ya no se ofrece no se deduce el precio por diferencia.
+          ofrecible && cambia ? `${importe(Math.abs(cambia), ref.moneda!)} ${cambia > 0 ? "más cara" : "más barata"}` : ""
+        ].filter(Boolean) };
+      }),
+      meta: { total, referencia: vista(publica, base), operacion: op }
+    };
   });
 }
 
@@ -439,7 +535,9 @@ export async function registrarMensajesEnTx(tx: Tx, tenantId: string, conversati
     });
   }
 
-  if (lastLeadIndex >= 0 && conv.estado !== "cerrada") {
+  const retomada = lastLeadIndex >= 0 ? await retomarDormida(tx, conv) : null;
+  if (retomada) conv = retomada;
+  else if (lastLeadIndex >= 0 && conv.estado !== "cerrada") {
     await respuestaEntrante(tx, tenantId, conv.leadId, recibidoAt ?? now);
   }
 
@@ -467,17 +565,53 @@ export async function registrarMensajesEnTx(tx: Tx, tenantId: string, conversati
   return { creados: inserted.length, conversation: conversacionPayload(conv) };
 }
 
+/**
+ * El lead que dejó de contestar queda en Dormida y con un responsable. Si vuelve
+ * a escribir antes de que alguien tome el chat, lo retoma Martina.
+ */
+async function retomarDormida(tx: Tx, conv: NonNullable<ConversationRow>) {
+  if (conv.estado !== "esperando_humano" || !conv.tenant.agentEnabled) return null;
+  const pendiente = await repo.handoffPendienteDe(tx, conv.id);
+  if (pendiente?.motivo !== SIN_RESPUESTA) return null;
+  await repo.cerrarHandoff(tx, pendiente.id, "rechazado");
+  await tx.$executeRaw`SELECT set_config('app.crm_evento','{"evento":"respuesta_entrante"}',true)`;
+  await repo.updateLead(tx, conv.leadId, { estado: "nueva", etapa: "con_agente", clasificacion: null });
+  const actual = await repo.updateConversacion(tx, conv.id, { estado: "bot", vendedor: { disconnect: true } });
+  const lead = await repo.findLead(tx, conv.leadId);
+  if (lead) await emitEvent(tx, "lead.updated", leadPayload(lead));
+  return actual;
+}
+
 async function requireConversacion(tx: Tx, id: string) {
   const conv = await repo.findConversacion(tx, id);
   if (!conv) throw new ApiError("NOT_FOUND", "El recurso no existe.");
   return conv;
 }
 
+type MetaMensaje = { cita_proveedor_id?: unknown; anuncio?: { headline?: string; body?: string }; automatic_followup?: unknown } | null;
+/** Suma a qué mensaje responde cada uno, el aviso por el que llegó y si fue un recordatorio automático. */
+async function mensajesConOrigen(tx: Tx, conversationId: string, filas: Awaited<ReturnType<typeof repo.ultimosMensajes>>) {
+  const citados = filas.map((m) => (m.meta as MetaMensaje)?.cita_proveedor_id).filter((v): v is string => typeof v === "string");
+  const origen = citados.length ? await tx.conversationMessage.findMany({
+    where: { conversationId, providerMessageId: { in: citados } }, select: { providerMessageId: true, rol: true, contenido: true }
+  }) : [];
+  return filas.map((m) => {
+    const meta = m.meta as MetaMensaje;
+    const citado = origen.find((o) => o.providerMessageId === meta?.cita_proveedor_id);
+    return {
+      ...mensajePayload(m),
+      ...(typeof meta?.cita_proveedor_id === "string" && { cita: citado ? { rol: citado.rol, extracto: citado.contenido.slice(0, 300) } : { desconocida: true } }),
+      ...(meta?.anuncio && { anuncio: { headline: meta.anuncio.headline ?? null, body: meta.anuncio.body ?? null } }),
+      ...(meta?.automatic_followup === true && { automatico: true })
+    };
+  });
+}
+
 // ── Contexto para el modelo ──────────────────────────────────────────────────
 export async function contextoDelModelo(tenantId: string, conversationId: string, k: number) {
   return runWithContext(agentCtx(tenantId), async (tx) => {
     const conv = await requireConversacion(tx, conversationId);
-    const [mensajes, mensajesTotal, mensajesDesdeResumen, lead, ubicaciones, ficha, compartidas, reacciones] = await Promise.all([
+    const [mensajes, mensajesTotal, mensajesDesdeResumen, lead, ubicaciones, ficha, compartidas, reacciones, correcciones, tenant] = await Promise.all([
       repo.ultimosMensajes(tx, conversationId, k),
       repo.contarMensajes(tx, conversationId),
       repo.contarMensajesDesde(tx, conversationId, conv.resumenAt),
@@ -485,19 +619,24 @@ export async function contextoDelModelo(tenantId: string, conversationId: string
       repo.propertyCatalog(tx),
       fichaVigente(tx, tenantId, conv.leadId),
       compartidasDelLead(tx, tenantId, conv.leadId, 20),
-      reaccionesDelLead(tx, tenantId, conv.leadId, 20)
+      reaccionesDelLead(tx, tenantId, conv.leadId, 20),
+      ediciones(tx, tenantId, [conv.leadId]),
+      tx.tenant.findUnique({ where: { id: tenantId }, select: { nombre: true } })
     ]);
     return {
       conversation: conversacionPayload(conv),
       busquedas: await tx.$queryRaw`SELECT nombre,activa,criterios,principal FROM martina_busquedas WHERE lead_id=${conv.leadId}::uuid ORDER BY creada_at,id LIMIT 50`,
       configuracion_inicial:conv.martinaConfigInicial, version_inicial:conv.martinaVersionInicial,
       respuesta_durable: true,
+      inmobiliaria: { nombre: tenant!.nombre },
       resumen: conv.resumen,
       ficha,
+      campos_corregidos: Object.keys(ajustes(correcciones)),
+      alquileres: await contextoAlquileres(tx, conversationId),
       propiedades_compartidas: compartidas.data,
       reacciones_propiedades: reacciones.data,
       catalogo_propiedades: { tipos: TIPOS_FILTRO, ubicaciones },
-      mensajes: mensajes.map(mensajePayload),
+      mensajes: await mensajesConOrigen(tx, conversationId, mensajes),
       mensajes_total: mensajesTotal,
       mensajes_desde_resumen: mensajesDesdeResumen,
       lead: { id: lead!.id, nombre: lead!.nombre }
@@ -567,7 +706,8 @@ export async function derivar(
     }
 
     await repo.sincronizarVendedores(tx, tenantId);
-    const vendedorId = await repo.elegirVendedor(tx, tenantId);
+    // Quien ya tenía la consulta la conserva cuando Martina la vuelve a derivar.
+    const vendedorId = (await repo.responsableDisponible(tx, tenantId, conv.leadId)) ?? await repo.elegirVendedor(tx, tenantId);
     if (!vendedorId && conv.channelAccountId) {
       await tx.$executeRaw`INSERT INTO martina_derivaciones_pendientes(tenant_id,conversation_id,motivo,operacion)
         VALUES (${tenantId}::uuid,${conversationId}::uuid,${input.motivo},${input.operationKey??null})`;
@@ -676,17 +816,11 @@ async function asignar(
       : {})
   });
 
-  // En el piloto la derivación no equivale al primer contacto. Respetar
-  // los avances explícitos durante una reasignación y el contrato previo fuera del piloto.
-  const { crmEscritura } = await tx.tenant.findUniqueOrThrow({
-    where: { id: p.tenantId }, select: { crmEscritura: true }
-  });
-  if (crmEscritura) {
-    await tx.lead.updateMany({ where: { id: p.leadId, tenantId: p.tenantId, etapa: "con_agente" },
-      data: { etapa: "para_contactar" } });
-  }
+  // La derivación no equivale al primer contacto ni pisa avances de una
+  // reasignación. Si dejó de contestar, no es una consulta nueva por contactar.
+  await tx.lead.updateMany({ where: { id: p.leadId, tenantId: p.tenantId, etapa: "con_agente" },
+    data: p.motivo === SIN_RESPUESTA ? { etapa: "dormida", estado: "en_contacto" } : { etapa: "para_contactar" } });
   await repo.updateLead(tx, p.leadId, {
-    ...(!crmEscritura && { estado: "en_contacto" as const }),
     assignedTo: p.vendedorId,
     ...(p.clasificacion ? { clasificacion: p.clasificacion } : {})
   });
@@ -771,7 +905,7 @@ export async function finalizarSeguimientoFantasma(
       conversationId,
       leadId: conv.leadId,
       vendedorId,
-      motivo: "seguimiento_sin_respuesta",
+      motivo: SIN_RESPUESTA,
       reassignable: false,
       clasificacion: "fantasma"
     });
@@ -951,7 +1085,15 @@ export async function mensajesDeConversacion(
   });
 }
 
-/** El vendedor toma el chat: el bot queda mudo y se frena el timeout. */
+/** Un archivo del chat, si quien lo pide puede ver el mensaje. */
+export async function archivoDelChat(auth: AccessClaims, id: string) {
+  const [archivo] = await runWithContext(sessionCtx(auth), (tx) => tx.$queryRaw<{ mime: string; name: string; storage_key: string }[]>`
+    SELECT mime, name, storage_key FROM conversation_files WHERE id = ${id}::uuid`);
+  if (!archivo) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+  return archivo;
+}
+
+/** El vendedor asignado o un admin toma el chat: el bot queda mudo y se frena el timeout. */
 export async function tomarConversacion(auth: AccessClaims, conversationId: string, asignacionId?: string | null) {
   return runWithContext(sessionCtx(auth), async (tx) => {
     await followups.lock(tx, conversationId);
@@ -962,8 +1104,10 @@ export async function tomarConversacion(auth: AccessClaims, conversationId: stri
 
     if (asignacionId !== undefined && asignacionId !== (conv.handoffs[0]?.id ?? null))
       throw new ApiError("CONFLICT", "Cambió la asignación del chat.");
-    if (conv.channelAccountId && conv.vendedorId !== auth.userId)
+    if (conv.channelAccountId && conv.vendedorId !== auth.userId && auth.rol !== "admin")
       throw new ApiError("FORBIDDEN", "Solo el vendedor asignado puede tomar este chat.");
+    if (conv.channelAccountId && atiendeOtro(conv, auth.userId))
+      throw new ApiError("CONFLICT", "Otra persona del equipo ya está atendiendo este chat.");
     await takeLeadInTx(tx, auth, conv.leadId);
 
     // El lead puede haber sido tomado antes que este chat (por ejemplo, desde

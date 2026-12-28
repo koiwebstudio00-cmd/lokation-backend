@@ -36,7 +36,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento comercial y tareas", () => {
     community = (await db().user.create({ data: { tenantId, nombre: "Equipo", rol: "community",
       email: "cm@plazos.test", passwordHash: a.agente.passwordHash } })).id;
     await db().tenant.update({ where: { id: tenantId }, data: {
-      crmLectura: true, crmEscritura: true, crmAutomatizaciones: true, crmAvisos: true } });
+      crmAutomatizaciones: true, crmAvisos: true } });
     admin = await sesion(a.admin.email);
     vendedor = await sesion(a.agente.email);
     otra = await sesion(b.admin.email);

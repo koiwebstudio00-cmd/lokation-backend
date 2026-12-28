@@ -31,8 +31,6 @@ gestionRoutes.put("/crm/gestion", admin, async (req,res) => {
     await tx.$queryRaw`SELECT id FROM tenants WHERE id=${tenantId}::uuid FOR UPDATE`;
     const actual = await politica(tx,tenantId);
     if (version !== actual.version) throw new ApiError("CONFLICT","Otra persona guardó cambios. Actualizá la página.");
-    if (!actual.escritura && (reglas.automatizaciones || reglas.avisos))
-      throw new ApiError("VALIDATION_ERROR","Primero hay que habilitar la escritura del tablero.");
     if (reglas.avisos && !reglas.automatizaciones)
       throw new ApiError("VALIDATION_ERROR","Activá el seguimiento antes de habilitar sus avisos.");
     await tx.$executeRaw`INSERT INTO crm_politicas(tenant_id,version,reglas)

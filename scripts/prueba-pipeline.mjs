@@ -37,7 +37,7 @@ try {
   const equipo = await seedTenantWithUsers("pipeline-" + ejecucion);
   const tenantId = equipo.tenant.id;
   const db = adminDb();
-  await db.tenant.update({ where: { id: tenantId }, data: { crmLectura: true, crmEscritura: true } });
+  await db.tenant.update({ where: { id: tenantId }, data: { crmAutomatizaciones: false, crmAvisos: false } });
   await db.lead.createMany({ data: Array.from({ length: 14 }, (_, i) => ({
     tenantId, canal: "manual", assignedTo: equipo.agente.id, nombre: "Demo " + i, mensaje: "Consulta",
     createdAt: new Date(Date.now() - 60000 * (i + 1))
@@ -286,17 +286,6 @@ try {
   });
   log("OK vista previa, auditoría, canales de equipo y analíticas.");
 
-  const etapas = actividad.locator('[data-evento^="etapa:"]');
-  assert.ok(await etapas.count() > 0);
-  const { operar }=await import("./operacion-crm.ts");
-  await operar(db,tenantId,"revertir");
-  await db.leadNote.create({ data: { tenantId, leadId: otro, userId: equipo.agente.id, nota: "Cambio de permisos" } });
-  await actividad.getByText("Cambio de permisos", { exact: true }).waitFor();
-  assert.equal(await etapas.count(), 0);
-  await boton(actividad, "Ver actividad anterior").click();
-  await actividad.getByText("Texto 0", { exact: true }).waitFor();
-  assert.equal(await etapas.count(), 0);
-  log("OK cambio de permisos con historial cargado.");
   await admin.goto(ruta+"&etapa=visita");
   await admin.getByRole("button",{name:"Tabla",exact:true,pressed:true}).waitFor();
   assert.equal(await admin.getByRole("button",{name:"Pipeline",exact:true}).count(),0);

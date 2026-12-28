@@ -16,7 +16,7 @@ puerto=${MARTINA_PG_PORT:-56379}
 clave=$(openssl rand -hex 24)
 export DATABASE_URL_TEST="postgresql://martina_test:$clave@127.0.0.1:$puerto/martina_test"
 export DATABASE_URL="$DATABASE_URL_TEST" JWT_SECRET="$(openssl rand -hex 32)" DOTENV_CONFIG_PATH=/dev/null
-export AGENT_CHAT_WEBHOOK_URL= BETTER_AUTH_URL=http://127.0.0.1:56381 AGENT_CODE_TENANT_IDS= HANDOFF_WORKER_TENANT_IDS=
+export AGENT_CHAT_WEBHOOK_URL= BETTER_AUTH_URL=http://127.0.0.1:56381
 export COOKIE_SECURE=false OPENAI_API_KEY= RESEND_API_KEY= SMTP_HOST= ZERNIO_API_KEY= NEXT_TELEMETRY_DISABLED=1
 initdb -D "$tmp/data" --no-locale --encoding=UTF8 --auth-local=trust --auth-host=scram-sha-256 -U martina_test --pwfile=<(echo "$clave") > "$tmp/init.log"
 pg_ctl -D "$tmp/data" -l "$tmp/postgres.log" -o "-h 127.0.0.1 -p $puerto -k $tmp" -w start

@@ -30,7 +30,7 @@ export function hiloConsulta(auth: AccessClaims, leadId: string, p: { cursor?: s
   return runWithContext(auth, async tx => {
     const lead = await tx.lead.findUnique({
       where: { id: leadId, tenantId },
-      select: { assignedTo: true, tenant: { select: { crmLectura: true } } }
+      select: { assignedTo: true }
     });
     if (!lead) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     const responsable = auth.rol === "admin" || lead.assignedTo === auth.userId;
@@ -41,7 +41,7 @@ export function hiloConsulta(auth: AccessClaims, leadId: string, p: { cursor?: s
     }) : null;
     const cid = chat?.id ?? null;
     const ambito = createHash("sha256").update(JSON.stringify([
-      tenantId, auth.userId, leadId, lead.assignedTo, responsable, cid, chat?.handoffs[0]?.id, lead.tenant.crmLectura
+      tenantId, auth.userId, leadId, lead.assignedTo, responsable, cid, chat?.handoffs[0]?.id
     ])).digest("base64url");
     const cursor = p.cursor ? leerCursor(p.cursor, ambito) : null;
     const corte = cursor ? Prisma.sql`WHERE (fecha, id COLLATE "C") < (${cursor.fecha}::timestamptz, ${cursor.id}::text)` : Prisma.empty;
@@ -53,6 +53,10 @@ export function hiloConsulta(auth: AccessClaims, leadId: string, p: { cursor?: s
         (SELECT m.created_at, 'mensaje:' || lpad(m.id::text,20,'0'), m.autor_panel_id,
           jsonb_build_object('tipo','mensaje','rol',m.rol,'contenido',m.contenido,
             'formato',m.tipo,'media_url',m.media_url,'estado_envio',m.estado_envio)
+          || CASE WHEN m.meta ? 'anuncio' THEN jsonb_build_object('anuncio',
+            coalesce(m.meta->'anuncio'->>'headline', left(m.meta->'anuncio'->>'body', 160))) ELSE '{}'::jsonb END
+          || coalesce((SELECT jsonb_build_object('archivos', jsonb_agg(jsonb_build_object('id',f.id,'nombre',f.name,
+            'mime',f.mime,'size',f.size) ORDER BY f.orden)) FROM conversation_files f WHERE f.message_id=m.id HAVING count(*)>0), '{}'::jsonb)
         FROM conversation_messages m WHERE m.tenant_id=${tenantId}::uuid AND m.conversation_id=${cid}::uuid
           ${cursor ? Prisma.sql`AND (m.created_at, ('mensaje:' || lpad(m.id::text,20,'0')) COLLATE "C")
             < (${cursor.fecha}::timestamptz, ${cursor.id}::text)` : Prisma.empty}
@@ -77,7 +81,7 @@ export function hiloConsulta(auth: AccessClaims, leadId: string, p: { cursor?: s
         SELECT e.fecha, 'etapa:' || e.id, e.actor_id,
           jsonb_build_object('tipo','etapa','anterior',e.anterior,'etapa',e.etapa,'contenido',e.motivo)
         FROM lead_movimientos e WHERE e.tenant_id=${tenantId}::uuid AND e.lead_id=${leadId}::uuid
-          AND ${lead.tenant.crmLectura} AND ${responsable}
+          AND ${responsable}
         UNION ALL
         SELECT r.fecha, 'asignacion:' || r.id, r.actor_id,
           jsonb_build_object('tipo','asignacion','anterior',prev.nombre,'responsable',dest.nombre,
@@ -108,6 +112,6 @@ export function hiloConsulta(auth: AccessClaims, leadId: string, p: { cursor?: s
         martina_habilitada: chat.tenant.agentEnabled,
         canal_conectado: !!chat.channelAccountId, salida_activa: cuenta?.activa ?? false };
     }
-    return { ambito, tablero: lead.tenant.crmLectura, conversacion, siguiente, data: filas.slice(0, p.limit).reverse() };
+    return { ambito, conversacion, siguiente, data: filas.slice(0, p.limit).reverse() };
   }, { isolationLevel: "RepeatableRead" });
 }

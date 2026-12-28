@@ -205,7 +205,7 @@ try {
   assert.equal(comercial.etapas.find((e:{etapa:string})=>e.etapa==="recontacto")?.minutos,1680);
   assert.equal(await db.conversationMessage.count({where:{...where,aceptadoAt:{not:null},
     conversationId:{in:[id("chat/CRM-07"),id("chat/CRM-08")]}}}),2);
-  if (tenant.crmLectura) {
+  {
     const {body} = await adminGet("/leads/pipeline?cierres=todos").expect(200);
     assert.deepEqual(Object.fromEntries(body.columnas.map((c: {etapa:string;total:number}) =>
       [c.etapa, c.total])), totalesCRM);

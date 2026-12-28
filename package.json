@@ -21,7 +21,6 @@
     "test:prepare": "tsx scripts/migrate-test.ts",
     "pilot:openai": "node --import tsx scripts/pilot-openai.mjs",
     "crm:ensayo": "tsx scripts/ensayo-crm.ts",
-    "crm:piloto": "tsx scripts/piloto-crm.ts",
     "crm:medir": "tsx scripts/medir-crm.ts",
     "crm:conciliar": "tsx scripts/conciliar-crm.ts",
     "seed": "tsx prisma/seed.ts",

@@ -1,6 +1,7 @@
 import { ApiError } from "../../lib/errors.js";
 import { config } from "../../config.js";
-import { runWithContext } from "../../lib/prisma.js";
+import type { Limites } from "../../lib/limites.js";
+import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { audit } from "../platform/security.js";
 import { createInvitation } from "../auth/service.js";
@@ -12,17 +13,24 @@ const ctxOf = (a: AccessClaims) => ({
 });
 
 export async function listTenants(auth: AccessClaims) {
-  return runWithContext(ctxOf(auth), (tx) =>
-    tx.tenant.findMany({
-      orderBy: { createdAt: "desc" },
-      include: { _count: { select: { users: true } } }
-    })
-  );
+  return runWithContext(ctxOf(auth), async (tx) => {
+    const [tenants, consumo] = await Promise.all([
+      tx.tenant.findMany({
+        orderBy: { createdAt: "desc" },
+        include: { _count: { select: { users: true } }, plan: { select: { id: true, nombre: true, limites: true } } }
+      }),
+      tx.$queryRaw<{ id: string; mensajes: number }[]>`
+        SELECT tenant_id AS id, sum(cantidad)::int AS mensajes FROM consumo_mensual
+        WHERE mes=mes_de(now()) AND concepto='mensaje' GROUP BY 1`
+    ]);
+    const usados = new Map(consumo.map((c) => [c.id, c.mensajes]));
+    return tenants.map((t) => ({ ...t, mensajes_mes: usados.get(t.id) ?? 0 }));
+  });
 }
 
 export async function createTenant(
   auth: AccessClaims,
-  data: { nombre: string; slug: string; adminEmail: string }
+  data: { nombre: string; slug: string; adminEmail: string; planId?: string; martina?: boolean }
 ) {
   return runWithContext(ctxOf(auth), async (tx) => {
     const slugTaken = await tx.tenant.findUnique({ where: { slug: data.slug } });
@@ -34,8 +42,11 @@ export async function createTenant(
     } });
     if (pendingInvitation) throw new ApiError("CONFLICT", "Ese email ya tiene una invitación pendiente.");
 
+    if (data.martina) exigirServicioDeMartina();
+    const plan = await tx.plan.findFirst({ where: { id: data.planId }, orderBy: { createdAt: "asc" }, select: { id: true } });
+    if (data.planId && !plan) throw new ApiError("NOT_FOUND", "El plan no existe.");
     const tenant = await tx.tenant.create({
-      data: { nombre: data.nombre, slug: data.slug }
+      data: { nombre: data.nombre, slug: data.slug, planId: plan?.id, martinaHabilitada: data.martina, agentEnabled: data.martina }
     });
     const invitation = await createInvitation(
       tx,
@@ -53,6 +64,16 @@ export async function currentTenant(auth: AccessClaims) {
     if (!tenant) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     return tenant;
   });
+}
+
+/** Mensajes y seguimientos de Martina de este mes. `limite: null` es sin límite. */
+export async function consumoDelMes(auth: AccessClaims) {
+  const [fila] = await runWithContext(ctxOf(auth), (tx) => tx.$queryRaw<{ mensajes: number; seguimientos: number; tope_mensajes: number | null; tope_seguimientos: number | null }[]>`
+    SELECT coalesce(sum(cantidad) FILTER (WHERE concepto='mensaje'),0)::int AS mensajes,
+      coalesce(sum(cantidad) FILTER (WHERE concepto='seguimiento'),0)::int AS seguimientos,
+      limite_propio('mensajes_ia') AS tope_mensajes, limite_propio('seguimientos') AS tope_seguimientos
+    FROM consumo_mensual WHERE tenant_id=${auth.tenantId}::uuid AND mes=mes_de(now())`);
+  return { mensajes_ia: { usado: fila!.mensajes, limite: fila!.tope_mensajes }, seguimientos: { usado: fila!.seguimientos, limite: fila!.tope_seguimientos } };
 }
 
 export async function resendTenantInvitation(auth: AccessClaims, tenantId: string) {
@@ -81,20 +102,19 @@ export async function updateCurrentTenant(
     configSitio?: { descripcion: string; telefono?: string; email?: string; direccion?: string; ciudad?: string; imagen_portada_url?: string; lema?: string; color_primario?: string };
     sitePublished?: boolean;
     websiteMode?: "managed" | "custom";
-    agentConfig?: { model: string; instructions: string };
+    agentConfig?: Record<string, string>;
     agentEnabled?: boolean;
     followupEnabled?: boolean;
     followupFirstMessage?: string;
     followupSecondMessage?: string;
   }
 ) {
-  if (config.NODE_ENV === "production" && data.agentEnabled === true &&
-      !config.AGENT_CODE_TENANT_IDS.split(",").map((id) => id.trim()).includes(auth.tenantId ?? "")) {
-    throw new ApiError("CONFLICT", "El agente estará disponible cuando finalice su migración a código.");
-  }
   return runWithContext(ctxOf(auth), async (tx) => {
     const current = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId! },
-      select: { configSitio: true, estado: true } });
+      select: { configSitio: true, estado: true, martinaHabilitada: true } });
+    if (data.agentEnabled && !current.martinaHabilitada) {
+      throw new ApiError("CONFLICT", "Martina no está habilitada para tu inmobiliaria. Pedile a Cubiko que la active.");
+    }
     const previousConfig = current.configSitio && typeof current.configSitio === "object" &&
       !Array.isArray(current.configSitio) ? current.configSitio as Record<string, unknown> : {};
     const siteConfig = data.configSitio !== undefined || data.websiteMode !== undefined
@@ -135,19 +155,46 @@ export async function updateCurrentTenant(
       }
     });
 
-    if (data.agentEnabled === false) {
-      await tx.conversation.updateMany({
-        where: { tenantId: auth.tenantId!, estado: "bot" },
-        data: {
-          followupStep: 0,
-          followupDueAt: null,
-          followupClaimedAt: null
-        }
-      });
-    }
+    if (data.agentEnabled === false) await cancelarSeguimientos(tx, auth.tenantId!);
     return tenant;
   });
 }
+
+/** Lo que solo decide la plataforma: plan, excepciones de sus límites y Martina. */
+export async function updateTenantPlan(
+  auth: AccessClaims,
+  id: string,
+  data: { planId?: string | null; limites?: Limites; martina?: boolean }
+) {
+  if (data.martina) exigirServicioDeMartina();
+  return runWithContext(ctxOf(auth), async (tx) => {
+    const actual = await tx.tenant.findUnique({ where: { id }, select: { martinaHabilitada: true } });
+    if (!actual) throw new ApiError("NOT_FOUND", "La inmobiliaria no existe.");
+    if (data.planId && !await tx.plan.findUnique({ where: { id: data.planId }, select: { id: true } })) {
+      throw new ApiError("NOT_FOUND", "El plan no existe.");
+    }
+    const cambiaMartina = data.martina !== undefined && data.martina !== actual.martinaHabilitada;
+    const tenant = await tx.tenant.update({ where: { id }, data: {
+      ...(data.planId !== undefined && { planId: data.planId }),
+      ...(data.limites && { limites: data.limites }),
+      // Al habilitarla queda atendiendo; la inmobiliaria puede pausarla desde su panel.
+      ...(cambiaMartina && { martinaHabilitada: data.martina, agentEnabled: data.martina })
+    } });
+    if (cambiaMartina && !data.martina) await cancelarSeguimientos(tx, id);
+    if (cambiaMartina) await audit(tx, auth.userId, data.martina ? "tenant.martina.enabled" : "tenant.martina.disabled", id);
+    if (data.planId !== undefined || data.limites) await audit(tx, auth.userId, "tenant.plan.updated", id);
+    return tenant;
+  });
+}
+
+function exigirServicioDeMartina() {
+  if (!config.AGENT_SERVICE_URL || !config.AGENT_SERVICE_SECRET) {
+    throw new ApiError("CONFLICT", "Falta configurar el servicio de Martina en el servidor (AGENT_SERVICE_URL y AGENT_SERVICE_SECRET).");
+  }
+}
+
+const cancelarSeguimientos = (tx: Tx, tenantId: string) => tx.conversation.updateMany({
+  where: { tenantId, estado: "bot" }, data: { followupStep: 0, followupDueAt: null, followupClaimedAt: null } });
 
 export async function setTenantEstado(
   auth: AccessClaims,

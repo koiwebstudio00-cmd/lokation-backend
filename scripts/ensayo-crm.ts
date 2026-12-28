@@ -72,7 +72,7 @@ try {
   assert.deepEqual(await destino.db.$queryRaw`SELECT count(*)::int AS n FROM crm_plazos`,[{n:0}]);
   assert.deepEqual(await destino.db.$queryRaw`SELECT count(*)::int AS n FROM crm_correos`,[{n:0}]);
   const tenant=await destino.db.tenant.findUniqueOrThrow({where:{slug:"ensayo-a"}});
-  assert.equal(tenant.crmEscritura || tenant.crmLectura || tenant.crmFichaEditable || tenant.crmAutomatizaciones || tenant.crmAvisos,false);
+  assert.ok(tenant.crmAutomatizaciones && tenant.crmAvisos);
   const visibles=await destino.db.$transaction(async tx=>{
     await tx.$executeRaw`SET LOCAL ROLE app_rt`;
     await tx.$executeRaw`SELECT set_config('app.tenant_id',${tenant.id},true),set_config('app.rol','admin',true)`;

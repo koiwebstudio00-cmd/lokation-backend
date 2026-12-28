@@ -39,14 +39,11 @@ export async function resolveAgentServiceToken(token: string) {
       typeof claims.exp !== "number" || claims.exp <= now || claims.exp > now + MAX_AGE_SECONDS) {
     throw new ApiError("UNAUTHORIZED", "Token interno vencido o inválido.");
   }
-  if (config.NODE_ENV === "production" &&
-      !config.AGENT_CODE_TENANT_IDS.split(",").map((id) => id.trim()).includes(claims.sub)) {
-    throw new ApiError("FORBIDDEN", "Inmobiliaria fuera del piloto del agente.");
-  }
   const tenant = await runWithContext({ rol: "auth" }, (tx) =>
-    tx.tenant.findUnique({ where: { id: claims.sub as string }, select: { estado: true } })
+    tx.tenant.findUnique({ where: { id: claims.sub as string }, select: { estado: true, martinaHabilitada: true } })
   );
   if (tenant?.estado !== "activo") throw new ApiError("FORBIDDEN", "La cuenta está suspendida.");
+  if (!tenant.martinaHabilitada) throw new ApiError("FORBIDDEN", "Martina no está habilitada para esta inmobiliaria.");
   return { tenantId: claims.sub, keyId: `agent-service:${claims.sub}`,
     scopes: ["agent:read", "agent:write"] as const };
 }

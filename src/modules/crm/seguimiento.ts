@@ -27,7 +27,7 @@ export async function respuestaEntrante(tx: Tx, tenantId: string, leadId: string
   const [lead] = await tx.$queryRaw<{ etapa: string; version: number; automatica: boolean }[]>`
     SELECT l.etapa,l.etapa_version AS version,t.crm_automatizaciones AS automatica
     FROM leads l JOIN tenants t ON l.tenant_id=t.id
-    WHERE l.id=${leadId}::uuid AND l.tenant_id=${tenantId}::uuid AND t.crm_escritura
+    WHERE l.id=${leadId}::uuid AND l.tenant_id=${tenantId}::uuid
       AND t.estado='activo' AND l.etapa IN ('en_seguimiento','recontacto','dormida')
       AND (l.canal<>'web' OR l.canal_ref IS NULL OR EXISTS (
         SELECT FROM conversations c WHERE c.lead_id=l.id AND c.channel_account_id IS NOT NULL))

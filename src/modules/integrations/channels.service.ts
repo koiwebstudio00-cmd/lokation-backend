@@ -6,6 +6,7 @@
 // integrations/service.ts.
 import { config } from "../../config.js";
 import { ApiError } from "../../lib/errors.js";
+import { exigirLugar } from "../../lib/limites.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { ZernioApiError, zernioFetch } from "../../lib/zernio.js";
@@ -127,9 +128,16 @@ async function ensureZernioProfile(tx: Tx, tenantId: string): Promise<string> {
   return profileId;
 }
 
+/** Reconectar un canal activo no suma otro. El chat de la web no cuenta. */
+async function exigirCanal(tx: Tx, canal: ChannelCanal) {
+  const otros = await tx.channelAccount.count({ where: { estado: "activa", canal: { in: ["whatsapp", "instagram"], not: canal } } });
+  await exigirLugar(tx, "canales", otros);
+}
+
 /** `GET /v1/integrations/channels/:canal/connect-url` — arma la URL de OAuth de Zernio. */
 export async function getConnectUrl(auth: AccessClaims, canal: ChannelCanal) {
   return runWithContext(ctxOf(auth), async (tx) => {
+    await exigirCanal(tx, canal);
     const profileId = await ensureZernioProfile(tx, auth.tenantId!);
     // Tiene que coincidir con la ruta real del panel:
     // lamelas/src/app/(app)/(admin)/whatsapp/conectar/callback/page.tsx
@@ -204,6 +212,8 @@ export async function completeConnection(
         `Ya hay una cuenta de ${canal} conectada (${activa.displayPhone ?? "sin número visible"}). Desconectalo antes de conectar otro.`
       );
     }
+
+    if (!activa) await exigirCanal(tx, canal);
 
     const existente = await repo.findByZernioAccountId(tx, zernioAccountId);
     const snapshot = { displayName: cuenta.displayName ?? null, displayPhone: cuenta.username ?? null };

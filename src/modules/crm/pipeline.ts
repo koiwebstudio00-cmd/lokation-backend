@@ -9,20 +9,9 @@ import { ajustes, ediciones, temperatura, type Valores } from "../agent/ficha-va
 import { vencimientoDeDerivacion } from "../../lib/horario.js";
 import { filtroTemperatura, leadWhere, type LeadFilters } from "./filters.js";
 
-export function capacidades(auth: AccessClaims) {
-  return runWithContext(auth, async tx => ({ diasCierres:(await politica(tx,auth.tenantId!)).reglas.diasCierres,
-    ...await tx.tenant.findUniqueOrThrow({
-    where: { id: auth.tenantId! },
-    select: { crmLectura: true, crmEscritura: true, crmFichaEditable: true, crmAutomatizaciones: true, crmAvisos: true }
-  }) }));
-}
-
-export async function exigirPipeline(tx: Tx, tenantId: string, escritura = false) {
-  const tenant = await tx.tenant.findFirst({
-    where: { id: tenantId, estado: "activo", crmLectura: true, ...(escritura && { crmEscritura: true }) },
-    select: { id: true }
-  });
-  if (!tenant) throw new ApiError("FORBIDDEN", "El tablero no está habilitado para esta operación.");
+/** Días de cierres recientes que muestra el tablero, según la configuración comercial. */
+export function opciones(auth: AccessClaims) {
+  return runWithContext(auth, async tx => ({ diasCierres: (await politica(tx, auth.tenantId!)).reglas.diasCierres }));
 }
 
 const cursorSchema = z.object({
@@ -125,7 +114,6 @@ export function pipeline(auth: AccessClaims, f: LeadFilters, p: Pagina & { cierr
   const grupo = (etapa: LeadEtapa) => ambito(auth, "pipeline", p.cierres, { ...f, etapa, limit: undefined, page: undefined });
   const cursor = leerCursor(p, f.etapa && grupo(f.etapa));
   return runWithContext(auth, async tx => {
-    await exigirPipeline(tx, auth.tenantId!);
     const desde = p.cierres === "recientes" ? new Date(Date.now() - (await politica(tx,auth.tenantId!)).reglas.diasCierres * 86400000) : null;
     const where: Prisma.LeadWhereInput = {
       ...leadWhere(f), ...await filtroTemperatura(tx, f.temperatura), tenantId: auth.tenantId,
@@ -158,7 +146,6 @@ export function actividad(auth: AccessClaims, id: string, p: Pagina) {
   const grupo = ambito(auth, "actividad", id);
   const cursor = leerCursor(p, grupo);
   return runWithContext(auth, async tx => {
-    await exigirPipeline(tx, auth.tenantId!);
     const lead = await tx.lead.findFirst({
       where: { id, tenantId: auth.tenantId, ...(auth.rol === "agente" && { assignedTo: auth.userId }) },
       select: { id: true }

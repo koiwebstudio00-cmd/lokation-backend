@@ -4,6 +4,7 @@ import { z } from "zod";
 import { config } from "../../config.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { setAuthCookies } from "../../lib/cookies.js";
+import { limitesSchema } from "../../lib/limites.js";
 import * as platform from "./service.js";
 import * as security from "./security.js";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
@@ -23,6 +24,11 @@ platformRoutes.post("/auth/passkey/verify", limiter, async (req, res) => {
 platformRoutes.use("/platform", requireAuth, requireRole("super_admin"));
 platformRoutes.get("/platform/stats", async (req, res) => res.json(await platform.statistics(req.auth!)));
 platformRoutes.get("/platform/tenants/:id", async (req, res) => res.json({ tenant: await platform.tenantDetail(req.auth!, uuid.parse(req.params.id)) }));
+const plan = z.object({ nombre: z.string().trim().min(2).max(60), limites: limitesSchema }).strict();
+platformRoutes.get("/platform/plans", async (req, res) => res.json({ data: await platform.listPlans(req.auth!) }));
+platformRoutes.post("/platform/plans", async (req, res) => res.status(201).json({ plan: await platform.createPlan(req.auth!, plan.parse(req.body)) }));
+platformRoutes.patch("/platform/plans/:id", async (req, res) => res.json({ plan: await platform.updatePlan(req.auth!, uuid.parse(req.params.id), plan.parse(req.body)) }));
+platformRoutes.delete("/platform/plans/:id", async (req, res) => { await platform.deletePlan(req.auth!, uuid.parse(req.params.id)); res.status(204).end(); });
 platformRoutes.get("/platform/operators", async (req, res) => res.json({ data: await platform.listOperators(req.auth!) }));
 platformRoutes.post("/platform/operators", limiter, async (req, res) => {
   const body = z.object({ nombre: z.string().trim().min(2).max(120), email: z.string().email().max(254), password }).parse(req.body);

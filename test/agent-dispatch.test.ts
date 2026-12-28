@@ -16,7 +16,7 @@ describe.runIf(DB_AVAILABLE)("Despacho durable del agente", () => {
     b = await seedTenantWithUsers("dispatch-b");
     await adminDb().tenant.updateMany({
       where: { id: { in: [a.tenant.id, b.tenant.id] } },
-      data: { agentEnabled: true }
+      data: { martinaHabilitada: true, agentEnabled: true }
     });
     const channel = await adminDb().channelAccount.create({ data: {
       tenantId: a.tenant.id,

@@ -1,7 +1,8 @@
 import { ApiError } from "../../lib/errors.js";
+import { exigirLugar } from "../../lib/limites.js";
 import { adminPasswordChangedEmail, sendMail } from "../../lib/mailer.js";
 import { hashPassword, verifyPassword } from "../../lib/passwords.js";
-import { runWithContext } from "../../lib/prisma.js";
+import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { createInvitation } from "../auth/service.js";
 
@@ -31,6 +32,8 @@ export async function listUsers(auth: AccessClaims, estado?: "activo" | "inactiv
   );
 }
 
+const usuariosActivos = (tx: Tx, tenantId: string) => tx.user.count({ where: { tenantId, estado: "activo", deletedAt: null } });
+
 export async function inviteUser(
   auth: AccessClaims,
   data: { email: string; rol: "admin" | "agente" | "community" }
@@ -40,6 +43,9 @@ export async function inviteUser(
     if (!tenant) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     const existing = await tx.user.findFirst({ where: { email: data.email } });
     if (existing) throw new ApiError("CONFLICT", "Ya existe una cuenta con ese email.");
+    // Las invitaciones pendientes ocupan lugar. Reenviar una al mismo email, no.
+    await exigirLugar(tx, "usuarios", await usuariosActivos(tx, auth.tenantId!) + await tx.invitation.count({
+      where: { tenantId: auth.tenantId!, acceptedAt: null, expiresAt: { gt: new Date() }, email: { not: data.email } } }));
     return createInvitation(
       tx,
       { tenantId: auth.tenantId!, invitedBy: auth.userId, email: data.email, rol: data.rol },
@@ -88,6 +94,9 @@ export async function updateUser(
       }
     }
 
+    if (data.estado === "activo" && target.estado !== "activo" && auth.tenantId) {
+      await exigirLugar(tx, "usuarios", await usuariosActivos(tx, auth.tenantId));
+    }
     return tx.user.update({ where: { id }, data, select: SAFE_SELECT });
   });
 }

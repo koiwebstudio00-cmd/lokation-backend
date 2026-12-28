@@ -6,6 +6,7 @@ import { bloquearChatsDelCanal, bloquearConsulta, preparar, resultado, validarMo
 import { Prisma } from "@prisma/client";
 import { emitEvent } from "../../lib/events.js";
 import { ApiError } from "../../lib/errors.js";
+import { deletePrivateFile } from "../../lib/rental-documents-storage.js";
 import { vencimientoDeDerivacion } from "../../lib/horario.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -283,6 +284,11 @@ export async function fichaDelLead(auth: AccessClaims, id: string, cursor?: stri
   },{isolationLevel:"RepeatableRead"});
 }
 
+/** Otra persona del equipo ya respondió o tomó este chat. */
+export function atiendeOtro(chat: { estado: string; vendedorId: string | null }, userId: string) {
+  return chat.estado === "humano" && chat.vendedorId !== null && chat.vendedorId !== userId;
+}
+
 /**
  * Registra la primera atención de un lead y transfiere su responsabilidad a
  * quien lo toma. No cambia la etapa comercial. El lock hace que dos tomas
@@ -297,31 +303,43 @@ export async function takeLeadInTx(tx: Tx, auth: AccessClaims, id: string) {
     throw new ApiError("FORBIDDEN", "La consulta está asignada a otro usuario.");
   }
 
-  if (lead.assignedTo !== auth.userId &&
-      await tx.conversation.count({ where: { leadId: id, channelAccountId: { not: null }, estado: { not: "cerrada" } } }))
+  // En un chat conectado sólo entra el asignado. El administrador también puede,
+  // mientras otra persona del equipo no lo esté atendiendo.
+  const chats = lead.assignedTo === auth.userId ? [] : await tx.conversation.findMany({
+    where: { leadId: id, channelAccountId: { not: null }, estado: { not: "cerrada" } },
+    select: { estado: true, vendedorId: true }
+  });
+  const relevo = chats.length > 0;
+  if (relevo && auth.rol !== "admin")
     throw new ApiError("FORBIDDEN", "Solo el vendedor asignado puede tomar este chat.");
+  if (chats.some(c => atiendeOtro(c, auth.userId)))
+    throw new ApiError("CONFLICT", "Otra persona del equipo ya está atendiendo este chat.");
   if (["ganada", "perdida"].includes(lead.estado)) throw new ApiError("CONFLICT", "La consulta ya está cerrada.");
 
   // Idempotencia: la primera toma es auditable y nunca se sobrescribe. El
   // permiso se valida antes para que una toma previa no habilite a un vendedor
   // ajeno a operar la conversación asociada.
-  if (lead.tomadoAt) return lead;
+  if (lead.tomadoAt && !relevo) return lead;
 
   const assignedTo = auth.userId;
   const tomadoAt = new Date();
-  const { count } = await repo.markLeadTaken(tx, id, {
-    tomadoAt,
-    tomadoPor: auth.userId,
-    tomadoOrigen: "panel",
-    assignedTo
-  });
+  // Si ya se había respondido desde el celular, la toma original se conserva.
+  const { count } = lead.tomadoAt ? await tx.lead.updateMany({ where: { id }, data: { assignedTo } })
+    : await repo.markLeadTaken(tx, id, {
+      tomadoAt,
+      tomadoPor: auth.userId,
+      tomadoOrigen: "panel",
+      assignedTo
+    });
   if (count === 0) throw new ApiError("CONFLICT", "La consulta ya fue tomada.");
+  if (relevo) await tx.lead.updateMany({ where: { id, etapa: "con_agente" }, data: { etapa: "para_contactar" } });
 
   const conversation = await repo.findActiveConversation(tx, id);
   if (conversation) {
     const pending = await repo.findPendingHandoff(tx, conversation.id);
     if (pending) {
-      const closed = await repo.closeHandoffAsTaken(tx, pending.id, tomadoAt);
+      const closed = pending.vendedorId === assignedTo ? await repo.closeHandoffAsTaken(tx, pending.id, tomadoAt)
+        : await repo.rejectHandoff(tx, pending.id);
       if (closed.count === 0) {
         throw new ApiError("CONFLICT", "No se pudo cerrar la derivación pendiente.");
       }
@@ -457,10 +475,15 @@ export async function closeLead(auth: AccessClaims, id: string, input: CloseLead
 
 /** Borra la consulta (solo admin, ver policy `leads_delete`). Cascade limpia hijos. */
 export async function deleteLead(auth: AccessClaims, id: string) {
-  return runWithContext(ctxOf(auth), async (tx) => {
+  const archivos = await runWithContext(ctxOf(auth), async (tx) => {
+    const claves = await tx.$queryRaw<{ storage_key: string }[]>`SELECT f.storage_key FROM conversation_files f
+      JOIN conversations c ON c.id = f.conversation_id WHERE c.lead_id = ${id}::uuid`;
     const { count } = await tx.lead.deleteMany({ where: { id } });
     if (count === 0) throw new ApiError("NOT_FOUND", "El recurso no existe.");
+    return claves;
   });
+  // Los archivos del chat se van con la consulta, una vez confirmado el borrado.
+  for (const { storage_key } of archivos) await deletePrivateFile(storage_key).catch(() => undefined);
 }
 
 export async function addNote(auth: AccessClaims, leadId: string, nota: string) {

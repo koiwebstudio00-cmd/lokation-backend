@@ -10,7 +10,9 @@ const status = z.enum(["pendiente", "en_curso", "completada", "cancelada"]);
 const fields = z.object({ leadId: z.string().uuid().nullable().optional(), title: z.string().trim().min(3).max(160), description: z.string().trim().max(5000).default(""),
   assignedToId: z.string().uuid(), priority: z.enum(["baja", "normal", "alta"]).default("normal"),
   dueDate: z.string().date().nullable().default(null) }).strict();
-const include = { consulta: { select: { leadId: true, lead: { select: { assignedTo: true } } } }, assignedTo: { select: { id: true, nombre: true } }, createdBy: { select: { nombre: true } } } as const;
+const include = { consulta: { select: { leadId: true, lead: { select: { assignedTo: true } } } }, assignedTo: { select: { id: true, nombre: true } }, createdBy: { select: { nombre: true } },
+  // Pedido de un inquilino o propietario que anotó Martina, con su solicitud y su chat.
+  martina: { select: { tipo: true, contacto: true, requestId: true, conversation: { select: { leadId: true } } } } } as const;
 
 // La tarea sobrevive a una reasignación. Sólo contiene etiquetas neutras.
 const titulos = ["Coordinar visita", "Realizar seguimiento", "Preparar propuesta", "Revisar documentación"];
@@ -18,8 +20,8 @@ async function validarVinculo(tx: Tx, tenantId: string, leadId: string, tarea: {
   title: string; description: string; assignedToId: string;
 }) {
   const [valida] = await tx.$queryRaw<{id:string}[]>`
-    SELECT l.id FROM leads l JOIN users u ON u.tenant_id=l.tenant_id JOIN tenants t ON t.id=l.tenant_id
-    WHERE l.tenant_id=${tenantId}::uuid AND l.id=${leadId}::uuid AND t.crm_lectura
+    SELECT l.id FROM leads l JOIN users u ON u.tenant_id=l.tenant_id
+    WHERE l.tenant_id=${tenantId}::uuid AND l.id=${leadId}::uuid
       AND u.id=${tarea.assignedToId}::uuid AND u.estado='activo' AND u.deleted_at IS NULL
       AND (u.rol='admin' OR (u.rol='agente' AND l.assigned_to=u.id)) FOR UPDATE OF l`;
   if (!valida) throw new ApiError("VALIDATION_ERROR", "Elegí un administrador o el vendedor actual de la consulta.");
@@ -33,7 +35,8 @@ taskRoutes.get("/tasks", async (req, res) => {
   const auth = req.auth!;
   const result = await runWithContext(auth, async tx => {
     const where = { tenantId: auth.tenantId!, status: query.status,
-      ...(query.leadId && { consulta: { is: { leadId: query.leadId } } }),
+      ...(query.leadId && { OR: [{ consulta: { is: { leadId: query.leadId } } },
+        { martina: { is: { conversation: { is: { leadId: query.leadId } } } } }] }),
       assignedToId: auth.rol !== "admin" ? auth.userId : query.assignedToId,
       ...(query.q ? { title: { contains: query.q, mode: "insensitive" as const } } : {}) };
     const [data, total] = await Promise.all([

@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { ApiError } from "./errors.js";
 import { config } from "../config.js";
 
-const keyPattern = /^[0-9a-f-]{36}\/(?:rental-documents|solicitudes|comprobantes)\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(pdf|jpg|png|webp|heic|mp4|mov|webm|ogg|mp3|m4a)$/;
+const keyPattern = /^[0-9a-f-]{36}\/(?:rental-documents|solicitudes|comprobantes|chats)\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(pdf|jpg|png|webp|heic|mp4|mov|webm|ogg|mp3|m4a|docx|xlsx|doc|xls|txt|csv)$/;
 // Documentos privados en el disco persistente del VPS, bajo LOCAL_STORAGE_DIR/private.
 // No se exponen en /media: se leen solo a través de rutas autenticadas.
 function localPath(key: string) {
@@ -71,8 +71,8 @@ export function detectRequestFile(data: Buffer, hint?: string): Detected {
   return { ...file, kind: file.mime === "application/pdf" ? "documento" : "imagen" };
 }
 export async function savePrivateFile(key: string, data: Buffer) {
-  // La extensión ya la eligió quien detectó el tipo (en solicitudes, con la pista de audio).
-  const extension = key.includes("/solicitudes/") ? key.slice(key.lastIndexOf(".") + 1) : detectPrivateFile(data).extension;
+  // La extensión ya la eligió quien detectó el tipo (en solicitudes y chats, con la pista de audio).
+  const extension = /\/(?:solicitudes|chats)\//.test(key) ? key.slice(key.lastIndexOf(".") + 1) : detectPrivateFile(data).extension;
   if (!keyPattern.test(key) || !key.endsWith(`.${extension}`)) throw new ApiError("VALIDATION_ERROR", "Formato de archivo inválido.");
   const path = localPath(key);
   await mkdir(dirname(path), { recursive: true });
@@ -95,3 +95,5 @@ export async function deleteRentalPdf(key: string) {
     if (error.code !== "ENOENT") throw error;
   });
 }
+// Mismo almacenamiento para los archivos que llegan por el chat.
+export { readRentalPdf as readPrivateFile, deleteRentalPdf as deletePrivateFile, localPath as privateFilePath };

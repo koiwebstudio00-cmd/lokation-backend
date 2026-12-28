@@ -29,19 +29,19 @@ export function baseRegla(plazo: number): Regla {
 }
 
 export async function politica(tx: Tx, tenantId: string) {
-  const [row] = await tx.$queryRaw<{version:number; reglas:Reglas | null; escritura:boolean;
+  const [row] = await tx.$queryRaw<{version:number; reglas:Reglas | null;
     automatizaciones:boolean; avisos:boolean}[]>`
-    SELECT coalesce(p.version,0) AS version,p.reglas,t.crm_escritura AS escritura,
+    SELECT coalesce(p.version,0) AS version,p.reglas,
       t.crm_automatizaciones AS automatizaciones,t.crm_avisos AS avisos
     FROM tenants t LEFT JOIN crm_politicas p ON p.tenant_id=t.id
     WHERE t.id=${tenantId}::uuid`;
   if (!row) throw new Error("No se pudo cargar la configuración comercial.");
-  const { version, escritura, automatizaciones, avisos } = row;
+  const { version, automatizaciones, avisos } = row;
   const reglas: Reglas = { ...(row.reglas ?? {
     diasCierres:30, asignacion:baseRegla(config.HANDOFF_TIMEOUT_MIN), avance:baseRegla(24),
     silencio:baseRegla(7), sin_respuesta:baseRegla(24), respuesta:baseRegla(0)
   }), automatizaciones, avisos };
-  return { version, escritura, reglas, zona:config.TZ_OFFSET_HORAS };
+  return { version, reglas, zona:config.TZ_OFFSET_HORAS };
 }
 
 export function ejemplo(reglas: Reglas, desde = new Date()) {

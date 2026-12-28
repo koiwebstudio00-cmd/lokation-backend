@@ -81,7 +81,7 @@ Mantener Node 22, Express, Prisma y PostgreSQL para el CRM, y el motor existente
 
 El backend conserva los relojes de seguimiento y de vencimiento de derivaciones. Evaluar DBOS por separado para futuros flujos largos, con pruebas de reinicio y actualización durante una espera. Instrumentar latencia, errores de canal, tokens y costos por tenant con OpenTelemetry, evitando incluir el contenido de las conversaciones en las trazas operativas. Evaluar Phoenix y modelos adicionales después de medir carga y calidad en el VPS.
 
-Desplegar agente y gateway en Hostinger con Dokploy y Traefik. La conexión backend–agente usa HTTPS en producción y tokens firmados con `AGENT_SERVICE_SECRET`. Activar Martina por tenant mediante `AGENT_CODE_TENANT_IDS`. La recepción del canal y la atención de chats humanos deben continuar al desactivar Martina. El despliegue requiere ajustar el enrutamiento de tenants sin agente porque producción bloquea el webhook n8n heredado. Mantener las ventanas de atención, plantillas y estados de entrega propios de cada canal. [Configuración del backend](../src/config.ts) · [WhatsApp en Zernio](https://docs.zernio.com/platforms/whatsapp/inbox)
+Desplegar agente y gateway en Hostinger con Dokploy y Traefik. La conexión backend–agente usa HTTPS en producción y tokens firmados con `AGENT_SERVICE_SECRET`. Activar Martina por inmobiliaria desde la app de superadmin. La recepción del canal y la atención de chats humanos deben continuar al desactivar Martina. Mantener las ventanas de atención, plantillas y estados de entrega propios de cada canal. [Configuración del backend](../src/config.ts) · [WhatsApp en Zernio](https://docs.zernio.com/platforms/whatsapp/inbox)
 
 ## 6. Analíticas de atención y resultados
 

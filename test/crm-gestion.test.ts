@@ -38,7 +38,7 @@ describe.runIf(DB_AVAILABLE)("Gestión comercial", () => {
     community = (await db().user.create({ data: { tenantId, nombre: "Equipo", rol: "community",
       email: "cm@plazos.test", passwordHash: a.agente.passwordHash } })).id;
     await db().tenant.update({ where: { id: tenantId }, data: {
-      crmLectura: true, crmEscritura: true, crmAutomatizaciones: true, crmAvisos: true } });
+      crmAutomatizaciones: true, crmAvisos: true } });
     admin = await sesion(a.admin.email);
     vendedor = await sesion(a.agente.email);
     otra = await sesion(b.admin.email);
@@ -73,8 +73,8 @@ describe.runIf(DB_AVAILABLE)("Gestión comercial", () => {
     await admin.put(gestion).send({version:0,reglas:custom}).expect(200);
     await admin.put(gestion).send({version:0,reglas}).expect(409);
     expect((await admin.get(gestion)).body.historial).toMatchObject([{nombre:a.admin.nombre,version:1}]);
-    expect((await vendedor.get("/leads/capacidades")).body.diasCierres).toBe(12);
-    expect((await otra.get(gestion)).body).toMatchObject({version:0,historial:[],reglas:{diasCierres:30,avisos:false}});
+    expect((await vendedor.get("/leads/opciones")).body.diasCierres).toBe(12);
+    expect((await otra.get(gestion)).body).toMatchObject({version:0,historial:[],reglas:{diasCierres:30,avisos:true}});
     expect(await plazos(previo)).toEqual(antes);
     const {id}=await alta();
     await mover(id,"en_seguimiento",1);
@@ -92,7 +92,7 @@ describe.runIf(DB_AVAILABLE)("Gestión comercial", () => {
 
   it("dos inmobiliarias activas generan avisos en turnos diferentes y filtran sus métricas", async () => {
     await db().tenant.update({where:{id:b.tenant.id},data:{
-      crmLectura:true,crmEscritura:true,crmAutomatizaciones:true,crmAvisos:true}});
+      crmAutomatizaciones:true,crmAvisos:true}});
     const reglas=(await otra.get(gestion).expect(200)).body.reglas;
     reglas.avance={activa:true,desde:600,hasta:840,dias:[6],plazo:1};
     reglas.silencio.activa=false;
@@ -192,7 +192,7 @@ describe.runIf(DB_AVAILABLE)("Gestión comercial", () => {
   });
 
   it("aplica el plazo de asignación al derivar, conserva el anterior y evita repetir su correo",async()=>{
-    await db().tenant.update({where:{id:tenantId},data:{agentEnabled:true}});
+    await db().tenant.update({where:{id:tenantId},data:{martinaHabilitada:true,agentEnabled:true}});
     const {body:{version,reglas}}=await admin.get(gestion).expect(200);
     const asignacion={activa:true,desde:450,hasta:1140,dias:[1,3,5],plazo:37};
     await admin.put(gestion).send({version,reglas:{...reglas,asignacion}}).expect(200);

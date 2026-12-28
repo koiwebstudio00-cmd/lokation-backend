@@ -6,6 +6,7 @@ import { runWithContext } from "../../lib/prisma.js";
 import { ApiError } from "../../lib/errors.js";
 import { rentalDocumentRoutes } from "./documents.js";
 import { requestRoutes } from "./requests.js";
+import { conversationRoutes } from "../agent/routes.js";
 import { rentalPortalRoutes } from "./portal.js";
 
 declare global {
@@ -41,5 +42,6 @@ fileTransferRoutes.post("/file-transfers/upload", (req,res,next) => req.fileTran
 fileTransferRoutes.get("/file-transfers/download", (req,res,next) => {
   const ticket = req.fileTransfer!;
   req.url = ticket.path;
-  (ticket.path.includes("/solicitudes/archivos/") || ticket.path.startsWith("/rental-requests/") ? requestRoutes : ticket.portal ? rentalPortalRoutes : rentalDocumentRoutes)(req,res,next);
+  (ticket.path.startsWith("/conversations/archivos/") ? conversationRoutes
+    : ticket.path.includes("/solicitudes/archivos/") || ticket.path.startsWith("/rental-requests/") ? requestRoutes : ticket.portal ? rentalPortalRoutes : rentalDocumentRoutes)(req,res,next);
 });

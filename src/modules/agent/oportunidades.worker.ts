@@ -1,4 +1,4 @@
-import { config } from "../../config.js";
+import { cupoRestante } from "../../lib/limites.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { revisarInventario, textoOferta } from "./busquedas.js";
 import { dispatchAgentMessage } from "./dispatch.service.js";
@@ -18,7 +18,8 @@ export async function enviarNovedades(tenantId: string, enviar = dispatchAgentMe
       filas.map(async (f) => ({ ...f, ...(await textoOferta(tx, tenantId, f.titulo, f.slug)) })),
     );
   });
-  for (const o of pendientes) {
+  if (!pendientes.length) return;
+  for (const o of pendientes.slice(0, Math.max(0, await cupoRestante(tenantId, "seguimientos")))) {
     await enviar({
       tenantId,
       conversationId: o.chat,
@@ -29,16 +30,15 @@ export async function enviarNovedades(tenantId: string, enviar = dispatchAgentMe
   }
 }
 export function iniciarOportunidades() {
-  const tenants = config.AGENT_CODE_TENANT_IDS.split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
   let ocupado = false;
   const tick = async () => {
     if (ocupado) return;
     ocupado = true;
     try {
       await revisarInventario();
-      for (const id of tenants) {
+      const tenants = await runWithContext({ rol: "auth" }, (tx) =>
+        tx.tenant.findMany({ where: { estado: "activo", agentEnabled: true }, select: { id: true } }));
+      for (const { id } of tenants) {
         try {
           await enviarNovedades(id);
         } catch {
