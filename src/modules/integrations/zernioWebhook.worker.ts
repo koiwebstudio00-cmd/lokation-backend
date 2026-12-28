@@ -19,6 +19,7 @@ import { emitEvent } from "../../lib/events.js";
 import { cupoRestante, registrarConsumoIA } from "../../lib/limites.js";
 import { runWithContext } from "../../lib/prisma.js";
 import * as channels from "./channels.repo.js";
+import { sincronizarPlantillas } from "./templates.js";
 import * as webhookRepo from "./zernioWebhook.repo.js";
 import { anuncioDe, guardarAdjuntos, leerArchivo, type Adjunto, type Archivo } from "./adjuntos.js";
 
@@ -32,7 +33,7 @@ const BATCH = 100;
 const CLAIM_LEASE_MS = 180_000;
 
 interface ZernioEventPayload {
-  metadata?: { standby?: boolean; quotedMessageId?: string; quotedMessage?: { platformMessageId?: string }; referral?: unknown };
+  metadata?: { standby?: boolean; buttonPayload?: string; quotedMessageId?: string; quotedMessage?: { platformMessageId?: string }; referral?: unknown };
   test?:boolean;
   id?: string;
   event?: string;
@@ -116,8 +117,10 @@ async function pasarAlEquipo(tenantId: string, hilo: string, turno: string, moti
 
 type ResultadoEvento = { ok: true } | { ok: false; permanente: boolean; error: string };
 
-function payloadDe(e: PendingEvent) {
-  return e.payload as ZernioEventPayload;
+function payloadDe(e: PendingEvent): ZernioEventPayload {
+  const p = e.payload as ZernioEventPayload, boton = p.metadata?.buttonPayload;
+  // Al tocar un botón de una plantilla, Meta manda el texto del botón como dato.
+  return boton && p.message && !p.message.text ? { ...p, message: { ...p.message, text: boton } } : p;
 }
 
 function accountIdDe(p: ZernioEventPayload): string | undefined {
@@ -390,6 +393,11 @@ async function procesarGrupo(grupo: PendingEvent[]): Promise<ResultadoEvento> {
   if(payloadDe(primero).test===true || payloadDe(primero).metadata?.standby===true) return {ok:true};
   const plataforma = payloadDe(primero).account?.platform;
   if (plataforma && plataforma !== cuenta.canal) return { ok:false, permanente:true, error:"Plataforma distinta de la cuenta" };
+  if (primero.evento.startsWith("whatsapp.template.")) {
+    // El aviso dice qué cambió; el estado se toma siempre de la lista de Meta.
+    await sincronizarPlantillas(cuenta.tenantId, cuenta);
+    return { ok: true };
+  }
   if (primero.evento === "message.received") {
     const providerConversationId = conversationIdDe(payloadDe(primero));
     if (!providerConversationId) {
@@ -419,7 +427,7 @@ async function procesarGrupo(grupo: PendingEvent[]): Promise<ResultadoEvento> {
         await pasarAlEquipo(cuenta.tenantId, hilo, turno, "limite_mensual", "¡Gracias por escribirnos! Una persona del equipo te va a responder por acá.");
         return { ok: true };
       }
-      let payloads = grupo.map((e) => e.payload);
+      let payloads: unknown[] = grupo.map(payloadDe);
       if (archivos) {
         const leidos = await leerAdjuntosDelTurno(cuenta.tenantId, grupo, archivos);
         if (!leidos) {

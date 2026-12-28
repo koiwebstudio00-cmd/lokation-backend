@@ -11,7 +11,7 @@ export async function enviarNovedades(tenantId: string, enviar = dispatchAgentMe
       JOIN conversations c ON c.id=m.conversation_id JOIN tenants t ON t.id=m.tenant_id
       WHERE o.tenant_id=${tenantId}::uuid AND t.estado='activo' AND t.agente_activo AND c.estado='bot' AND c.permiso_novedades
       AND (c.canal='web' OR c.ultimo_mensaje_lead_at > now()-interval '24 hours' OR
-        (c.canal='whatsapp' AND nullif(t.agent_config->>'plantilla_novedades','') IS NOT NULL AND nullif(t.agent_config->>'idioma_plantilla','') IS NOT NULL))
+        (c.canal='whatsapp' AND EXISTS (SELECT FROM whatsapp_templates w WHERE w.id=t.novedades_plantilla_id AND w.status='APPROVED' AND w.deleted_at IS NULL)))
       AND o.descartada_at IS NULL AND NOT EXISTS (SELECT FROM martina_intentos_novedad i WHERE i.oportunidad_id=o.id)
       ORDER BY cardinality(m.afinidades) DESC,o.detectada_at,o.id LIMIT 10`;
     return Promise.all(

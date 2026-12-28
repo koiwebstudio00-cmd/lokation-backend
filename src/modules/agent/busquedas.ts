@@ -4,6 +4,8 @@ import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { TIPOS_FILTRO } from "../../lib/property-opciones.js";
+import type { PlantillaLista } from "../integrations/template-text.js";
+import { plantillaParaChat } from "../integrations/templates.js";
 import { baseSitio } from "./propiedades-compartidas.js";
 import { findTenantSitio } from "./repo.js";
 
@@ -168,7 +170,6 @@ type Destino = {
   slug: string;
   libre: boolean;
   plantilla: string | null;
-  idioma: string | null;
 };
 export async function validarNovedad(
   tx: Tx,
@@ -176,7 +177,7 @@ export async function validarNovedad(
   chat: string,
   oferta: string,
   contenido: string,
-) {
+): Promise<Partial<PlantillaLista> | null> {
   const [d] = await tx.$queryRaw<
     Destino[]
   >`SELECT * FROM martina_validar_envio(${oferta}::uuid,${chat}::uuid)`;
@@ -184,24 +185,6 @@ export async function validarNovedad(
   const { enlace, texto } = await textoOferta(tx, tenant, d.titulo, d.slug);
   if (texto !== contenido) return null;
   if (d.libre) return {};
-  if (!d.plantilla || !d.idioma) return null;
-  return {
-    template: {
-      elements: [
-        {
-          name: d.plantilla,
-          language: d.idioma,
-          components: [
-            {
-              type: "body",
-              parameters: [
-                { type: "text", text: d.titulo },
-                { type: "text", text: enlace },
-              ],
-            },
-          ],
-        },
-      ],
-    },
-  };
+  // Fuera de las 24 horas, solo con la plantilla elegida y si Meta la mantiene aprobada.
+  return plantillaParaChat(tx, tenant, chat, d.plantilla, { propiedad: d.titulo, enlace });
 }

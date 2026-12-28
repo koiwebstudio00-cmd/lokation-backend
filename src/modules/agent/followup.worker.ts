@@ -1,3 +1,4 @@
+import { plantillaParaChat } from "../integrations/templates.js";
 import { providerMessageId, type SendResult } from "./dispatch.service.js";
 import { zernioFetch } from "../../lib/zernio.js";
 import { cupoRestante } from "../../lib/limites.js";
@@ -13,25 +14,22 @@ const FOLLOWUP_DELAY_MS = 2 * 60 * 60 * 1000;
 const FOLLOWUP_LEASE_MS = 5 * 60 * 1000;
 const FOLLOWUP_RETRY_MS = 5 * 60 * 1000;
 const FOLLOWUP_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DIA_MS = 24 * 60 * 60 * 1000;
 
 type SendFollowup = (input: {
   accountId: string;
   providerConversationId: string;
   message: string;
+  template?: object;
   idempotencyKey: string;
 }) => Promise<SendResult>;
 
-async function sendThroughZernio(input: {
-  accountId: string;
-  providerConversationId: string;
-  message: string;
-  idempotencyKey: string;
-}) {
+async function sendThroughZernio(input: Parameters<SendFollowup>[0]) {
   return zernioFetch<SendResult>(
     `/inbox/conversations/${encodeURIComponent(input.providerConversationId)}/messages`,
     {
       method: "POST",
-      body: { accountId: input.accountId, message: input.message },
+      body: { accountId: input.accountId, ...(input.template ? { template: input.template } : { message: input.message }) },
       headers: { "Idempotency-Key": input.idempotencyKey }
     }
   );
@@ -67,12 +65,20 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
           agentRepo.findTenantFollowupSettings(tx, claimed.tenantId),
           agentRepo.findActiveChannelAccount(tx, claimed.channelAccountId!)
         ]);
-        const permitido = settings?.estado === "activo" && settings.agentEnabled && settings.followupEnabled &&
-          await correspondeInsistir(tx, claimed.tenantId, claimed.leadId, claimed.id, claimed.followupStep);
-        return { settings, channel, permitido };
+        const activo = settings?.estado === "activo" && settings.agentEnabled && settings.followupEnabled;
+        const insistir = (paso: number) => correspondeInsistir(tx, claimed.tenantId, claimed.leadId, claimed.id, paso);
+        const plantilla = activo ? await plantillaParaChat(tx, claimed.tenantId, claimed.id, settings.followupTemplateId) : null;
+        const permitido = activo && await insistir(claimed.followupStep);
+        // A quien ya contó qué busca se le escribe una vez en el día y, si hay plantilla, otra a los días.
+        return { settings, channel, plantilla, permitido, esperar: activo && !permitido && claimed.followupStep === 2 && !!plantilla && await insistir(4) };
       }
     );
-    const { settings, channel } = context;
+    const { settings, channel, plantilla } = context;
+    const conPlantilla = new Date(Math.max(now.getTime(), (claimed.lastLeadMessageAt ?? now).getTime() + (settings?.followupTemplateDays ?? 1) * DIA_MS));
+    if (settings && context.esperar) {
+      await runWithContext(WORKER_CTX, (tx) => followups.moveTo(tx, claimed.id, claimed.followupClaimedAt!, 4, conPlantilla));
+      continue;
+    }
     if (!settings || !context.permitido) {
       await runWithContext(WORKER_CTX, (tx) =>
         followups.cancel(tx, claimed.id, claimed.followupClaimedAt!)
@@ -105,22 +111,30 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
     }
 
     // Si la API estuvo caída más de la ventana admitida, no enviamos mensajes
-    // viejos fuera de contexto: pasamos directamente a la clasificación final.
-    // Lo mismo si la inmobiliaria ya usó los seguimientos del mes.
-    if (
-      (claimed.lastLeadMessageAt &&
-        now.getTime() - claimed.lastLeadMessageAt.getTime() >= FOLLOWUP_WINDOW_MS) ||
-      await cupoRestante(claimed.tenantId, "seguimientos") <= 0
-    ) {
+    // viejos fuera de contexto: sigue la plantilla o la clasificación final.
+    // Sin cupo del mes o sin una plantilla utilizable, también se cierra.
+    const vencida = claimed.lastLeadMessageAt !== null &&
+      now.getTime() - claimed.lastLeadMessageAt.getTime() >= FOLLOWUP_WINDOW_MS;
+    const sinCupo = await cupoRestante(claimed.tenantId, "seguimientos") <= 0;
+    if (sinCupo || (claimed.followupStep === 4 ? !plantilla : vencida)) {
+      const espera = !sinCupo && claimed.followupStep !== 4 && plantilla;
       await runWithContext(WORKER_CTX, (tx) =>
-        followups.promoteToFinal(tx, claimed.id, claimed.followupClaimedAt!, now)
+        followups.moveTo(tx, claimed.id, claimed.followupClaimedAt!, espera ? 4 : 3, espera ? conPlantilla : now)
       );
       continue;
     }
 
-    const message = claimed.followupStep === 1
+    const enviada = claimed.followupStep === 4 ? plantilla! : null;
+    const message = enviada?.texto ?? (claimed.followupStep === 1
       ? settings.followupFirstMessage
-      : settings.followupSecondMessage;
+      : settings.followupSecondMessage);
+    // Después de la plantilla se espera un día antes de darla por no respondida.
+    const siguiente = {
+      currentStep: claimed.followupStep,
+      nextStep: claimed.followupStep === 1 ? 2 : claimed.followupStep === 2 && plantilla ? 4 : 3,
+      nextDueAt: claimed.followupStep === 2 && plantilla ? conPlantilla : new Date(now.getTime() + (enviada ? DIA_MS : FOLLOWUP_DELAY_MS)),
+      plantillaId: enviada?.id
+    };
     const operationKey = `followup:${claimed.id}:${claimed.lastLeadMessageAt?.toISOString() ?? "sin-lead"}:${claimed.followupStep}`;
     let attemptId: string | null = null;
     let sentConfirmed = false;
@@ -154,8 +168,7 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
               tenantId: claimed.tenantId,
               conversationId: claimed.id,
               claimedAt: claimed.followupClaimedAt!,
-              currentStep: claimed.followupStep as 1 | 2,
-              nextDueAt: new Date(now.getTime() + FOLLOWUP_DELAY_MS),
+              ...siguiente,
               content: prepared.attempt.content,
               providerMessageId: prepared.attempt.providerMessageId
             })
@@ -174,6 +187,7 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
         accountId: channel.zernioAccountId,
         providerConversationId: claimed.providerConversationId!,
         message,
+        template: enviada?.template,
         idempotencyKey: prepared.attempt.id
       });
       await runWithContext(WORKER_CTX, (tx) =>
@@ -185,8 +199,7 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
           tenantId: claimed.tenantId,
           conversationId: claimed.id,
           claimedAt: claimed.followupClaimedAt!,
-          currentStep: claimed.followupStep as 1 | 2,
-          nextDueAt: new Date(now.getTime() + FOLLOWUP_DELAY_MS),
+          ...siguiente,
           content: message,
           providerMessageId: providerMessageId(result)
         })

@@ -423,7 +423,7 @@ confirma automáticamente otra altura. Tampoco se elige una unidad si hay varias
 
 ### Configuración de Martina
 
-`PATCH /tenants/current` acepta en `agent_config` los datos propios de la inmobiliaria, todos opcionales. Los requisitos para alquilar no van acá: son de cada propiedad. Campos: `nombre` (40), `presentacion` (160), `quien_atiende` (60), `ciudad` (100), `tono` (300), `faq` (4000), `reglas_catalogo` (2000), `instructions` (6000), `model`, y `plantilla_novedades` con `idioma_plantilla`. Sin configuración, Martina atiende con la guía común de `agent-ia`. `GET /agent/config` agrega `inmobiliaria: { nombre }`.
+`PATCH /tenants/current` acepta en `agent_config` los datos propios de la inmobiliaria, todos opcionales. Los requisitos para alquilar no van acá: son de cada propiedad. Campos: `nombre` (40), `presentacion` (160), `quien_atiende` (60), `ciudad` (100), `tono` (300), `faq` (4000), `reglas_catalogo` (2000), `instructions` (6000) y `model`. Sin configuración, Martina atiende con la guía común de `agent-ia`. `GET /agent/config` agrega `inmobiliaria: { nombre }`.
 
 ### Origen de cada mensaje y adjuntos
 
@@ -450,7 +450,26 @@ La lectura la hace `agent-ia` por `POST /adjunto` y reemplaza una única vez el 
 
 Un recordatorio sale solo si quedó una pregunta de Martina sin responder. No se envía a quien se despidió, lo está pensando o pidió la baja. A quien ya contó qué busca se le manda uno solo y no se marca como `fantasma`. Tras el segundo sin respuesta, la consulta pasa a `dormida` con un responsable. Si la persona vuelve a escribir antes de que alguien tome el chat, vuelve a `con_agente` y Martina la retoma; al derivarla otra vez la recibe el mismo responsable si sigue disponible.
 
-Los dos textos los escribe la inmobiliaria en Ajustes (`seguimiento_mensaje_1` y `seguimiento_mensaje_2`), con uno propuesto por defecto. **Pendiente:** que Martina los redacte con IA según cada charla cuando la inmobiliaria no escribió los suyos. Los recordatorios salen dentro de las 24 horas del último mensaje del lead. Pasado ese plazo WhatsApp solo admite plantillas aprobadas por Meta, que gestiona cada inmobiliaria: hoy se usa una para avisar de propiedades nuevas.
+Los dos textos los escribe la inmobiliaria en Ajustes (`seguimiento_mensaje_1` y `seguimiento_mensaje_2`), con uno propuesto por defecto. **Pendiente:** que Martina los redacte con IA según cada charla cuando la inmobiliaria no escribió los suyos. Salen dentro de las 24 horas del último mensaje del lead. Pasado ese plazo WhatsApp solo admite plantillas: si la inmobiliaria eligió una para los seguimientos, sale una vez, a los días que haya indicado, y la consulta pasa a `dormida` un día después. Sin nombre real, sin aprobación de Meta o sin cupo, no sale.
+
+### Plantillas de WhatsApp
+
+Cada inmobiliaria administra las plantillas de su número desde el panel. Las guarda y revisa Meta; Cubiko las lee y las cambia por Zernio (API v1). En el texto las variables van con su nombre, `Hola {cliente}`, y a Meta se envían numeradas. Cubiko completa `cliente`, `inmobiliaria`, `responsable`, `propiedad` y `enlace`; cualquier otra la escribe quien envía.
+
+| Método | Ruta | Rol | Descripción |
+|---|---|---|---|
+| GET | `/whatsapp-templates` | admin, agente | Consulta a Meta y devuelve `{ cuenta, actualizada, usos, seguimientos_activos, data }`. Si Meta no responde, `actualizada` es `false` y sale lo último conocido. Sin número conectado, `cuenta` es `null` |
+| POST | `/whatsapp-templates` | admin, agente | `{ nombre, idioma, categoria: MARKETING\|UTILITY, texto, ejemplos, botones }` → `201 { id }`. Queda en revisión de Meta. `ejemplos` es obligatorio para las variables propias; hasta tres `botones` de 25 caracteres |
+| GET | `/whatsapp-templates/:id` | admin, agente | `{ plantilla, historial }`. `autor: null` es Meta |
+| PATCH | `/whatsapp-templates/:id` | admin, agente | `{ texto, ejemplos, botones }`. Vuelve a revisión. Meta no permite cambiar nombre, idioma ni categoría, ni editar mientras revisa |
+| DELETE | `/whatsapp-templates/:id` | admin, agente | La elimina también de Meta. `409` si se usa en envíos automáticos |
+| PUT | `/whatsapp-templates/usos` | admin | `{ seguimientos: { plantilla_id, dias }, novedades: { plantilla_id } }`. `dias`, de 1 a 15. Seguimientos admite `cliente`, `inmobiliaria` y `responsable`; novedades exige además `enlace` |
+| GET | `/conversations/:id/templates` | quien puede responder | Las aprobadas, con los valores que Cubiko ya conoce |
+| POST | `/conversations/:id/templates` | quien puede responder | `{ plantilla_id, valores, operacion_id, asignacion_id }` → `202`. Repetir la misma operación no la envía dos veces |
+
+`GET /leads/:id/hilo` agrega `conversacion.ventana_abierta`. Con más de 24 horas desde el último mensaje, `POST /conversations/:id/messages` responde `409` en WhatsApp. Las plantillas con imágenes, variables con nombre de Meta o enlaces variables se muestran, pero Cubiko no las envía ni las edita.
+
+El estado se actualiza al abrir la lista, con los avisos de Zernio ([webhooks](webhooks.md)) y cada diez minutos mientras haya alguna en revisión. Aprobaciones, rechazos y pausas avisan a los administradores y a quien la creó. Meta cobra cada envío a la cuenta de la inmobiliaria.
 
 ### Pedidos de inquilinos y propietarios
 

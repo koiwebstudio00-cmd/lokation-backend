@@ -19,7 +19,7 @@ export function listDue(tx: Tx, now: Date, leaseExpiredAt: Date) {
     where: {
       canal: "whatsapp",
       estado: "bot",
-      followupStep: { in: [1, 2, 3] },
+      followupStep: { gt: 0 },
       followupDueAt: { lte: now },
       OR: [
         { followupClaimedAt: null },
@@ -82,10 +82,11 @@ export function retryLater(tx: Tx, conversationId: string, claimedAt: Date, dueA
   });
 }
 
-export function promoteToFinal(tx: Tx, conversationId: string, claimedAt: Date, dueAt: Date) {
+/** Pasa al recordatorio con plantilla (4) o al cierre (3) sin enviar nada. */
+export function moveTo(tx: Tx, conversationId: string, claimedAt: Date, step: 3 | 4, dueAt: Date) {
   return tx.conversation.updateMany({
     where: { id: conversationId, estado: "bot", followupClaimedAt: claimedAt },
-    data: { followupStep: 3, followupDueAt: dueAt, followupClaimedAt: null }
+    data: { followupStep: step, followupDueAt: dueAt, followupClaimedAt: null }
   });
 }
 
@@ -113,10 +114,12 @@ export async function completeMessage(
     tenantId: string;
     conversationId: string;
     claimedAt: Date;
-    currentStep: 1 | 2;
+    currentStep: number;
+    nextStep: number;
     nextDueAt: Date;
     content: string;
     providerMessageId?: string | null;
+    plantillaId?: string;
   }
 ) {
   const advanced = await tx.conversation.updateMany({
@@ -127,7 +130,7 @@ export async function completeMessage(
       followupClaimedAt: input.claimedAt
     },
     data: {
-      followupStep: input.currentStep + 1,
+      followupStep: input.nextStep,
       followupDueAt: input.nextDueAt,
       followupClaimedAt: null
     }
@@ -139,12 +142,15 @@ export async function completeMessage(
       tenantId: input.tenantId,
       conversationId: input.conversationId,
       rol: "agente_ia",
-      tipo: "texto",
+      tipo: input.plantillaId ? "plantilla" : "texto",
       contenido: input.content,
       providerMessageId: input.providerMessageId ?? null,
+      estadoEnvio: "aceptado",
+      aceptadoAt: new Date(),
       meta: {
         automatic_followup: true,
-        followup_step: input.currentStep
+        followup_step: input.currentStep,
+        ...(input.plantillaId && { plantilla_id: input.plantillaId })
       }
     }
   });

@@ -6,6 +6,7 @@ import { runWithContext } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { CONVERSATION_SELECT } from "../agent/repo.js";
 import { ediciones, temperatura } from "../agent/ficha-valores.js";
+import { VENTANA_MS } from "../agent/respuestas-vendedor.js";
 import { conversacionPayload } from "../agent/service.js";
 
 const cursorHilo = z.object({
@@ -110,6 +111,8 @@ export function hiloConsulta(auth: AccessClaims, leadId: string, p: { cursor?: s
         ? await tx.$queryRaw<{ activa: boolean }[]>`SELECT crm_canal_activo(${id}::uuid) AS activa` : [];
       conversacion = { id, estado, canal, bot_activo, perfil, vendedor_id, asignacion_id,
         martina_habilitada: chat.tenant.agentEnabled,
+        // WhatsApp deja escribir libremente hasta 24 horas después del último mensaje de la persona.
+        ventana_abierta: canal !== "whatsapp" || !chat.lastLeadMessageAt || Date.now() - chat.lastLeadMessageAt.getTime() < VENTANA_MS,
         canal_conectado: !!chat.channelAccountId, salida_activa: cuenta?.activa ?? false };
     }
     return { ambito, conversacion, siguiente, data: filas.slice(0, p.limit).reverse() };

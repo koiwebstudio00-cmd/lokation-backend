@@ -331,7 +331,9 @@ export function findTenantFollowupSettings(tx: Tx, tenantId: string) {
       agentEnabled: true,
       followupEnabled: true,
       followupFirstMessage: true,
-      followupSecondMessage: true
+      followupSecondMessage: true,
+      followupTemplateId: true,
+      followupTemplateDays: true
     }
   });
 }

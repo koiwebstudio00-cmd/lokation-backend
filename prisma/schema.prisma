@@ -420,6 +420,10 @@ model Tenant {
   followupEnabled       Boolean      @default(true) @map("seguimiento_activo")
   followupFirstMessage  String       @default("Hola, ¿seguís interesado/a en la propiedad? Si querés te ayudo con cualquier duda.") @map("seguimiento_mensaje_1")
   followupSecondMessage String       @default("Te escribo por última vez por tu consulta. Si todavía te interesa, respondeme por acá y seguimos.") @map("seguimiento_mensaje_2")
+  /// Recordatorio después de las 24 horas y a cuántos días del último mensaje de la persona.
+  followupTemplateId    String?      @map("seguimiento_plantilla_id") @db.Uuid
+  followupTemplateDays  Int          @default(2) @map("seguimiento_plantilla_dias") @db.SmallInt
+  noveltyTemplateId     String?      @map("novedades_plantilla_id") @db.Uuid
   /// Profile de Zernio (1:1 con el tenant), creado lazy al conectar el primer
   /// canal. Ver plan-implementacion-zernio.md §4.3.
   zernioProfileId       String?      @map("zernio_profile_id")
@@ -1444,7 +1448,7 @@ model Conversation {
   providerConversationId String?            @map("provider_conversation_id")
   estado                 ConversacionEstado @default(bot)
   vendedorId             String?            @map("vendedor_id") @db.Uuid
-  /// 0 = sin seguimiento; 1/2 = mensaje pendiente; 3 = cierre fantasma.
+  /// 0 = sin seguimiento; 1/2 = mensaje pendiente; 3 = cierre fantasma; 4 = recordatorio con plantilla.
   followupStep           Int                @default(0) @map("seguimiento_paso") @db.SmallInt
   followupDueAt          DateTime?          @map("seguimiento_vencimiento") @db.Timestamptz(6)
   followupClaimedAt      DateTime?          @map("seguimiento_reclamado_at") @db.Timestamptz(6)
@@ -1693,6 +1697,44 @@ model ChannelAccount {
 
   @@index([tenantId])
   @@map("channel_accounts")
+}
+
+/// Plantilla de WhatsApp: una por nombre e idioma. Meta la aprueba.
+model WhatsappTemplate {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  channelAccountId String    @map("channel_account_id") @db.Uuid
+  metaId           String?   @map("meta_id")
+  name             String
+  language         String
+  category         String
+  status           String
+  reason           String?
+  components       Json
+  /// Nombre de lo que va en {{1}}, {{2}}…
+  variables        Json      @default("[]")
+  createdById      String?   @map("created_by_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+  syncedAt         DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  deletedAt        DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([channelAccountId, name, language])
+  @@map("whatsapp_templates")
+}
+
+/// La escribe un trigger. Sin actor, el cambio viene de Meta.
+model WhatsappTemplateEvent {
+  id         BigInt   @id @default(autoincrement())
+  tenantId   String   @map("tenant_id") @db.Uuid
+  templateId String   @map("template_id") @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  action     String
+  detail     String?
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([templateId, id(sort: Desc)])
+  @@map("whatsapp_template_events")
 }
 
 /// Cola de eventos entrantes de Zernio (mensajes, estado de conversación). Sin

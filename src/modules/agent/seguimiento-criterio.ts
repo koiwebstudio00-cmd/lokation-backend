@@ -44,11 +44,11 @@ function calificado(ficha: Awaited<ReturnType<typeof fichaVigente>>) {
   return datos.filter((d) => d !== null && d !== undefined && !(Array.isArray(d) && !d.length)).length >= 2;
 }
 
-/** `paso`: 1 y 2 son recordatorios; 3 cierra el seguimiento y lo marca como sin respuesta. */
+/** `paso`: 1 y 2 son recordatorios; 4, el que sale con plantilla días después; 3 cierra el seguimiento y lo marca como sin respuesta. */
 export async function correspondeInsistir(tx: Tx, tenantId: string, leadId: string, conversationId: string, paso: number) {
   const lead = await tx.lead.findFirst({ where: { id: leadId, tenantId }, select: { estado: true, clasificacion: true } });
   if (!lead || ["ganada", "perdida"].includes(lead.estado) || lead.clasificacion === "fantasma") return false;
-  if (paso > 1 && calificado(await fichaVigente(tx, tenantId, leadId))) return false;
+  if ([2, 3].includes(paso) && calificado(await fichaVigente(tx, tenantId, leadId))) return false;
   const mensajes = await tx.conversationMessage.findMany({
     where: { tenantId, conversation: { leadId } }, orderBy: { id: "desc" }, take: 200,
     select: { conversationId: true, rol: true, contenido: true, meta: true }

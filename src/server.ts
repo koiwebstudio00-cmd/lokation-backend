@@ -15,6 +15,7 @@ import {startVaultTrashWorker} from "./modules/rentals/trash.worker.js";
 
 import { startRentalBillingWorker } from "./modules/rentals/billing.worker.js";
 import { startContractImportWorker } from "./modules/rentals/imports.js";
+import { startTemplateWorker } from "./modules/integrations/templates.js";
 
 const app = buildApp();
 
@@ -25,6 +26,7 @@ const http = app.listen(config.PORT, () => {
   startRentalBillingWorker();
   startContractImportWorker();
   startZernioEventsWorker();
+  startTemplateWorker();
   startFollowupWorker();
   startHandoffWorker();
   iniciarSeguimientos();

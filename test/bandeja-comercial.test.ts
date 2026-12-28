@@ -299,8 +299,11 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
   it("Martina envía una novedad autorizada una sola vez y usa plantilla fuera de ventana", async()=>{
     const titular=await sesion(equipo.agente.email), tenantId=equipo.tenant.id;
     await titular.post(`/v1/leads/${lead}/busquedas`).send({nombre:"Vivienda",criterios:{operacion:"comprar",tipo_propiedad:["casa"]}}).expect(201);
-    await db().tenant.update({where:{id:tenantId},data:{martinaHabilitada:true,agentEnabled:true,configSitio:{url_publica:"https://demo.example"},
-      agentConfig:{plantilla_novedades:"propiedad_nueva",idioma_plantilla:"es_AR"}}});
+    await db().tenant.update({where:{id:tenantId},data:{martinaHabilitada:true,agentEnabled:true,configSitio:{url_publica:"https://demo.example"}}});
+    const cuenta=(await db().conversation.findUniqueOrThrow({where:{id:hilo}})).channelAccountId!;
+    const plantilla=await db().whatsappTemplate.create({data:{tenantId,channelAccountId:cuenta,name:"propiedad_nueva",language:"es_AR",category:"MARKETING",status:"APPROVED",
+      components:[{type:"BODY",text:"Entró {{1}}, que coincide con tu búsqueda. Mirala en {{2}} y contanos."}],variables:["propiedad","enlace"]}});
+    await db().tenant.update({where:{id:tenantId},data:{noveltyTemplateId:plantilla.id}});
     await db().conversation.update({where:{id:hilo},data:{estado:"bot",vendedorId:null}});
     await evento("message.received","alta","AVISARME"); await ingresarPendientes();
     await db().conversation.update({where:{id:hilo},data:{lastLeadMessageAt:new Date(Date.now()-25*3600000)}});
@@ -315,7 +318,7 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
     await db().channelWebhookEvent.updateMany({where:{evento:"message.received"},data:{estado:"procesado"}});
     await evento("message.read","template-1");
     await processChannelEventsOnce({bufferMs:0});
-    expect(await db().conversationMessage.findFirst({where:{conversationId:hilo,rol:"agente_ia",providerMessageId:"template-1"}})).toMatchObject({estadoEnvio:"leido"});
+    expect(await db().conversationMessage.findFirst({where:{conversationId:hilo,rol:"agente_ia",providerMessageId:"template-1"}})).toMatchObject({estadoEnvio:"leido",tipo:"plantilla",contenido:expect.stringMatching(/^Entró Nueva casa, .*https:\/\/demo\.example\/propiedades\/.* y contanos\.$/)});
   });
 
 });

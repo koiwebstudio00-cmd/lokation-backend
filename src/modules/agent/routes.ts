@@ -14,6 +14,7 @@ import jwt from "jsonwebtoken";
 import { ACCESS_COOKIE } from "../../lib/cookies.js";
 import { emitirTicket } from "../bandeja/realtime.js";
 import { aceptarRespuesta } from "./respuestas-vendedor.js";
+import { plantillasDelChat } from "../integrations/templates.js";
 import { fichaSchema, otraBusquedaSchema, registrarOtraBusqueda, registrarFicha } from "./ficha.js";
 import { pedidoSchema, registrarPedido } from "./pedidos-alquiler.js";
 import { zoneAlternatives } from "./property-search.js";
@@ -466,6 +467,15 @@ conversationRoutes.get("/conversations/:id/messages", async (req, res) => {
 
 conversationRoutes.post("/conversations/:id/messages", async (req, res) => {
   const body = z.object({ contenido: z.string().trim().min(1).max(4096), operacion_id: idParam(), asignacion_id: idParam().nullable() }).strict().parse(req.body);
+  res.status(202).json(await aceptarRespuesta(req.auth!, idParam().parse(req.params.id), body));
+});
+
+conversationRoutes.get("/conversations/:id/templates", async (req, res) => {
+  res.json({ data: await plantillasDelChat(req.auth!, idParam().parse(req.params.id)) });
+});
+
+conversationRoutes.post("/conversations/:id/templates", async (req, res) => {
+  const body = z.object({ plantilla_id: idParam(), valores: z.record(z.string().max(40), z.string().trim().max(300)).default({}), operacion_id: idParam(), asignacion_id: idParam().nullable() }).strict().parse(req.body);
   res.status(202).json(await aceptarRespuesta(req.auth!, idParam().parse(req.params.id), body));
 });
 

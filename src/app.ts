@@ -51,6 +51,7 @@ import { rentalActivityRoutes } from "./modules/rentals/activity.js";
 import { rentalSummaryRoutes } from "./modules/rentals/summary.js";
 import { rentalPaymentRoutes } from "./modules/rentals/payments.js";
 import { rentalReceiptRoutes } from "./modules/rentals/receipts.js";
+import { templateRoutes } from "./modules/integrations/templates.js";
 import { publicSiteRoutes } from "./modules/public-site/routes.js";
 import { tenantRoutes } from "./modules/tenants/routes.js";
 import { userRoutes } from "./modules/users/routes.js";
@@ -135,6 +136,7 @@ export function buildApp() {
   v1.use(analyticsRoutes);
   v1.use(integrationRoutes);
   v1.use(channelRoutes);
+  v1.use(templateRoutes);
   v1.use(exportRoutes);
   app.use("/v1", v1);
 

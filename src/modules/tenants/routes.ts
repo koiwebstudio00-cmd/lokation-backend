@@ -72,10 +72,8 @@ tenantRoutes.patch("/tenants/current", requireRole("admin"), async (req, res) =>
         quien_atiende: z.string().trim().max(60).optional(),
         ciudad: z.string().trim().max(100).optional(),
         instructions: z.string().trim().max(6000).optional(),
-        tono:z.string().trim().max(300).optional(), faq:z.string().trim().max(4000).optional(), reglas_catalogo:z.string().trim().max(2000).optional(),
-        plantilla_novedades: z.string().regex(/^[a-z0-9_]{1,128}$/).optional(),
-        idioma_plantilla: z.string().regex(/^[a-z]{2,3}(?:_[A-Z]{2})?$/).optional()
-      }).strict().refine(v=>Boolean(v.plantilla_novedades)===Boolean(v.idioma_plantilla),"Completá nombre e idioma de la plantilla.").optional(),
+        tono:z.string().trim().max(300).optional(), faq:z.string().trim().max(4000).optional(), reglas_catalogo:z.string().trim().max(2000).optional()
+      }).strict().optional(),
       agente_activo: z.boolean().optional(),
       seguimiento_activo: z.boolean().optional(),
       seguimiento_mensaje_1: z.string().trim().min(1).max(1000).optional(),

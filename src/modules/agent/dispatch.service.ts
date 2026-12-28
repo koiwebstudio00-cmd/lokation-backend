@@ -130,7 +130,7 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
         return { status: "cancelled" as const };
       }
       const result = current.canal === "web" ? { id: "web:"+attempt.id } : await send({
-        ...novedad, accountId: current.accountId,
+        template: novedad.template, accountId: current.accountId,
         providerConversationId: current.providerConversationId,
         content: attempt.content,
         idempotencyKey: attempt.id
@@ -141,11 +141,11 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
         tenantId: input.tenantId,
         conversationId: input.conversationId,
         rol: "agente_ia",
-        tipo: "texto",
-        contenido: attempt.content,
+        tipo: novedad.template ? "plantilla" : "texto",
+        contenido: novedad.texto ?? attempt.content,
         providerMessageId: messageId,
         estadoEnvio: "aceptado", aceptadoAt:new Date(),
-        meta: { outbound_attempt_id: attempt.id, ...(input.oportunidadId && { oportunidad_id: input.oportunidadId }), ...(input.handoffId ? { handoff_id: input.handoffId } : {}) }
+        meta: { outbound_attempt_id: attempt.id, ...(input.oportunidadId && { oportunidad_id: input.oportunidadId }), ...(novedad.id && { plantilla_id: novedad.id }), ...(input.handoffId ? { handoff_id: input.handoffId } : {}) }
       } });
       if (propiedades.length) await tx.leadPropiedadCompartida.createMany({ data: propiedades.map(p => ({
         tenantId: input.tenantId, leadId: current.leadId, mensajeId: mensaje.id,
