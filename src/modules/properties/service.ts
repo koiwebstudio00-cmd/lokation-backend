@@ -25,6 +25,7 @@ import type {
   Llaves
 } from "../../lib/property-opciones.js";
 import { ETIQUETAS, faltantes, faltantesQueBloquean } from "./completitud.js";
+import { cupoPropiedades, reservarCupo } from "./cupo.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
 const ctxOf = (a: AccessClaims) => ({
@@ -107,6 +108,11 @@ function conFaltantesListado<T extends Parameters<typeof faltantes>[0] & { datos
 ) {
   const { datosInternos: _internos, ...rest } = p;
   return { ...rest, faltantes: faltantesPara(auth, p) };
+}
+
+/** Propiedades cargadas y límite de la inmobiliaria. */
+export async function propertyQuota(auth: AccessClaims) {
+  return runWithContext(ctxOf(auth), cupoPropiedades);
 }
 
 export async function listProperties(auth: AccessClaims, f: PropertyFilters) {
@@ -285,6 +291,7 @@ export async function createProperty(
       estado,
       faltantes: faltantes({ ...data, datosInternos: extras.datosInternos ?? null })
     });
+    await reservarCupo(tx, auth.tenantId!);
     const property = await tx.property.create({
       data: {
         ...data,

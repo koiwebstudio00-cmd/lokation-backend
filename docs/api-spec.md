@@ -82,6 +82,7 @@ Un borrador no lo ven el sitio, el export, el agente de IA ni el portal (RLS), y
 |---|---|---|---|
 | GET | `/properties` | miembros | Todas las del tenant, cada una con `faltantes: string[]`. Filtros: `operacion, tipo, estado` (incluye `borrador`), `vendedor, dormitorios` (exacto; 4 = 4 o más; 0 = Monoambiente), `q`, `zona_revisar`. `tipo=monoambiente` = departamento con 0 dormitorios. Orden `created_at desc`, paginado 24 |
 | GET | `/properties/mine` | miembros | Las del usuario + contadores por estado |
+| GET | `/properties/quota` | miembros | `{ usadas, limite }`: propiedades cargadas y máximo de la inmobiliaria |
 | POST | `/properties` | admin, agente | Alta: `{ titulo, operacion, tipo, precio, moneda?, estado? }` más, opcionalmente, cualquier campo del PATCH en el mismo pedido. `estado` default `disponible` (exige completitud); `borrador` alcanza con los cuatro mínimos |
 | GET | `/properties/:id` | miembros | Ficha completa con imágenes ordenadas (portada primero), `faltantes` y, para admin y agente, `datosInternos` |
 | PATCH | `/properties/:id` | dueño/admin | Cualquier campo opcional (ver abajo) |
@@ -90,6 +91,7 @@ Un borrador no lo ven el sitio, el export, el agente de IA ni el portal (RLS), y
 
 **Campos editables** (alta y PATCH): descripción, dirección, `zona`, `ciudad`, `punto_referencia`, ambientes, `dormitorios` (0 = Monoambiente), baños, superficies, `notas`, `requisitos`, mapa `lat/lng/link_maps`; alquiler `destino`, `plazo_contrato` (+ `a_convenir`), `plazo_otro`, `ajuste` (+ `semestral`, `anual`), `ajuste_otro`, `indice_ajuste` (+ `casa_propia`, `otro`, `a_convenir`), `indice_otro`, `indice_fijo_pct`, `expensas`, `mascotas` (+ `a_convenir`), `amoblado` (+ `semiamoblado`), `precio_alquiler`, `moneda_alquiler`; formulario único `cochera`, `cochera_cubierta`, `ambientes_lista`, `medidas_lote`, `comodidades`, `servicios` (listas de etiquetas cerradas), `acepta_ninos`, `garantia`, `deposito`, `deposito_detalle`, `disponibilidad`, `disponible_desde` (`AAAA-MM-DD`).
 
+- **Límite:** cada inmobiliaria tiene un máximo de propiedades (`tenants.property_limit`, 80 por defecto). Cuenta todo el inventario, también borradores, privadas y las de Alquileres. Al llegar, las altas (`POST /properties`, `POST /rental-properties` y `POST /rental-contracts` con `nueva_propiedad`) responden `422 LIMIT_EXCEEDED`; editar y eliminar siguen funcionando.
 - **Tipos:** `departamento, casa, duplex, quinta, local_comercial, oficina, galpon, estacionamiento, terreno, otro`. `monoambiente` ya no es un tipo: si llega se guarda como departamento con 0 dormitorios.
 - **`user_id` (responsable):** solo admin puede mandar otro usuario, y tiene que ser un admin o agente activo del tenant (`400` si no; `403` si lo intenta un agente).
 - **`datos_internos`:** `{ llaves, visitas, garantia_detalle }`. Se guardan en `property_datos_internos`; nunca salen por el export, el sitio, el agente, el portal, los webhooks ni a `community`.

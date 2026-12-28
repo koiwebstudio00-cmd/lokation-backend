@@ -9,6 +9,7 @@ import { config } from "../../config.js";
 import { TIPOS_FILTRO, tipoDeAlta } from "../../lib/property-opciones.js";
 import { ETIQUETAS } from "../properties/completitud.js";
 import { faltantesParaEstado } from "../properties/service.js";
+import { reservarCupo } from "../properties/cupo.js";
 import { ApiError } from "../../lib/errors.js";
 import type { Tx } from "../../lib/prisma.js";
 import { runWithRentalContext } from "./management-context.js";
@@ -256,6 +257,7 @@ rentalContractRoutes.post("/rental-contracts", async (req, res) => {
       let propertyId = fields.property_id as string | undefined;
       if (extras.nueva_propiedad) {
         const { publicar, ciudad, zona, ...data } = extras.nueva_propiedad;
+        await reservarCupo(tx, auth.tenantId!);
         // El precio publicado arranca con el alquiler del contrato (antes quedaba en 0).
         const rent = Number(fields.monthly_rent);
         const created = await tx.property.create({ data: { ...data,

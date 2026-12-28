@@ -423,6 +423,8 @@ model Tenant {
   /// Profile de Zernio (1:1 con el tenant), creado lazy al conectar el primer
   /// canal. Ver plan-implementacion-zernio.md §4.3.
   zernioProfileId       String?      @map("zernio_profile_id")
+  /// Máximo de propiedades cargadas. 80 por defecto; se ajusta según el plan.
+  propertyLimit         Int          @default(80) @map("property_limit")
   createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
 
   notifications         Notification[]

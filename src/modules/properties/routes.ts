@@ -282,6 +282,10 @@ propertyRoutes.post("/properties", async (req, res) => {
   res.status(201).json({ property });
 });
 
+propertyRoutes.get("/properties/quota", async (req, res) => {
+  res.json(await props.propertyQuota(req.auth!));
+});
+
 propertyRoutes.get("/properties/locations", async (req, res) => {
   res.json(await props.propertyLocations(req.auth!));
 });
