@@ -408,6 +408,9 @@ model Tenant {
   slug                  String       @unique
   logoUrl               String?      @map("logo_url")
   configSitio           Json?        @map("config_sitio")
+  /// Membrete de los recibos de alquiler.
+  razonSocial           String?      @map("razon_social")
+  cuit                  String?
   sitePublished         Boolean      @default(false) @map("site_published")
   agentConfig           Json?        @map("agent_config")
   estado                TenantEstado @default(activo)
@@ -753,6 +756,14 @@ model RentalContract {
   deletedAt         DateTime?            @map("deleted_at") @db.Timestamptz(6)
   deletedById       String?              @map("deleted_by_id") @db.Uuid
   deleteReason      String?              @map("delete_reason")
+  /// Meses que el contrato no cubre enteros: "proporcional" o "completo".
+  partialMonths     String               @default("proporcional") @map("partial_months")
+  firstAmount       Decimal?             @map("first_amount") @db.Decimal(14, 2)
+  /// Primer mes que emite el sistema.
+  billingFrom       DateTime?            @map("billing_from") @db.Date
+  /// Situación al ingresar un contrato en curso: { pagado_hasta, pendientes, saldo_a_favor, desde }.
+  opening           Json?
+  credit            Decimal              @default(0) @db.Decimal(14, 2)
   createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -926,7 +937,42 @@ model RentalPayment {
   @@map("rental_payments")
 }
 
-/// Nuevo importe mensual a partir de un período; los cargos ya emitidos no se reescriben.
+/// Contrato en PDF para leer con IA y revisar antes de cargarlo.
+model RentalImport {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  createdById String    @map("created_by_id") @db.Uuid
+  name        String
+  size        Int
+  sha256      String
+  storageKey  String?   @unique @map("storage_key")
+  status      String    @default("pendiente")
+  attempts    Int       @default(0) @db.SmallInt
+  leaseUntil  DateTime? @map("lease_until") @db.Timestamptz(6)
+  reading     Json?
+  problem     String?
+  contractId  String?   @map("contract_id") @db.Uuid
+  closedById  String?   @map("closed_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@map("rental_imports")
+}
+
+/// Valores oficiales de ICL (por día) e IPC (por mes, fechado el 1).
+model RentalIndex {
+  kind        String
+  day         DateTime @db.Date
+  value       Decimal  @db.Decimal(18, 6)
+  provisional Boolean  @default(false)
+  updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@id([kind, day])
+  @@map("rental_indices")
+}
+
+/// Nuevo importe mensual a partir de un período. Corrige el cargo ya emitido de ese mes, salvo que esté liquidado.
 model RentalAdjustment {
   id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId        String   @map("tenant_id") @db.Uuid
@@ -2207,6 +2253,20 @@ model RentalPaymentBatch {
 
   @@unique([tenantId, idempotencyKey])
   @@map("rental_payment_batches")
+}
+
+/// Se emite con rental_receipt_issue(). La app solo lo lee.
+model RentalReceipt {
+  batchId    String    @id @map("batch_id") @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  number     Int
+  data       Json
+  issuedById String    @map("issued_by_id") @db.Uuid
+  issuedAt   DateTime  @default(now()) @map("issued_at") @db.Timestamptz(6)
+  revisedAt  DateTime? @map("revised_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, number])
+  @@map("rental_receipts")
 }
 
 /// Comprobante de un cobro o comprobante/factura de un pago al propietario (B-6).

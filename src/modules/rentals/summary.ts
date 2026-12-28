@@ -86,13 +86,7 @@ rentalSummaryRoutes.get("/rental-summary", async (req, res) => {
     const [upcoming] = await tx.$queryRaw<{ ending: number; adjustments: number; renewals: number }[]>`SELECT
         (SELECT count(*)::int FROM rental_contracts WHERE status = 'vigente' AND end_date BETWEEN ${day}::date AND ${day}::date + 30) AS ending,
         (SELECT count(*)::int FROM rental_contracts c
-          JOIN LATERAL (SELECT * FROM rental_terms WHERE contract_id = c.id AND effective_period <= ${day}::date
-            ORDER BY effective_period DESC, created_at DESC, id DESC LIMIT 1) t ON true
-          LEFT JOIN LATERAL (SELECT max(effective_period) AS last_period FROM rental_adjustments WHERE contract_id = c.id) a ON true
-          JOIN LATERAL (SELECT min(d)::date AS period FROM generate_series(t.first_adjustment_period::timestamp, c.end_date::timestamp,
-              make_interval(months => greatest(t.frequency_months, 1))) d
-            WHERE a.last_period IS NULL OR d > a.last_period) nxt ON nxt.period IS NOT NULL
-          WHERE c.status = 'vigente' AND t.frequency_months > 0 AND nxt.period <= ${day}::date + 30) AS adjustments,
+          WHERE rental_next_adjustment(c.id, ${day}::date) <= ${day}::date + 30) AS adjustments,
         (SELECT count(*)::int FROM rental_contracts c WHERE c.status = 'vigente' AND c.end_date BETWEEN ${day}::date AND ${day}::date + 90
           AND NOT EXISTS (SELECT FROM rental_contracts n WHERE n.renewed_from_id = c.id AND n.deleted_at IS NULL)) AS renewals`;
     // Plan 2 §3.1: composición de la cartera (grupos disjuntos).
@@ -115,11 +109,8 @@ rentalSummaryRoutes.get("/rental-summary", async (req, res) => {
         FROM rental_contracts c JOIN properties p ON p.id = c.property_id
         JOIN LATERAL (SELECT * FROM rental_terms WHERE contract_id = c.id AND effective_period <= ${day}::date
           ORDER BY effective_period DESC, created_at DESC, id DESC LIMIT 1) t ON true
-        LEFT JOIN LATERAL (SELECT max(effective_period) AS last_period FROM rental_adjustments WHERE contract_id = c.id) a ON true
-        JOIN LATERAL (SELECT min(d)::date AS period FROM generate_series(t.first_adjustment_period::timestamp, c.end_date::timestamp,
-            make_interval(months => greatest(t.frequency_months, 1))) d
-          WHERE a.last_period IS NULL OR d > a.last_period) nxt ON nxt.period IS NOT NULL
-        WHERE c.status = 'vigente' AND c.deleted_at IS NULL AND t.frequency_months > 0 AND nxt.period <= ${day}::date + 30
+        CROSS JOIN LATERAL (SELECT rental_next_adjustment(c.id, ${day}::date) AS period) nxt
+        WHERE c.deleted_at IS NULL AND nxt.period <= ${day}::date + 30
         ORDER BY nxt.period LIMIT 20)
       UNION ALL
       (SELECT 'vencimiento', c.id, c.id, p.titulo, t.nombre, NULL, c.end_date, NULL, NULL

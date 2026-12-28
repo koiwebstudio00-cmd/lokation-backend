@@ -39,7 +39,7 @@ describe.runIf(DB_AVAILABLE)("Configuración del agente por inmobiliaria", () =>
   });
 
   it("guarda instrucciones de A sin exponerlas a B", async () => {
-    const config = { model: "gpt-5-mini", instructions: "Atendé consultas inmobiliarias de la empresa A." };
+    const config = { model: "gpt-5.4-mini", instructions: "Atendé consultas inmobiliarias de la empresa A." };
     const saved = await adminA.patch("/v1/tenants/current")
       .set("x-csrf-token", csrfA).send({ agent_config: config });
     expect(saved.status).toBe(200);
@@ -62,7 +62,7 @@ describe.runIf(DB_AVAILABLE)("Configuración del agente por inmobiliaria", () =>
     expect(bad.status).toBe(400);
     const gatewayModel = await adminB.patch("/v1/tenants/current")
       .set("x-csrf-token", csrfB)
-      .send({ agent_config: { model: "openai/gpt-5-mini", instructions: "Atendé consultas inmobiliarias de la empresa B." } });
+      .send({ agent_config: { model: "openai/gpt-5.4-mini", instructions: "Atendé consultas inmobiliarias de la empresa B." } });
     expect(gatewayModel.status).toBe(400);
   });
 });

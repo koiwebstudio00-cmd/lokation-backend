@@ -51,7 +51,7 @@ const envSchema = z.object({
   VAPID_PRIVATE_KEY: z.string().optional(),
   VAPID_SUBJECT: z.string().default("mailto:no-reply@localhost"),
   OPENAI_API_KEY: z.string().optional(),
-  OPENAI_PROPERTY_MODEL: z.string().default("gpt-5-mini"),
+  OPENAI_PROPERTY_MODEL: z.string().default("gpt-5.4-mini"),
   // ── Agente de IA ───────────────────────────────────────────────────────────
   // Minutos HÁBILES que espera un handoff antes de reasignarse. La toma puede
   // registrarse desde el panel o desde un message.sent originado en WhatsApp
@@ -66,7 +66,6 @@ const envSchema = z.object({
   /** Días laborables, formato cron (0 = domingo). Default: lunes a viernes. */
   LABORAL_DIAS: z.string().default("1,2,3,4,5"),
   // Tucumán no tiene horario de verano: alcanza un offset fijo.
-  RENTAL_CHARGES_WORKER: z.enum(["true","false"]).default("false").transform(value => value === "true"),
   TZ_OFFSET_HORAS: z.coerce.number().default(-3),
   // Fallback del link público que el agente le manda al lead, cuando el tenant
   // no tiene `config_sitio.url_publica` cargado.

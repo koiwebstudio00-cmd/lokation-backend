@@ -295,13 +295,14 @@ vendedor, silencia el bot y marca la atención con usuario desconocido; uno con
 
 ### Planes, límites y consumo
 
-`super_admin` administra los planes en `/platform/plans` (`GET`, `POST`, `PATCH /:id`, `DELETE /:id`; un plan en uso no se elimina). Un plan es `{ nombre, limites }`. Las claves de `limites` son `propiedades`, `usuarios`, `canales`, `mensajes_ia` y `seguimientos`; `null` o ausente es sin límite. `tenants.limites` guarda las excepciones de una inmobiliaria con la misma forma: una clave presente pisa al plan.
+`super_admin` administra los planes en `/platform/plans` (`GET`, `POST`, `PATCH /:id`, `DELETE /:id`; un plan en uso no se elimina). Un plan es `{ nombre, limites }`. Las claves de `limites` son `propiedades`, `usuarios`, `canales`, `mensajes_ia`, `seguimientos` y `contratos_ia`; `null` o ausente es sin límite. `tenants.limites` guarda las excepciones de una inmobiliaria con la misma forma: una clave presente pisa al plan.
 
 | Límite | Al completarlo |
 |---|---|
 | `propiedades`, `usuarios`, `canales` | El alta responde `422 LIMIT_EXCEEDED`. Lo existente sigue funcionando. En usuarios cuentan las invitaciones pendientes; en canales, WhatsApp e Instagram |
 | `mensajes_ia` (mes) | Las consultas nuevas pasan al equipo con el motivo `limite_mensual` y un aviso fijo. No se llama al modelo |
 | `seguimientos` (mes) | No se mandan más recordatorios ni novedades hasta el mes siguiente |
+| `contratos_ia` (mes) | Los contratos en PDF se siguen subiendo, pero no se leen: se cargan a mano con el archivo a la vista |
 
 El mes es calendario, en horario de Tucumán. Se avisa a los administradores al 80 % y al completar cada cupo; al completarlo también a la plataforma. Un mensaje se cuenta al enviarse: borrar la consulta no devuelve cupo.
 
@@ -487,3 +488,65 @@ Migración requerida: `20260830230000_agent_tenant_site_read`, lectura de la
 configuración del propio tenant para construir/reconocer enlaces públicos.
 No agrega columnas ni cambia asignaciones. Pruebas: `test/agent-search.test.ts`,
 incluido RLS con dos tenants, contexto público y denegación de escritura.
+
+## 13. Alquileres · cobro automático e importación
+
+Rol `admin`, o `agente` sobre los inmuebles y archivos propios. Todo queda en el historial del contrato.
+
+### Cargos y ajustes
+
+Una tarea del servidor corre cada hora para todas las inmobiliarias. Actualiza los índices, emite el alquiler del mes de cada contrato vigente y avisa qué ajustes están listos. Si el servidor estuvo apagado, emite los meses que falten. No tiene variables para encenderla.
+
+Un mes con un ajuste sin confirmar **no se emite** hasta que alguien confirme el importe. Al confirmarlo salen los meses que esperaban.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/rental-adjustments` | Ajustes de este mes y del próximo. `proposals` trae el importe calculado y de dónde sale; `waiting`, qué índice falta publicar; `blocking`, si frena un cobro |
+| POST | `/rental-adjustments/confirm` | `{ items: [{ contract_id, period, amount, note? }] }`, hasta 100. Cada contrato informa si se guardó |
+| POST | `/rental-contracts/:id/adjustments` | Cambio acordado. Vale desde el mes actual, o desde un mes anterior si es el que quedó sin confirmar. Corrige el cargo ya emitido; responde 409 si ese mes está liquidado o se cobró más que el importe nuevo |
+
+| Método | Cálculo |
+|---|---|
+| `ICL` | ICL del día 1 del mes que ajusta sobre el del día 1 de `frequency` meses antes. Fuente: BCRA, variable 40 |
+| `IPC` | Variación de los últimos `frequency` meses publicados al empezar el mes (hasta dos meses antes). Como alternativa, hasta el mes anterior, cuando ya se publicó. Fuente: INDEC en datos.gob.ar. Si se demora, se completa con la variación mensual del BCRA (variable 27) y `provisional: true` |
+| `fijo` | El porcentaje de las condiciones |
+| `manual`, `otro` | Sin cálculo: se carga el importe acordado |
+
+`meses_incompletos` define cómo se cobra un mes que el contrato no cubre entero: `proporcional` a los días (por defecto) o `completo`. Con `completo`, un contrato del 15 al 14 no cobra el último mes parcial. `primer_importe` reemplaza el cálculo del primer mes. Los contratos anteriores a este cambio quedaron en `completo`.
+
+### Recibos de los cobros
+
+Cada cobro emite su recibo al registrarse, con el número que sigue en esa inmobiliaria. `GET /rental-payment-batches/:id` y `GET /rental-payments` lo informan en `receipt`.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/rental-payment-batches/:id/receipt` | El PDF para descargar, o para ver con `?preview=1`. Un cobro anterior a los recibos lo emite la primera vez. Responde 409 si se revirtió antes de tenerlo |
+| GET, PUT | `/rental-receipt-settings` | Solo `admin`. `{ razon_social, cuit }`, que no están en el perfil público |
+
+Quién pagó, el alquiler, los conceptos y lo que quedaba por pagar se guardan al emitirlo y no cambian con cobros o contratos posteriores. Editar el cobro corrige su recibo con el mismo número. Revertirlo lo deja anulado. La nota del cobro es interna y no sale.
+
+El nombre, los datos de contacto y el logo son los actuales de la inmobiliaria. Sin logo, o si no se puede leer, sale el de Cubiko. Un logo cargado como dirección externa se descarga sin seguir redirecciones ni acceder a la red interna.
+
+### Contratos en curso
+
+`situacion` se envía en `POST /rental-contracts` o al activar un borrador, si el contrato empezó en un mes anterior: `{ pagado_hasta, pendientes: [{ period, amount }], saldo_a_favor? }`. `pagado_hasta` nulo es que no pagó ningún mes. Cada mes entre el último pagado y el actual va en `pendientes`; con importe 0 se toma como pagado. `monthly_rent` es el alquiler actual y `first_adjustment_period`, el próximo ajuste. Al activar se cargan la deuda y el mes actual. El saldo a favor se descuenta de los próximos meses con un cobro "Saldo a favor".
+
+### Personas y propiedades repetidas
+
+`POST /rental-matches` recibe `{ personas: [{ nombre, dni, cuit, telefono }], direccion, ciudad }` y devuelve las coincidencias. `reason: "documento"` es la misma persona; `telefono` y `nombre` son posibles. En propiedades, `exact` es la misma unidad. El alta responde 409 si el documento o la dirección completa ya existen. El vendedor solo compara contra lo que cargó.
+
+### Importar contratos en PDF
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| POST | `/rental-imports/upload-ticket` | `{ name, size }`. Autorización de un solo uso para subir el PDF directo, hasta 10 MB. Si el mismo archivo está sin confirmar, la subida devuelve esa lectura y no gasta otra |
+| GET | `/rental-imports` | Lecturas sin confirmar, con dirección e inquilino, y las que quedan en el mes |
+| GET | `/rental-imports/:id` | Datos leídos, alquiler estimado de hoy y coincidencias: `matches.people` (una lista por cada parte leída) y `matches.properties`, con el contrato vigente de cada propiedad |
+| GET | `/rental-imports/:id/file` | El PDF |
+| POST | `/rental-imports/:id/retry` | Vuelve a leerlo. Consume otra lectura |
+| POST | `/rental-imports/:id/attach` | `{ contract_id }`. Agrega el PDF a los documentos de un contrato ya registrado, sin cambiarlo, y borra la lectura |
+| DELETE | `/rental-imports/:id` | Borra el archivo y lo leído. Queda quién y cuándo |
+
+Estados: `pendiente`, `leyendo`, `listo`, `sin_leer` (con el motivo en `problem`), `cargado`, `descartado`. La lectura la hace `agent-ia` en `POST /contrato`, en segundo plano y hasta tres a la vez. Si no se puede, queda en `sin_leer` con el motivo en `problem`: se completa a mano o se pide otra con `retry`. Cuando el archivo no tiene la culpa, el motivo lleva un código y no descuenta una lectura: `AGENTE-APAGADO` (no responde), `AGENTE-404` (versión anterior), `AGENTE-401` (`AGENT_SERVICE_SECRET` distinto) o `IA-…` con la respuesta de OpenAI, como `IA-invalid_api_key`, `IA-insufficient_quota` o `IA-model_not_found`. Requiere `AGENT_SERVICE_URL` y `AGENT_SERVICE_SECRET`, no que Martina esté habilitada. Sin ellas los contratos quedan en `sin_leer` y se cargan a mano.
+
+`POST /rental-contracts` con `importacion: <id>` crea el contrato, guarda el PDF en sus documentos solo para la inmobiliaria y borra la lectura, todo junto. `completar: [{ person_id, dni?, telefono? }]` agrega a una ficha existente los datos que le faltan; los que ya tiene no cambian. Un PDF ya confirmado no se vuelve a cargar en la misma inmobiliaria.

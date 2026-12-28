@@ -180,7 +180,7 @@ describe.runIf(DB_AVAILABLE)("Planes, límites y consumo", () => {
       await registrarConsumoIA(a.tenant.id, "prueba", { uso: [{ modelo: "gpt-prueba", entrada: 10, salida: 5 }] });
       for (const invalido of [null, {}, { uso: "x" }, { uso: [{ modelo: "", entrada: -1, salida: 0 }] }]) await registrarConsumoIA(a.tenant.id, "prueba", invalido);
       const { body } = await plataforma.get("/platform/tenants/" + a.tenant.id).expect(200);
-      expect(body.tenant.metricas.uso).toEqual({ propiedades: 0, usuarios: 2, canales: 1, mensajes_ia: 3, seguimientos: 0 });
+      expect(body.tenant.metricas.uso).toEqual({ propiedades: 0, usuarios: 2, canales: 1, mensajes_ia: 3, seguimientos: 0, contratos_ia: 0 });
       const mes = body.tenant.metricas.meses[0].mes;
       expect(body.tenant.metricas.meses).toEqual([
         { mes, concepto: "mensaje", modelo: "", cantidad: 3, tokens_entrada: 0, tokens_salida: 0 },

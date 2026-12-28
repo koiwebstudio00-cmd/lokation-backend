@@ -14,6 +14,7 @@ import { startPushWorker } from "./modules/push/worker.js";
 import {startVaultTrashWorker} from "./modules/rentals/trash.worker.js";
 
 import { startRentalBillingWorker } from "./modules/rentals/billing.worker.js";
+import { startContractImportWorker } from "./modules/rentals/imports.js";
 
 const app = buildApp();
 
@@ -22,6 +23,7 @@ const http = app.listen(config.PORT, () => {
   startWebhookWorker();
   startVaultTrashWorker();
   startRentalBillingWorker();
+  startContractImportWorker();
   startZernioEventsWorker();
   startFollowupWorker();
   startHandoffWorker();

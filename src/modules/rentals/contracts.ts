@@ -1,7 +1,10 @@
 import { Router } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
-import { createPerson, newPerson, payerSchema, setPayer } from "./contract-people.js";
+import { completePerson, createPerson, missingData, newPerson, payerSchema, setPayer } from "./contract-people.js";
+import { buscarPropiedades } from "./matches.js";
+import { cerrarImportacion } from "./imports.js";
+import { inicioDeCobro, openingSchema, ponerAlDia, prepararApertura } from "./opening.js";
 import { displayStatus, owners as ownersOf, ownershipSchema, saveOwners } from "./portfolio.js";
 import { termsOrder, termsSchema } from "./terms.js";
 import { randomUUID } from "node:crypto";
@@ -244,19 +247,32 @@ const createExtras = z.object({
   titularidad: wizardOwnership.optional(),
   deposito: money.optional(),
   deposito_moneda: z.enum(["ARS", "USD"]).optional(),
+  // Cómo se cobra un mes que el contrato no cubre entero, y el importe del primero si se pactó otro.
+  meses_incompletos: z.enum(["proporcional", "completo"]).optional(),
+  primer_importe: money.optional(),
+  situacion: openingSchema.optional(),
+  // Datos que le faltaban a una ficha ya registrada. No pisan lo que tiene.
+  completar: z.array(missingData).max(30).default([]),
+  // PDF importado del que salieron los datos.
+  importacion: z.string().uuid().optional(),
   activar: z.object({ note: z.string().trim().min(5).max(1000) }).strict().optional()
 });
 
 rentalContractRoutes.post("/rental-contracts", async (req, res) => {
-  const { guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, deposito_moneda, activar, ...fields } = req.body ?? {};
-  const extras = createExtras.parse({ guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, deposito_moneda, activar });
+  const { guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, deposito_moneda,
+    meses_incompletos, primer_importe, situacion, completar, importacion, activar, ...fields } = req.body ?? {};
+  const extras = createExtras.parse({ guarantor_ids, nuevos_garantes, payer, condiciones, nuevo_inquilino, nueva_propiedad, titularidad, deposito, deposito_moneda,
+    meses_incompletos, primer_importe, situacion, completar, importacion, activar });
   const auth = req.auth!;
   let contract;
   try {
     contract = await runWithRentalContext(context(auth), async (tx) => {
       let propertyId = fields.property_id as string | undefined;
+      for (const data of extras.completar) await completePerson(tx, auth, data);
       if (extras.nueva_propiedad) {
         const { publicar, ciudad, zona, ...data } = extras.nueva_propiedad;
+        const [repetida] = await buscarPropiedades(tx, auth, data.direccion, ciudad);
+        if (repetida?.exact) throw new ApiError("CONFLICT", `Ya está cargada como «${repetida.titulo}». Elegila de la lista o agregá piso o departamento a la dirección.`);
         await reservarCupo(tx, auth.tenantId!);
         // El precio publicado arranca con el alquiler del contrato (antes quedaba en 0).
         const rent = Number(fields.monthly_rent);
@@ -280,17 +296,24 @@ rentalContractRoutes.post("/rental-contracts", async (req, res) => {
         ownership = ownershipSchema.parse({ effective_date: extras.titularidad.effective_date, shares });
       }
       const ownerId = fields.owner_person_id ?? ownership?.shares.find((s) => s.contact)?.person_id;
+      // Una persona ya registrada con otro rol (por ejemplo, propietaria) también puede alquilar.
+      if (!extras.nuevo_inquilino && z.string().uuid().safeParse(fields.tenant_person_id).success)
+        await ensureRole(tx, auth, fields.tenant_person_id, "inquilino");
       const tenantId = extras.nuevo_inquilino ? await createPerson(tx, auth, extras.nuevo_inquilino, "inquilino") : fields.tenant_person_id;
       const body = createContractSchema.parse({ ...fields, property_id: propertyId, owner_person_id: ownerId, tenant_person_id: tenantId });
       const { property, owner, tenantPerson } = await validateParties(tx, body, auth);
       await tx.property.update({ where: { id: property.id }, data: { managed: true } });
       if (ownership) await saveOwners(tx, auth, property.id, ownership);
+      const startDate = new Date(`${body.start_date}T00:00:00Z`), endDate = new Date(`${body.end_date}T00:00:00Z`);
+      const opening = extras.situacion && prepararApertura(extras.situacion, { startDate, endDate });
+      // El alquiler cargado es el actual: los ajustes anteriores ya están incluidos.
+      if (opening && extras.condiciones?.first_adjustment_period && extras.condiciones.first_adjustment_period < todayLocal().slice(0, 7))
+        throw new ApiError("VALIDATION_ERROR", "El contrato ya empezó: indicá el próximo ajuste, desde el mes actual en adelante.");
       const draft = await tx.rentalContract.create({ data: {
         tenantId: auth.tenantId!, createdById: auth.userId,
         propertyId: property.id, ownerPersonId: owner.id, tenantPersonId: tenantPerson.id,
-        startDate: new Date(`${body.start_date}T00:00:00Z`),
-        endDate: new Date(`${body.end_date}T00:00:00Z`),
-        monthlyRent: body.monthly_rent, currency: body.currency, dueDay: body.due_day
+        startDate, endDate, monthlyRent: body.monthly_rent, currency: body.currency, dueDay: body.due_day,
+        partialMonths: extras.meses_incompletos, firstAmount: extras.primer_importe, opening
       }, select: { id: true } });
       const guarantors = new Set(extras.guarantor_ids);
       for (const person of extras.nuevos_garantes) guarantors.add(await createPerson(tx, auth, person, "garante"));
@@ -309,6 +332,7 @@ rentalContractRoutes.post("/rental-contracts", async (req, res) => {
           effectivePeriod: new Date(t.effective_period + "-01"), firstAdjustmentPeriod: t.first_adjustment_period ? new Date(t.first_adjustment_period + "-01") : null,
           fixedPercent: t.fixed_percent, note: t.note } });
       }
+      if (extras.importacion) await cerrarImportacion(tx, extras.importacion, draft.id);
       if (extras.activar) await activateDraft(tx, auth, draft.id, extras.activar.note);
       return tx.rentalContract.findUniqueOrThrow({ where: { id: draft.id }, include: details });
     });
@@ -320,9 +344,9 @@ rentalContractRoutes.post("/rental-contracts", async (req, res) => {
 });
 
 /** Suma un rol a una persona disponible para quien opera (el vendedor, solo las que cargó). */
-async function ensureRole(tx: Tx, auth: AccessClaims, id: string, role: "propietario" | "garante") {
+async function ensureRole(tx: Tx, auth: AccessClaims, id: string, role: "propietario" | "inquilino" | "garante") {
   const person = await tx.rentalPerson.findUnique({ where: { id, ...(auth.rol === "agente" ? { createdById: auth.userId } : {}) }, select: { roles: true } });
-  if (!person) throw new ApiError("NOT_FOUND", role === "garante" ? "Garante no disponible." : "Propietario no disponible.");
+  if (!person) throw new ApiError("NOT_FOUND", `${role[0]!.toUpperCase()}${role.slice(1)} no disponible.`);
   if (!person.roles.includes(role)) await tx.rentalPerson.update({ where: { id }, data: { roles: { push: role } } });
 }
 
@@ -393,7 +417,9 @@ rentalContractRoutes.patch("/rental-contracts/:id", async (req, res) => {
       tenantPersonId: merged.tenant_person_id,
       startDate: new Date(`${merged.start_date}T00:00:00Z`),
       endDate: new Date(`${merged.end_date}T00:00:00Z`),
-      monthlyRent: merged.monthly_rent, currency: merged.currency, dueDay: merged.due_day
+      monthlyRent: merged.monthly_rent, currency: merged.currency, dueDay: merged.due_day,
+      // Con otra fecha de inicio, la situación cargada ya no corresponde: se pide al activar.
+      ...(merged.start_date !== dateOnly(current.startDate) ? { opening: Prisma.DbNull, firstAmount: null } : {})
     } });
     if (!count) throw new ApiError("CONFLICT", "El borrador cambió mientras lo editabas.");
     return tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
@@ -419,8 +445,9 @@ async function activateDraft(tx: Tx, auth: AccessClaims, id: string, note: strin
   // Un borrador queda en borrador: marcarlo alquilado lo publicaría incompleto.
   await tx.property.updateMany({ where: { id: current.propertyId, estado: { not: "borrador" } }, data: { estado: "alquilada" } });
   await withActivity(tx, { table: "rental_contracts", action: "contrato.activado", summary: "Activó el contrato", reason: note });
-  const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador", deletedAt: null }, data: { status: "vigente" } });
+  const { count } = await tx.rentalContract.updateMany({ where: { id, status: "borrador", deletedAt: null }, data: { status: "vigente", ...inicioDeCobro(current) } });
   if (!count) throw new ApiError("CONFLICT", "El contrato cambió mientras lo activabas.");
+  await ponerAlDia(tx, auth, id);
 }
 
 function duplicateVigente(error: unknown) {
@@ -429,11 +456,18 @@ function duplicateVigente(error: unknown) {
 
 rentalContractRoutes.post("/rental-contracts/:id/activate", async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
-  const { note } = noteSchema.parse(req.body);
+  const { note, situacion } = noteSchema.extend({ situacion: openingSchema.optional() }).parse(req.body);
   const auth = req.auth!;
   let contract;
   try {
     contract = await runWithRentalContext(context(auth), async (tx) => {
+      if (situacion) {
+        const draft = await tx.rentalContract.findUnique({ where: { id }, select: { startDate: true, endDate: true, status: true } });
+        if (draft?.status === "borrador") {
+          await withActivity(tx, { table: "rental_contracts", action: "contrato.situacion", summary: "Indicó la situación actual del contrato" });
+          await tx.rentalContract.update({ where: { id }, data: { opening: prepararApertura(situacion, draft) } });
+        }
+      }
       await activateDraft(tx, auth, id, note);
       return tx.rentalContract.findUniqueOrThrow({ where: { id }, include: details });
     });

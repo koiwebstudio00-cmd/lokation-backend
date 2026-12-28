@@ -5,7 +5,7 @@ import { ApiError } from "./errors.js";
 import { runWithContext, type Tx } from "./prisma.js";
 
 const tope = z.number().int().min(0).max(1_000_000).nullable();
-export const limitesSchema = z.object({ propiedades: tope, usuarios: tope, canales: tope, mensajes_ia: tope, seguimientos: tope }).partial().strict();
+export const limitesSchema = z.object({ propiedades: tope, usuarios: tope, canales: tope, mensajes_ia: tope, seguimientos: tope, contratos_ia: tope }).partial().strict();
 export type Limites = z.infer<typeof limitesSchema>;
 
 /** Corta con 422 si ya se ocupó todo lo que incluye el plan. */
@@ -17,7 +17,7 @@ export async function exigirLugar(tx: Tx, clave: "usuarios" | "canales", ocupado
 }
 
 /** Lo que queda este mes. Dos chats a la vez pueden pasarse por un mensaje: es un cupo, no un saldo. */
-export async function cupoRestante(tenantId: string, clave: "mensajes_ia" | "seguimientos") {
+export async function cupoRestante(tenantId: string, clave: "mensajes_ia" | "seguimientos" | "contratos_ia") {
   const [{ resto }] = await runWithContext({ rol: "worker", tenantId }, (tx) =>
     tx.$queryRaw<[{ resto: number | null }]>`SELECT cupo_restante(${clave}) AS resto`);
   return resto ?? Infinity;
@@ -26,7 +26,7 @@ export async function cupoRestante(tenantId: string, clave: "mensajes_ia" | "seg
 const usoSchema = z.object({ uso: z.array(z.object({ modelo: z.string().min(1).max(120), entrada: z.number().nonnegative(), salida: z.number().nonnegative() })).max(10) });
 
 /** Suma los tokens que informa agent-ia. Un fallo acá nunca corta la atención. */
-export async function registrarConsumoIA(tenantId: string, concepto: "respuesta" | "adjunto" | "prueba", respuesta: unknown) {
+export async function registrarConsumoIA(tenantId: string, concepto: "respuesta" | "adjunto" | "prueba" | "contrato", respuesta: unknown) {
   const leido = usoSchema.safeParse(respuesta);
   if (!leido.success || !leido.data.uso.length) return;
   await runWithContext({ rol: "worker", tenantId }, async (tx) => {

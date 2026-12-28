@@ -36,7 +36,7 @@ describe.runIf(DB_AVAILABLE)("Cargos y cobros manuales", () => {
       const contract = await db.rentalContract.create({ data: { tenantId, propertyId: property.id,
         ownerPersonId: owner.id, tenantPersonId: renter.id, createdById: adminId,
         startDate: new Date("2026-01-15"), endDate: new Date(Date.UTC(Math.max(2027, next.getUTCFullYear() + 1), 11, 31)),
-        monthlyRent: "400000.25", currency: "ARS", dueDay: 10, status: "vigente" } });
+        monthlyRent: "400000.25", currency: "ARS", dueDay: 10, partialMonths: "completo", status: "vigente" } });
       return contract.id;
     };
     contractA = await create(a.tenant.id, a.admin.id, a.agente.id, "charges-a");

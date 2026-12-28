@@ -20,6 +20,7 @@ import { runWithRentalContext } from "./management-context.js";
  *   factura por pago al propietario.
  * - B-7: listado de pagos recibidos y de pagos a propietarios.
  * - B-10: medio de pago de una lista cerrada.
+ * - Cada cobro emite su recibo en PDF (receipts.ts).
  */
 export const rentalPaymentRoutes = Router();
 rentalPaymentRoutes.use(
@@ -122,6 +123,7 @@ export async function recordBatch(tx: Tx, auth: AccessClaims, contractId: string
       method: input.method, reference: input.reference || null, note: input.note || null,
     } });
   }
+  await tx.$queryRaw`SELECT rental_receipt_issue(${batch.id}::uuid)`;
   return { batch, created: true };
 }
 
@@ -313,6 +315,7 @@ type BatchRow = {
   created_by: string | null; voided_by: string | null;
   periods: { charge_id: string; period: string; concept: string; amount: string }[] | null;
   attachment: { id: string; name: string; mime: string; size: number } | null;
+  receipt: number | null;
 };
 
 const batchSelect = Prisma.sql`SELECT b.id, b.paid_at, b.amount::text, b.currency::text, b.method, b.reference, b.note, b.voided_at, b.void_reason,
@@ -322,7 +325,8 @@ const batchSelect = Prisma.sql`SELECT b.id, b.paid_at, b.amount::text, b.currenc
     (SELECT json_agg(json_build_object('charge_id', ch.id, 'period', ch.period, 'concept', ch.concept, 'amount', pm.amount::text) ORDER BY ch.period, ch.id)
       FROM rental_payments pm JOIN rental_charges ch ON ch.id = pm.charge_id WHERE pm.batch_id = b.id) AS periods,
     (SELECT json_build_object('id', a.id, 'name', a.name, 'mime', a.mime, 'size', a.size) FROM rental_payment_attachments a
-      WHERE a.batch_id = b.id ORDER BY a.created_at DESC LIMIT 1) AS attachment
+      WHERE a.batch_id = b.id ORDER BY a.created_at DESC LIMIT 1) AS attachment,
+    (SELECT r.number FROM rental_receipts r WHERE r.batch_id = b.id) AS receipt
   FROM rental_payment_batches b JOIN rental_contracts c ON c.id = b.contract_id JOIN properties p ON p.id = c.property_id
   LEFT JOIN rental_people t ON t.id = c.tenant_person_id LEFT JOIN rental_people py ON py.id = b.payer_person_id
   LEFT JOIN rental_people ow ON ow.id = c.owner_person_id
@@ -333,7 +337,7 @@ function batchJson(r: BatchRow) {
     voidedAt: r.voided_at, voidReason: r.void_reason, createdAt: r.created_at, contractId: r.contract_id, property: r.property,
     tenant: r.tenant, owner: r.owner, payer: r.payer_is_tenant ? null : r.payer,
     payerPersonId: r.payer_is_tenant ? null : r.payer_person_id, createdBy: r.created_by, voidedBy: r.voided_by,
-    periods: r.periods ?? [], attachment: r.attachment };
+    periods: r.periods ?? [], attachment: r.attachment, receipt: r.receipt };
 }
 
 rentalPaymentRoutes.get("/rental-payments", async (req, res) => {

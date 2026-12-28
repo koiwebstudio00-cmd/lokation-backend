@@ -5,6 +5,7 @@ import { ACCESS_COOKIE, CSRF_COOKIE } from "../../lib/cookies.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { ApiError } from "../../lib/errors.js";
 import { rentalDocumentRoutes } from "./documents.js";
+import { rentalImportRoutes } from "./imports.js";
 import { requestRoutes } from "./requests.js";
 import { conversationRoutes } from "../agent/routes.js";
 import { rentalPortalRoutes } from "./portal.js";
@@ -37,7 +38,8 @@ fileTransferRoutes.post("/file-transfers/upload", (req,res,next) => req.fileTran
   const inserted = await runWithContext({rol:"auth"}, tx => tx.$executeRaw`INSERT INTO file_upload_uses(id, expires_at) VALUES (${ticket.id}::uuid, ${new Date(ticket.expires)}) ON CONFLICT DO NOTHING`);
   if (!inserted) throw new ApiError("CONFLICT", "La autorización de carga ya fue utilizada.");
   req.url = ticket.path;
-  (ticket.path.includes("/solicitudes/archivos/") || ticket.path.startsWith("/rental-requests/") ? requestRoutes : rentalDocumentRoutes)(req,res,next);
+  (ticket.path.includes("/solicitudes/archivos/") || ticket.path.startsWith("/rental-requests/") ? requestRoutes
+    : ticket.path.startsWith("/rental-imports") ? rentalImportRoutes : rentalDocumentRoutes)(req,res,next);
 });
 fileTransferRoutes.get("/file-transfers/download", (req,res,next) => {
   const ticket = req.fileTransfer!;

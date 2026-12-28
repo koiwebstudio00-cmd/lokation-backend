@@ -175,7 +175,7 @@ describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
       const charge = (
         await seller
           .post(path + "/charges", { period: today.slice(0, 7) })
-          .expect(201)
+          .expect(200)
       ).body.charge;
       const payments = "rental-charges/" + charge.id + "/payments";
       const payment = {
@@ -311,7 +311,7 @@ describe.runIf(DB_AVAILABLE)("Gestión de contratos del vendedor", () => {
       await operator
         .post(path + "/activate", { note: "Contrato firmado" })
         .expect(200);
-      await issueRentalCharges(today);
+      // El mes ya salió al activar: la tarea automática no lo repite.
       expect(await issueRentalCharges(today)).toBe(0);
       const charge = (await seller.get(path + "/charges").expect(200)).body
         .data[0];
