@@ -53,7 +53,7 @@
 | Método | Ruta | Rol | Descripción |
 |---|---|---|---|
 | GET | `/tenants` | super_admin | Lista con estado y contadores |
-| POST | `/tenants` | super_admin | `{ nombre, slug, admin_email, plan_id?, martina? }` → crea tenant + invitación de admin (ver `onboarding.md`). Sin `plan_id` usa el plan más antiguo |
+| POST | `/tenants` | super_admin | `{ nombre, slug, admin_email, plan_id?, martina? }` → crea tenant + invitación de admin (ver `onboarding.md`). El `slug` es el subdominio de su web: minúsculas, números y guiones, sin guion al final, de 2 a 49. Los que usa la plataforma (`app`, `api`, `admin`, `www`…) dan 409. Sin `plan_id` usa el plan más antiguo |
 | GET | `/tenants/current` | admin, agente | Tenant propio con config |
 | PATCH | `/tenants/current` | admin | `{ logo_url?, config_sitio?, agente_activo?, seguimiento_activo?, seguimiento_mensaje_1?, seguimiento_mensaje_2? }`. Los mensajes son texto no vacío de hasta 1000 caracteres |
 | PATCH | `/tenants/:id` | super_admin | `{ estado }` suspende o reactiva. `{ plan_id?, limites?, martina?, ciclo?, prueba_hasta? }` cambia el plan, las excepciones, la suscripción o habilita Martina |

@@ -1,5 +1,5 @@
-import { config } from "../../config.js";
 import { baseSitio } from "../agent/propiedades-compartidas.js";
+import { webDe } from "./direccion.js";
 import { redact } from "./privacy.js";
 
 interface Sitio {
@@ -31,7 +31,7 @@ export function enlacePublico(sitio: Sitio | null, p: Ficha): string | null {
   if (!sitio || !base || p.administrationOnly) return null;
   // La web de Cubiko solo abre las disponibles. Una web propia decide qué
   // muestra, pero nunca recibe borradores ni privadas.
-  const gestionada = base === `${config.WEB_PUBLICA_URL.replace(/\/$/, "")}/s/${sitio.slug}`;
+  const gestionada = base === webDe(sitio.slug);
   if (gestionada ? p.estado !== "disponible" : ["borrador", "privado"].includes(p.estado)) return null;
   const { slug, titulo, tipo, webRef, webLocation } = p;
   return `${base}/propiedades/${redact({ slug, titulo, tipo, webRef, webLocation }, sitio.webPrivacy).slug}`;

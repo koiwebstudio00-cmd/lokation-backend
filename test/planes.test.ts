@@ -60,6 +60,9 @@ describe.runIf(DB_AVAILABLE)("Planes, límites y consumo", () => {
     expect(porDefecto).toMatchObject({ planId: (await inicial()).id, martinaHabilitada: false, agentEnabled: false });
     expect((await alta({ martina: true }).expect(201)).body.tenant).toMatchObject({ martinaHabilitada: true, agentEnabled: true });
     await alta({ plan_id: randomUUID() }).expect(404);
+    // El identificador es el subdominio de su web.
+    await alta({ slug: "nueva-" }).expect(400);
+    expect((await alta({ slug: "app" }).expect(409)).body.error.message).toContain("reservado");
 
     const cupo = async () => (await admin.get("/properties/quota").expect(200)).body.limite;
     expect(await cupo()).toBeNull();

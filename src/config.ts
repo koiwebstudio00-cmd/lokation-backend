@@ -22,7 +22,8 @@ const envSchema = z.object({
   // 'none' exige COOKIE_SECURE=true, si no el navegador la descarta.
   COOKIE_SAMESITE: z.enum(["lax", "none", "strict"]).default("lax"),
   // Para compartir la cookie entre subdominios del dominio de Cubiko.
-  // Vacío = solo el host que la emitió.
+  // Vacío = solo el host que la emitió. Dejarla vacía si las webs usan subdominios del
+  // mismo dominio: con valor, la sesión del panel también viajaría a esas webs.
   COOKIE_DOMAIN: z.string().optional(),
   // URL del panel: los links de los emails (invitación/reset) apuntan ahí.
   // El panel corre en 3000 y la API en 3001, así que el default NO es PORT.
@@ -67,9 +68,11 @@ const envSchema = z.object({
   LABORAL_DIAS: z.string().default("1,2,3,4,5"),
   // Tucumán no tiene horario de verano: alcanza un offset fijo.
   TZ_OFFSET_HORAS: z.coerce.number().default(-3),
+  // Web de las inmobiliarias. `https://*.dominio` da un subdominio a cada una; sin asterisco van en /s/<slug>.
+  // La misma dirección va en PUBLIC_SITE_URL de web-publica, el panel y superadmin.
+  WEB_PUBLICA_URL:z.string().url().default("http://localhost:3002"),
   // Fallback del link público que el agente le manda al lead, cuando el tenant
   // no tiene `config_sitio.url_publica` cargado.
-  WEB_PUBLICA_URL:z.string().url().default("http://localhost:3002"),
   SITIO_PUBLICO_URL: z.string().default(""),
   // Servicio de Martina (agent-ia). El secreto firma credenciales breves usadas
   // solo por endpoints agent:*. Qué inmobiliarias la tienen se elige en superadmin.

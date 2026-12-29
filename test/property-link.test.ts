@@ -1,8 +1,9 @@
 import request from "supertest";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildTestApp } from "./http-app.js";
 import { adminDb, completa, DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 import { config } from "../src/config.js";
+import { managedLinksValid, propiedadesEnMensaje } from "../src/modules/agent/propiedades-compartidas.js";
 
 describe.runIf(DB_AVAILABLE)("Enlace público de una propiedad", () => {
   const app = buildTestApp();
@@ -57,6 +58,30 @@ describe.runIf(DB_AVAILABLE)("Enlace público de una propiedad", () => {
     expect(await link()).toBeNull();
     await adminDb().property.update({ where: { id }, data: { estado: "disponible", administrationOnly: true } });
     expect(await link()).toBeNull();
+  });
+
+  describe("con un subdominio por inmobiliaria", () => {
+    const { WEB_PUBLICA_URL } = config;
+    beforeEach(() => { config.WEB_PUBLICA_URL = "https://*.cubiko.test/"; });
+    afterEach(() => { config.WEB_PUBLICA_URL = WEB_PUBLICA_URL; });
+
+    it("comparte y reconoce la dirección propia", async () => {
+      await adminDb().tenant.update({ where: { id: a.tenant.id }, data: { sitePublished: true, configSitio: { website_mode: "managed" } } });
+      const { property } = (await admin.enviar("post", "/properties",
+        completa({ titulo: "Casa en venta", operacion: "venta", tipo: "casa", precio: 1000 })).expect(201)).body;
+      const enlace = `https://enlace-a.cubiko.test/propiedades/${property.slug}`;
+      expect((await admin.get(`/properties/${property.id}`).expect(200)).body.property.linkPublico).toBe(enlace);
+      expect(await propiedadesEnMensaje(a.tenant.id, `Mirá esta: ${enlace}.`)).toMatchObject([{ id: property.id }]);
+      expect(await propiedadesEnMensaje(a.tenant.id, enlace.replace("enlace-a", "enlace-b"))).toEqual([]);
+    });
+
+    it("no deja mandar la ficha de otra inmobiliaria ni una retirada", () => {
+      const valida = (texto: string) => managedLinksValid(texto, [{ slug: "casa" }], "enlace-a");
+      for (const texto of ["https://enlace-a.cubiko.test/propiedades/casa", "Catálogo: https://enlace-a.cubiko.test/propiedades", "https://otra.test/propiedades/casa",
+        "https://cubiko.test.otra.com/propiedades/casa"]) expect(valida(texto), texto).toBe(true);
+      for (const texto of ["https://enlace-b.cubiko.test/propiedades/casa", "https://enlace-a.cubiko.test/propiedades/retirada", "https://ENLACE-B.cubiko.test/propiedades/casa",
+        "http://enlace-a.cubiko.test/propiedades/casa"]) expect(valida(texto), texto).toBe(false);
+    });
   });
 
   it("con web propia usa la dirección de la inmobiliaria", async () => {

@@ -1,3 +1,4 @@
+import {esWebDeCubiko,webDe} from "../public-site/direccion.js";
 import {byPublicSlug,redact} from "../public-site/privacy.js";
 import { Prisma } from "@prisma/client";
 import { config } from "../../config.js";
@@ -8,7 +9,7 @@ export function baseSitio(tenant: { configSitio: unknown;sitePublished?:boolean;
   const sitio = (tenant?.configSitio as { url_publica?: string } | null)?.url_publica;
   const mode=(tenant?.configSitio as {website_mode?:string}|null)?.website_mode;
   if(tenant?.slug && mode!=="custom" && (mode==="managed" || (tenant.sitePublished&&!sitio)))
-    return tenant.sitePublished?config.WEB_PUBLICA_URL.replace(/\/$/,"")+"/s/"+tenant.slug:"";
+    return tenant.sitePublished?webDe(tenant.slug):"";
   return (sitio ?? config.SITIO_PUBLICO_URL).replace(/\/+$/, "");
 }
 
@@ -23,13 +24,11 @@ export function slugDelEnlace(enlace: string, sitio: URL) {
 
 // Evita publicar un enlace de otra inmobiliaria o de una ficha retirada entre la búsqueda y el envío.
 export function managedLinksValid(content:string,verified:{slug:string}[],siteSlug:string){
-  const root=new URL(config.WEB_PUBLICA_URL);
-  const path=root.pathname.replace(/\/+$/,"")+"/s/";
   for(const link of content.match(/https?:\/\/[^\s<>"'()[\]]+/gi)??[]){
     if(!URL.canParse(link))continue;
     const url=new URL(link);
-    if(url.origin!==root.origin||!url.pathname.startsWith(path)||!url.pathname.includes("/propiedades/"))continue;
-    const slug=slugDelEnlace(link,new URL(path+siteSlug,root));
+    if(!esWebDeCubiko(url)||!url.pathname.includes("/propiedades/"))continue;
+    const slug=slugDelEnlace(link,new URL(webDe(siteSlug)));
     if(!slug||!verified.some(p=>p.slug===slug))return false;
   }
   return true;

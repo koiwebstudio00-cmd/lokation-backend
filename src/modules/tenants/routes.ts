@@ -42,7 +42,7 @@ tenantRoutes.post("/tenants", requireRole("super_admin"), async (req, res) => {
       nombre: z.string().min(1),
       slug: z
         .string()
-        .regex(/^[a-z0-9][a-z0-9-]{1,48}$/, "Slug inválido (minúsculas, números y guiones)."),
+        .regex(/^[a-z0-9][a-z0-9-]{0,47}[a-z0-9]$/, "Identificador inválido: usá minúsculas, números y guiones, sin guion al final."),
       admin_email: z.string().email(),
       plan_id: z.string().uuid().optional(),
       martina: z.boolean().optional()

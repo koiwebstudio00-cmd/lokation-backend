@@ -5,6 +5,7 @@ import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { audit } from "../platform/security.js";
 import { resumenDeCuentas } from "../suscripcion/service.js";
+import { RESERVADOS } from "../public-site/direccion.js";
 import { snapshotLegacy, legacySite } from "../public-site/versions.js";
 import { createInvitation } from "../auth/service.js";
 
@@ -36,6 +37,7 @@ export async function createTenant(
   data: { nombre: string; slug: string; adminEmail: string; planId?: string; martina?: boolean }
 ) {
   return runWithContext(ctxOf(auth), async (tx) => {
+    if (RESERVADOS.has(data.slug)) throw new ApiError("CONFLICT", `«${data.slug}» está reservado para la plataforma. Elegí otro identificador.`);
     const slugTaken = await tx.tenant.findUnique({ where: { slug: data.slug } });
     if (slugTaken) throw new ApiError("CONFLICT", "Ese slug ya está en uso.");
     const userTaken = await tx.user.findUnique({ where: { email: data.adminEmail } });
