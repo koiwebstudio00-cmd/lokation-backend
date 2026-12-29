@@ -37,7 +37,7 @@ export async function aceptarRespuesta(auth: AccessClaims, id: string, input: Re
     if ((chat.handoffs[0]?.id ?? null) !== input.asignacion_id ||
         !["esperando_humano","humano"].includes(chat.estado) || ["ganada","perdida"].includes(chat.lead.estado))
       throw new ApiError("CONFLICT", "Cambió la atención de este lead. Actualizá la conversación.");
-    if (!chat.channelAccountId || !chat.providerConversationId)
+    if (chat.canal === "tiktok" || !chat.channelAccountId || !chat.providerConversationId)
       throw new ApiError("CONFLICT", "Este hilo todavía no tiene un canal de salida conectado.");
     const [cuenta] = await tx.$queryRaw<{ activa: boolean }[]>`SELECT crm_canal_activo(${id}::uuid) AS activa`;
     if (!cuenta?.activa) throw new ApiError("CONFLICT", "El canal ya no está conectado.");
@@ -89,7 +89,7 @@ export async function despacharRespuesta(send = sendThroughZernio) {
       // Una respuesta confirmada antes del cierre conserva su destino y su autor.
       const atencionValida = c.estado === "humano" ||
         (c.estado === "cerrada" && ["ganada", "perdida"].includes(c.lead.estado));
-      if (c.tenant.estado !== "activo" || !atencionValida || c.vendedorId !== m.autorPanelId ||
+      if (c.canal === "tiktok" || c.tenant.estado !== "activo" || !atencionValida || c.vendedorId !== m.autorPanelId ||
           c.lead.assignedTo !== m.autorPanelId ||
           !c.providerConversationId || c.channelAccount?.estado !== "activa" || c.channelAccount.tenantId !== fila.tenant_id) {
         await tx.conversationMessage.update({ where: { id: m.id }, data: { estadoEnvio: "fallido" } });

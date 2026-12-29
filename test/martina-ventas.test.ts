@@ -189,8 +189,10 @@ describe.runIf(DB_AVAILABLE)("Martina atiende leads", () => {
     const { property } = await verPropiedad(a.tenant.id, "casa-1");
     expect(property).toMatchObject({ garantia: "especial", deposito: "otro", deposito_detalle: "Dos meses en cuotas", comodidades: ["Balcón"], disponibilidad: "inmediata" });
     expect(JSON.stringify(property)).not.toContain("Título en la capital");
-    const porBarrio = await buscarPropiedades(a.tenant.id, { operacion: "alquiler", zonas: ["Los Tilos"], page: 1, limit: 5 });
-    expect(porBarrio.data.map(x => x.slug)).toEqual(["casa-1"]);
+    const porBarrio = () => buscarPropiedades(a.tenant.id, { operacion: "alquiler", zonas: ["Los Tilos"], page: 1, limit: 5 });
+    expect((await porBarrio()).data.map(x => x.slug)).toEqual(["casa-1"]);
+    await db().property.update({ where: { id: p.id }, data: { webLocation: "aproximada" } });
+    expect((await porBarrio()).data).toEqual([]);
   });
 
   describe("audios, imágenes y archivos", () => {

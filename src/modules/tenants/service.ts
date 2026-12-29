@@ -3,8 +3,9 @@ import { config } from "../../config.js";
 import type { Limites } from "../../lib/limites.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
-import { resumenDeCuentas } from "../suscripcion/service.js";
 import { audit } from "../platform/security.js";
+import { resumenDeCuentas } from "../suscripcion/service.js";
+import { snapshotLegacy, legacySite } from "../public-site/versions.js";
 import { createInvitation } from "../auth/service.js";
 
 const ctxOf = (a: AccessClaims) => ({
@@ -112,13 +113,23 @@ export async function updateCurrentTenant(
   }
 ) {
   return runWithContext(ctxOf(auth), async (tx) => {
+    await tx.$queryRaw`SELECT id FROM tenants WHERE id=${auth.tenantId}::uuid FOR UPDATE`;
     const current = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId! },
-      select: { configSitio: true, estado: true, martinaHabilitada: true } });
+      select: { configSitio: true, estado: true, nombre: true, logoUrl: true, sitePublished: true, martinaHabilitada: true } });
     if (data.agentEnabled && !current.martinaHabilitada) {
       throw new ApiError("CONFLICT", "Martina no está habilitada para tu inmobiliaria. Pedile a Cubiko que la active.");
     }
     const previousConfig = current.configSitio && typeof current.configSitio === "object" &&
       !Array.isArray(current.configSitio) ? current.configSitio as Record<string, unknown> : {};
+    // Las integraciones custom conservan los datos de la organización separados de la web gestionada.
+    if ((data.sitePublished !== undefined || (data.configSitio && previousConfig.website_mode !== "custom")) &&
+        await tx.siteRevision.findFirst({ where: { tenantId: auth.tenantId! }, select: { version: true } })) {
+      throw new ApiError("CONFLICT", "Usá Mi sitio web para editar el sitio versionado.");
+    }
+    if (data.websiteMode === "custom" && current.sitePublished &&
+        !await tx.sitePublication.findUnique({ where: { tenantId: auth.tenantId! } })) {
+      await snapshotLegacy(tx, auth.tenantId!, auth.userId, legacySite(current));
+    }
     const siteConfig = data.configSitio !== undefined || data.websiteMode !== undefined
       ? { ...previousConfig, ...data.configSitio, ...(data.websiteMode ? { website_mode: data.websiteMode } : {}) }
       : undefined;

@@ -54,6 +54,21 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
       vendedorId: equipo.agente.id, motivo: "visita", venceAt: new Date(Date.now() + 900000) } })).id;
   });
 
+  it("muestra solo el resumen comercial de TikTok y bloquea la salida aun con una cuenta asociada", async () => {
+    await db().lead.update({ where: { id: lead }, data: { canal: "tiktok" } });
+    await db().conversation.update({ where: { id: hilo }, data: { canal: "tiktok",
+      resumen: { estado_conversacion: "Pidió el plano", detalles_importantes: ["Patio"], privado: "No exponer" }
+    } });
+    const usuario = await sesion(equipo.agente.email);
+    const url = "/v1/leads/" + lead + "/hilo";
+    const { body } = await usuario.browser.get(url).expect(200);
+    expect(body.conversacion).toMatchObject({ canal: "tiktok", canal_conectado: false, salida_activa: false,
+      resumen: { estado: "Pidió el plano", detalles: ["Patio"] } });
+    expect(JSON.stringify(body)).not.toContain("No exponer");
+    await usuario.post(ruta()).send({ asignacion_id: asignacion, operacion_id: randomUUID(), contenido: "Respuesta" }).expect(409);
+    for (const u of [par, otro.admin]) await (await sesion(u.email)).browser.get(url).expect(404);
+  });
+
   it("pagina actividad sin mezclar chats, sin tomar ni enviar notas y sin IA", async () => {
     const usuario = await sesion(equipo.agente.email);
     const url = "/v1/leads/" + lead + "/hilo";

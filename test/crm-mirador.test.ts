@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { describe, expect, it, vi } from "vitest";
 import { adminDb, DB_AVAILABLE, seedTenantWithUsers, truncateAll } from "./helpers.js";
 import { tenantId } from "../prisma/demo-inmobiliaria/fixtures.js";
@@ -30,6 +33,76 @@ describe.runIf(DB_AVAILABLE)("Mirador en una base de prueba limpia", () => {
       vi.unstubAllEnvs();
     }
   }, 30000);
+
+  it("instala el catálogo ampliado desde cero sin afectar al otro tenant",async()=>{
+    await truncateAll();
+    const other=await seedTenantWithUsers("demo-b");
+    const argv=process.argv;
+    vi.stubEnv("LOCAL_STORAGE_DIR",mkdtempSync(join(tmpdir(),"mirador-fresh-")));
+    vi.stubEnv("DEMO_INMOBILIARIA_PASSWORD","solo-en-pruebas-locales");
+    const output=vi.spyOn(console,"log").mockImplementation(()=>{});
+    try {
+      process.argv=[...argv,"--web","--publicar-web"];
+      vi.resetModules();
+      await import("../scripts/seed-inmobiliaria-demo.js");
+      await import("../scripts/verify-inmobiliaria-demo.js");
+      expect(await adminDb().siteRevision.count({where:{tenantId}})).toBe(1);
+      expect(await adminDb().property.count({where:{tenantId:other.tenant.id}})).toBe(0);
+      expect(await adminDb().sitePublication.count({where:{tenantId:other.tenant.id}})).toBe(0);
+    } finally {process.argv=argv; output.mockRestore(); vi.unstubAllEnvs();}
+  },30000);
+
+  it("agrega la web una sola vez y conserva las ediciones de Mirador", async () => {
+    await truncateAll();
+    await seedTenantWithUsers("demo-b");
+    vi.stubEnv("DEMO_INMOBILIARIA_PASSWORD","solo-en-pruebas-locales");
+    // El escenario ampliado usa doce objetos adicionales que no pertenecen a la muestra base.
+    vi.stubEnv("LOCAL_STORAGE_DIR",mkdtempSync(join(tmpdir(),"mirador-web-")));
+    const argv=process.argv;
+    const run = async (...args:string[])=>{
+      process.argv=[...argv,...args];
+      vi.resetModules();
+      await import("../scripts/seed-inmobiliaria-demo.js");
+      await import("../scripts/verify-inmobiliaria-demo.js");
+    };
+    const output=vi.spyOn(console,"log").mockImplementation(()=>{});
+    try {
+      await run();
+      // Archivos completos de un intento interrumpido antes del commit.
+      const { readAssets,installAssets }=await import("../prisma/demo-inmobiliaria/media.js");
+      const { webPhotos }=await import("../prisma/demo-inmobiliaria/web-listings.js");
+      await installAssets(webPhotos(await readAssets()).slice(0,2));
+      await run("--web");
+      expect(await adminDb().property.count({where:{tenantId}})).toBe(16);
+      expect(await adminDb().propertyImage.count({where:{tenantId}})).toBe(20);
+      expect(await adminDb().sitePublication.count()).toBe(0);
+      // Simular una fila faltante tras un corte sin tocar los archivos ni las otras propiedades.
+      const {id}=await import("../prisma/demo-inmobiliaria/fixtures.js");
+      await adminDb().propertyImage.delete({where:{id:id("image/W02/2"),tenantId}});
+      await run("--web","--publicar-web");
+      await run("--web","--publicar-web");
+      await run("--web","--publicar-web");
+      const hashes=output.mock.calls.map(([s])=>String(s)).filter(s=>s.startsWith("Huella de filas"));
+      expect(hashes).toHaveLength(5);
+      expect(hashes[3]).toEqual(hashes[4]);
+      expect(hashes[2]).toEqual(hashes[3]);
+      await run();
+      expect(await adminDb().siteRevision.count()).toBe(2);
+      const { prepararWeb } = await import("../prisma/demo-inmobiliaria/web.js");
+      const { siteConfig, writeSite } = await import("../src/modules/public-site/versions.js");
+      const { admin } = await import("../prisma/demo-inmobiliaria/fixtures.js");
+      const current = await adminDb().sitePublication.findUniqueOrThrow({where:{tenantId}});
+      const edited = {...siteConfig.parse(current.config),nombre:"Edición de prueba"};
+      await adminDb().$transaction(async tx=>{
+        await writeSite(tx,tenantId,admin,{version:2,accion:"retirar"});
+        await writeSite(tx,tenantId,admin,{version:3,accion:"guardar",config:edited});
+        await prepararWeb(tx,true);
+      });
+      expect(await adminDb().siteRevision.count()).toBe(4);
+      expect((await adminDb().tenant.findUniqueOrThrow({where:{id:tenantId}})).sitePublished).toBe(false);
+      expect((await adminDb().siteRevision.findFirstOrThrow({where:{tenantId,version:4}})).config).toEqual({...edited,logo_alt:edited.nombre});
+    } finally {process.argv=argv;output.mockRestore();vi.unstubAllEnvs();}
+  },90000);
 
   it("recupera una ampliación interrumpida desde la muestra de 16 y conserva sus fechas",async()=>{
     await truncateAll();
@@ -68,7 +141,7 @@ describe.runIf(DB_AVAILABLE)("Mirador en una base de prueba limpia", () => {
       vi.doUnmock("../prisma/demo-inmobiliaria/crm.js");
       await cargar();
       const nuevas=await ids();
-      expect(nuevas).toHaveLength(24);
+      expect(nuevas).toHaveLength(26);
       expect(nuevas).toEqual(expect.arrayContaining(originales));
       await import("../scripts/verify-inmobiliaria-demo.js");
     } finally {

@@ -4,7 +4,7 @@ import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { zernioFetch } from "../../lib/zernio.js";
 import { validarNovedad } from "./busquedas.js";
 import * as outbound from "./outbound.repo.js";
-import { propiedadesEnMensaje } from "./propiedades-compartidas.js";
+import { managedLinksValid, propiedadesEnMensaje } from "./propiedades-compartidas.js";
 
 const FOLLOWUP_DELAY_MS = 2 * 60 * 60 * 1000;
 
@@ -50,7 +50,7 @@ export function providerMessageId(result: SendResult) {
 async function target(tx: Tx, input: DispatchInput) {
   const [tenant, conversation] = await Promise.all([
     tx.tenant.findUnique({ where: { id: input.tenantId },
-      select: { estado: true, agentEnabled: true, followupEnabled: true } }),
+      select: { slug:true,sitePublished:true,estado: true, agentEnabled: true, followupEnabled: true } }),
     tx.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId },
       select: { id: true, leadId: true, canal: true, estado: true, channelAccountId: true, providerConversationId: true } })
   ]);
@@ -72,6 +72,7 @@ async function target(tx: Tx, input: DispatchInput) {
   });
   if (!channel) return null;
   return {
+    siteSlug:tenant.slug,sitePublished:tenant.sitePublished,
     canal: conversation.canal,
     accountId: channel.zernioAccountId,
     leadId: conversation.leadId,
@@ -125,7 +126,7 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
       await tx.$queryRaw`select id from conversations where id = ${input.conversationId}::uuid for update`;
       const current = await target(tx, input);
       const novedad = input.oportunidadId ? await validarNovedad(tx, input.tenantId, input.conversationId, input.oportunidadId, input.content) : {};
-      if (!current || !novedad) {
+      if (!current || !novedad || !managedLinksValid(input.content,current.sitePublished?propiedades:[],current.siteSlug)) {
         await outbound.markCancelled(tx, attempt.id);
         return { status: "cancelled" as const };
       }

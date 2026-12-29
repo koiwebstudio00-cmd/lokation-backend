@@ -2,7 +2,11 @@ import type { LeadCanal, LeadEtapa } from "@prisma/client";
 import type { Tx } from "../../src/lib/prisma.js";
 import { domain, id, listings, relative, staffId, tenantId } from "./fixtures.js";
 
+import { cargarChats } from "./chats.js";
+
 const hilos = {
+  "CRM-09": ["caliente", 85000, "Hola, Valentina. Soy Julián, ¿cuándo les gustaría ver el departamento?", "Confirmar la visita del jueves"],
+  "CRM-10": ["tibia", 165000, "Hola, Facundo. Soy Inés, te preparo el plano de la casa para que lo revises antes de venir.", "Enviar el plano de la casa"],
   "CRM-01": ["tibia", 550000, "Voy a consultar el reglamento del edificio.", "Confirmar si acepta mascotas"],
   "CRM-02": ["caliente", 170000, "Te derivo al equipo de ventas.", "Llamar por la tarde"],
   "CRM-03": ["tibia", 85000, "Te envío las opciones del centro.", "Comparar expensas"],
@@ -12,6 +16,8 @@ const hilos = {
 } as const;
 
 export const casosCRM = [
+  ["CRM-09", "tiktok", "en_seguimiento", "Valentina Roldán", "P06", "¡Hola! Vi el video del depto con la barra en la cocina. ¿Sigue disponible?", 2],
+  ["CRM-10", "tiktok", "en_seguimiento", "Facundo Molina", "P05", "Vengo de TikTok, ¿en qué parte de Yerba Buena queda la casa del video? ¿El jardín es compartido?", 5],
   ["CRM-01", "whatsapp", "con_agente", "Ana Díaz", "P04", "¿El departamento admite mascotas?", 1],
   ["CRM-02", "instagram", "para_contactar", "Pablo Nieto", "P05", "Me gustaría hablar con un vendedor sobre la casa.", 2],
   ["CRM-03", "whatsapp", "en_seguimiento", "Elena Navarro", "P06", "Busco departamento u oficina por hasta USD 85000.", 7],
@@ -23,7 +29,7 @@ export const casosCRM = [
 ] as const satisfies ReadonlyArray<readonly [string, LeadCanal, LeadEtapa, string, string, string, number]>;
 
 export const totalesCRM = {
-  con_agente: 1, para_contactar: 5, en_seguimiento: 6, visita: 1,
+  con_agente: 1, para_contactar: 5, en_seguimiento: 8, visita: 1,
   negociacion: 1, dormida: 1, recontacto: 1, ganada: 4, perdida: 4
 } satisfies Record<LeadEtapa, number>;
 
@@ -200,4 +206,5 @@ export async function cargarCasosCRM(tx: Tx, base: Date) {
       await tx.leadNote.upsert({ where: { id: note.id, tenantId, leadId }, create: note, update: {} });
     }
   }
+  await cargarChats(tx);
 }

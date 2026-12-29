@@ -28,7 +28,7 @@ const querySchema = z.object({
   from: validDate.optional(),
   to: validDate.optional(),
   timezone: z.string().trim().min(1).max(100).default("America/Argentina/Tucuman"),
-  canal: z.enum(["web", "whatsapp", "instagram", "messenger", "manual"]).optional(),
+  canal: z.enum(["web", "whatsapp", "instagram", "messenger", "tiktok", "manual"]).optional(),
   seller_id: z.string().uuid().optional(),
   operacion: z.enum(["venta", "alquiler", "ambos"]).optional(),
   // `monoambiente` (links viejos) ya no es un tipo: se cuenta como departamento.

@@ -2,11 +2,35 @@ import { Router } from "express";
 import { z } from "zod";
 import { limitesSchema } from "../../lib/limites.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
+import { runWithContext } from "../../lib/prisma.js";
+import {upload} from "../public-site/assets.js";
+import { preview, readAgencyProfile, readSite, siteChange, writeSite } from "../public-site/versions.js";
 import * as tenants from "./service.js";
 
 export const tenantRoutes = Router();
 
 tenantRoutes.use("/tenants", requireAuth);
+
+tenantRoutes.get("/tenants/current/site", requireRole("admin"), async (req, res) => {
+  const read = req.query.vista === "perfil" ? readAgencyProfile : readSite;
+  res.set("Cache-Control","private, no-store").json(await read(req.auth!));
+});
+
+tenantRoutes.post("/tenants/current/site/media",requireRole("admin"),async(req,res)=>{
+  const auth=req.auth!;
+  res.status(201).json(await runWithContext(auth,tx=>upload(tx,auth.tenantId!,req.body)));
+});
+tenantRoutes.get("/tenants/current/site/preview",requireRole("admin"),async(req,res)=>{
+  const auth=req.auth!;
+  const version=z.coerce.number().int().nonnegative().parse(req.query.version);
+  res.set("Cache-Control","private, no-store").json(await runWithContext(auth,tx=>preview(tx,auth.tenantId!,version),{isolationLevel:"RepeatableRead"}));
+});
+
+tenantRoutes.put("/tenants/current/site", requireRole("admin"), async (req, res) => {
+  const auth = req.auth!;
+  const input = siteChange.parse(req.body);
+  res.json(await runWithContext(auth, tx => writeSite(tx, auth.tenantId!, auth.userId, input)));
+});
 
 tenantRoutes.get("/tenants", requireRole("super_admin"), async (req, res) => {
   res.json({ data: await tenants.listTenants(req.auth!) });

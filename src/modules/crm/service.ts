@@ -1,3 +1,8 @@
+import {createHash} from "node:crypto";
+import {publicBrand} from "../public-site/versions.js";
+import {byPublicSlug} from "../public-site/privacy.js";
+import {countEvent} from "../public-site/metrics.js";
+import type {WebInquiry} from "../public-site/inquiry.js";
 import { medirOperacion } from "./telemetria.js";
 import { programarContacto } from "./seguimiento.js";
 import { filtroTemperatura, leadWhere, type LeadFilters } from "./filters.js";
@@ -65,6 +70,7 @@ export async function createPublicLead(
   data: {
     propertyId?: string;
     propertySlug?: string;
+    contexto?:WebInquiry;
     nombre: string;
     email?: string;
     telefono?: string;
@@ -79,17 +85,36 @@ export async function createPublicLead(
     throw new ApiError("NOT_FOUND", "El recurso no existe.");
   }
 
-  // El trigger de la campana encola el correo en la misma transacción.
-  const lead = await runWithContext(
+  const info=data.contexto;
+  if(info && (!data.email && (!/^\+?[0-9 ()-]{6,50}$/.test(data.telefono??"") || (data.telefono??"").replace(/\D/g,"").length<6) ||
+     data.propertyId || Boolean(data.propertySlug)!==(info.origen==="ficha") || (info.motivo==="visita"&&!data.propertySlug)))
+    throw new ApiError("VALIDATION_ERROR","Revisá la propiedad y los datos de contacto.");
+  const fingerprint=info?createHash("sha256").update(JSON.stringify(data)).digest("hex"):null;
+  const result = await runWithContext(
     { rol: "auth", tenantId: tenant.id },
     async (tx) => {
+      const current=await tx.tenant.findUniqueOrThrow({where:{id:tenant.id},include:{sitePublication:true}});
+      if(current.estado!=="activo"||((info||data.propertySlug)&&!current.sitePublished))throw new ApiError("NOT_FOUND","El sitio no está disponible.");
+      let branchName:string|undefined;
+      if(info){
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${tenant.id+info.operacion_id},0))`;
+        const previous=await tx.lead.findUnique({where:{tenantId_webOperation:{tenantId:tenant.id,webOperation:info.operacion_id}}});
+        if(previous){
+          if(previous.webFingerprint!==fingerprint)throw new ApiError("CONFLICT","La consulta ya fue enviada con otros datos.");
+          return {id:previous.id,created:false};
+        }
+        const contact=publicBrand(current).inicio.find(s=>s.clave==="contacto");
+        if(!contact && info.origen!=="ficha")throw new ApiError("NOT_FOUND","El formulario ya no está disponible.");
+        branchName=contact?.sucursales.find(s=>s.clave===info.sucursal)?.nombre;
+        if(info.sucursal&&!branchName)throw new ApiError("VALIDATION_ERROR","La sucursal no está disponible.");
+      }
       // Si viene con propiedad, debe ser del tenant; se asigna al agente creador.
       let assignedTo: string | null = null;
       let propertyId: string | null = null;
       if (data.propertyId || data.propertySlug) {
         const property = await tx.property.findFirst({
           where: { tenantId: tenant.id, ...(data.propertySlug
-            ? { slug: data.propertySlug, estado: "disponible" as const, ...(data.propertyId ? { id: data.propertyId } : {}) }
+            ? { ...byPublicSlug(data.propertySlug,current.webPrivacy), estado: "disponible" as const, administrationOnly: false, ...(data.propertyId ? { id: data.propertyId } : {}) }
             : { id: data.propertyId }) }
         });
         if (!property) throw new ApiError("NOT_FOUND", "El recurso no existe.");
@@ -110,6 +135,8 @@ export async function createPublicLead(
           propertyId,
           assignedTo,
           canal: "web",
+          ...(info?{webOperation:info.operacion_id,webFingerprint:fingerprint,
+            webContext:{motivo:info.motivo,origen:info.origen,sucursal:branchName??null,propiedad:data.propertySlug??null,tasacion:info.tasacion??null}}:{}),
           nombre: data.nombre,
           email: data.email ?? null,
           telefono: data.telefono ?? null,
@@ -118,11 +145,11 @@ export async function createPublicLead(
       });
 
       await emitEvent(tx, "lead.created", leadPayload(lead));
-      return lead;
+      return {id:lead.id,created:true};
     }
   );
-
-  return { id: lead.id };
+  if(result.created && info)await countEvent(tenant.id,"formulario");
+  return { id: result.id };
 }
 
 const derivacionSelect = {

@@ -376,6 +376,10 @@ try {
   const otroVisitante=await (await fetch(webUrl+"/sesion",{method:"POST"})).json();
   const aislado=await (await fetch(webUrl+"/mensajes",{headers:{Authorization:"Bearer "+otroVisitante.token}})).json();
   assert.deepEqual(aislado.mensajes,[]);
+  // La ruta por slug no debe aceptar sesiones independientes ni sitios sin widget.
+  const managed=base+"/v1/public/sites/"+equipo.tenant.slug+"/chat";
+  const denied=await fetch(managed+"/mensajes",{headers:{Authorization:"Bearer "+otroVisitante.token}});
+  assert.equal(denied.status,404);
   assert.equal(salidas.length,salidasAntes);
   const ig=await adminDb().channelAccount.create({data:{tenantId,conectadaPor:equipo.admin.id,canal:"instagram",zernioProfileId:"test",zernioAccountId:"ig-"+ejecucion}});
   await entrada("ig-1","Además quiero comprar para inversión",ig,"hilo-ig");

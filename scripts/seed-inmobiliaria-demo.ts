@@ -1,3 +1,5 @@
+import { webPhotos, webRows } from "../prisma/demo-inmobiliaria/web-listings.js";
+import { prepararWeb } from "../prisma/demo-inmobiliaria/web.js";
 import assert from "node:assert/strict";
 import dotenv from "dotenv";
 import { config } from "../src/config.js";
@@ -41,6 +43,28 @@ async function properties(tx: Tx, base: Date, assets: Assets) {
       url: publicUrl(asset.key), esPortada: true, orden: 0 };
     await tx.propertyImage.upsert({ where: { id: row.id, tenantId, propertyId, storageKey: row.storageKey }, create: row, update: {} });
   }
+}
+
+async function catalog(tx:Tx,base:Date,assets:Assets) {
+  const photos=webPhotos(assets);
+  for (const property of webRows(base)) {
+    const propertyId=property.id!;
+    const internal={propertyId,tenantId,llaves:"oficina" as const,visitas:"Solicitar turno al vendedor."};
+    assert.deepEqual(faltantes({...property,datosInternos:internal}),[],property.slug);
+    await tx.property.upsert({where:{id:propertyId,tenantId,slug:property.slug},create:property,update:{}});
+    await tx.propertyDatosInternos.upsert({where:{propertyId,tenantId},create:internal,update:{}});
+    const existing=await tx.propertyImage.findMany({where:{tenantId,propertyId}});
+    const expected=photos.filter(p=>p.propertyId===propertyId);
+    if (existing.some(img=>!expected.some(p=>p.imageId===img.id && p.key===img.storageKey &&
+        p.orden===img.orden && img.esPortada===(p.orden===0)))) {
+      throw new Error("Se encontraron fotos personalizadas en "+property.slug+". Se conserva la galería.");
+    }
+    for(const {imageId,key,orden} of expected) {
+      await tx.propertyImage.upsert({where:{id:imageId,tenantId,propertyId,storageKey:key},update:{},
+        create:{id:imageId,tenantId,propertyId,storageKey:key,url:publicUrl(key),esPortada:orden===0,orden,createdAt:property.createdAt}});
+    }
+  }
+  await installAssets(photos);
 }
 
 async function rentals(tx: Tx, base: Date) {
@@ -192,9 +216,13 @@ try {
     await cargarCasosCRM(tx, base);
     await workspace(tx, base, assets);
     await installAssets(assets);
-    return date;
+    if (process.argv.includes("--web")) {
+      await catalog(tx,base,assets);
+      await prepararWeb(tx,process.argv.includes("--publicar-web"));
+    }
+    return {date, count:await tx.property.count({where:{tenantId}})};
   }, { timeout: 60_000, maxWait: 30_000 });
-  console.log("Mirador · base " + result + " · 5 usuarios, 8 propiedades con portada, 4 contratos, 24 consultas de CRM en 9 etapas, 20 tareas, 4 carpetas, 4 PDF y 3 publicaciones.");
+  console.log("Mirador · base " + result.date + " · 5 usuarios, " + result.count + " propiedades con portada, 4 contratos, 26 consultas de CRM en 9 etapas, 20 tareas, 4 carpetas, 4 PDF y 3 publicaciones.");
 } finally {
   await db.$disconnect();
 }

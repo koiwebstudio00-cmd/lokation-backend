@@ -256,6 +256,7 @@ enum LeadCanal {
   whatsapp
   instagram
   messenger
+  tiktok
   manual
 
   @@map("lead_canal")
@@ -300,6 +301,7 @@ enum LeadTomadoOrigen {
 }
 
 enum ConversacionCanal {
+  tiktok
   instagram
   whatsapp
   web
@@ -397,7 +399,33 @@ enum FeedbackEstado {
   @@map("feedback_estado")
 }
 
+model SiteRevision {
+  tenantId String   @map("tenant_id") @db.Uuid
+  version  Int
+  actorId  String   @map("actor_id") @db.Uuid
+  action   String
+  config   Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, version])
+  @@map("site_revisions")
+}
+
+// Proyección pública estable. Un borrador nunca se carga desde el contexto auth.
+model SitePublication {
+  tenantId String @id @map("tenant_id") @db.Uuid
+  version  Int
+  config   Json
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("site_publications")
+}
+
 model Tenant {
+  webPrivacy String @default("exacta") @map("web_privacy")
+  siteRevisions SiteRevision[]
+  sitePublication SitePublication?
   crmAutomatizaciones Boolean @default(true) @map("crm_automatizaciones")
   crmAvisos           Boolean @default(true) @map("crm_avisos")
   bandejaVersiones BandejaVersion[]
@@ -636,6 +664,11 @@ model User {
 }
 
 model Property {
+  webLocation String? @map("web_location")
+  webRef String @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid @map("web_ref")
+  webBranch String? @map("web_branch")
+  webRequirements String? @map("web_requirements")
+  webCenter String? @map("web_center")
   teamTasks TeamTask[]
   fic_relations fic_relations[]
   captations    Captation[]
@@ -1261,6 +1294,10 @@ model LeadReasignacion {
 }
 
 model Lead {
+  webContext Json? @map("web_context")
+  webOperation String? @db.Uuid @map("web_operation")
+  webFingerprint String? @map("web_fingerprint")
+  @@unique([tenantId, webOperation])
   tareas TareaConsulta[]
   edicionesFicha LeadFichaEdicion[]
   reasignaciones LeadReasignacion[]
@@ -2216,6 +2253,7 @@ model VaultActivity {
 }
 
 model Captation {
+  webLeadId String? @unique @db.Uuid @map("web_lead_id")
   id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId      String        @map("tenant_id") @db.Uuid
   createdById   String        @map("created_by_id") @db.Uuid
@@ -2527,6 +2565,7 @@ model MartinaTurno {
 }
 
 model MartinaVisitante {
+  contexto Json?
   hash String @id
   tenantId String @db.Uuid @map("tenant_id")
   cuentaId String @db.Uuid @map("cuenta_id")

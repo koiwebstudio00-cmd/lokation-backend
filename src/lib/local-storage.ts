@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import express from "express";
+import sharp from "sharp";
 import { config, jwtSecret } from "../config.js";
 
 // Sólo las claves generadas por el backend; nunca rutas proporcionadas libremente.
@@ -21,6 +22,7 @@ export function localUploadUrl(key: string) {
 }
 export async function deleteLocalObjects(keys: string[]) {
   for (const key of keys) {
+    thumbnails.delete(key);
     await unlink(localPath(key)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
@@ -39,6 +41,19 @@ function imageType(data: Buffer): string | null {
   if (data.length >= 3 && data[0] === 255 && data[1] === 216 && data[2] === 255) return "image/jpeg";
   return null;
 }
+// Claves de subida inmutables. Acotar la memoria y reutilizar variantes solicitadas en paralelo.
+const thumbnails = new Map<string,Promise<Buffer>>();
+function thumbnail(key:string, bytes:Buffer) {
+  const hit = thumbnails.get(key);
+  if (hit) return hit;
+  const output = sharp(bytes,{limitInputPixels:40_000_000}).rotate()
+    .resize(720,540,{fit:"inside",withoutEnlargement:true}).webp({quality:78}).toBuffer();
+  if (thumbnails.size >= 64) thumbnails.delete(thumbnails.keys().next().value!);
+  thumbnails.set(key,output);
+  output.catch(()=>thumbnails.delete(key));
+  return output;
+}
+
 export function localStorageRouter() {
   const router = express.Router();
   router.put("/upload", (req, res, next) => {
@@ -72,7 +87,12 @@ export function localStorageRouter() {
     const key = Array.isArray(req.params.key) ? req.params.key.join("/") : req.params.key;
     if (!key || !keyPattern.test(key)) { res.sendStatus(404); return; }
     try {
-      const data = await readFile(localPath(key));
+      let data: Buffer = await readFile(localPath(key));
+      if (req.query.vista === "tarjeta" && !key.includes("/feedback/")) {
+        if (!imageType(data)) { res.sendStatus(415); return; }
+        try { data = await thumbnail(key,data); }
+        catch { res.sendStatus(415); return; }
+      }
       res.set({ "Content-Type": imageType(data) ?? "application/octet-stream",
         "Cache-Control": "public, max-age=3600", "Cross-Origin-Resource-Policy": "cross-origin" });
       res.send(data);

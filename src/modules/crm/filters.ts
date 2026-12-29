@@ -5,7 +5,7 @@ export interface LeadFilters {
   etapa?: LeadEtapa;
   temperatura?: LeadTemperatura | "sin_evaluar";
   estado?: "nueva" | "en_contacto" | "ganada" | "perdida";
-  canal?: "web" | "whatsapp" | "instagram" | "messenger" | "manual";
+  canal?: "web" | "whatsapp" | "instagram" | "messenger" | "tiktok" | "manual";
   clasificacion?: "potencial" | "fantasma";
   assignedTo?: string;
   propertyId?: string;

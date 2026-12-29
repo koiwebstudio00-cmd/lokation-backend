@@ -17,7 +17,24 @@ const fields = z.object({
  amenities:text(1000),services:text(1000),term:text(120),adjustment:text(200),deposit:text(200),guarantees:text(500),availability:text(300),keys:text(200),visits:text(500),notes:text(3000),
  publication:z.enum(['pendiente','autorizada','no_publicar']).default('pendiente') }).strict()
 }).strict();
+import {valuation} from "../public-site/inquiry.js";
 const idParam=z.string().uuid();
+captationRoutes.post("/captations/from-lead/:id",async(req,res)=>{
+ const webLeadId=idParam.parse(req.params.id),auth=req.auth!,tenantId=auth.tenantId!;
+ z.object({revisada:z.literal(true)}).strict().parse(req.body);
+ const item=await runWithContext(auth,async tx=>{
+   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${webLeadId},0))`;
+   const lead=await tx.lead.findFirst({where:{id:webLeadId,tenantId,canal:"web",...(auth.rol==="agente"?{assignedTo:auth.userId}:{})}});
+   if(!lead)throw new ApiError("NOT_FOUND","La consulta no existe.");
+   const previous=await tx.captation.findFirst({where:{tenantId,webLeadId},select:{id:true}});
+   if(previous)return previous;
+   const {tasacion:v}=z.object({motivo:z.literal("tasacion"),tasacion:valuation}).parse(lead.webContext);
+   const data=fields.parse({address:v.direccion,city:v.ciudad,type:v.tipo,operation:v.operacion,
+     title:("Tasación · "+v.direccion).slice(0,160),status:"en_revision",details:{totalArea:v.superficie,currency:"ARS"}});
+   return tx.captation.create({data:{...data,webLeadId,tenantId,createdById:auth.userId,assignedToId:lead.assignedTo??auth.userId},select:{id:true}});
+ });
+ res.json({item});
+});
 async function enrich(tx:Tx, rows:Awaited<ReturnType<Tx['captation']['findMany']>>, admin:boolean) {
  const ids=[...new Set(rows.map(x=>x.assignedToId))];
  const users=await tx.user.findMany({where:{id:{in:ids}},select:{id:true,nombre:true}});

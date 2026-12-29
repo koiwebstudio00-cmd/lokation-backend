@@ -61,6 +61,90 @@
 
 *(Dominios/subdominios custom: fuera de alcance por ahora.)*
 
+### Sitio gestionado · revisiones e identidad
+
+Solo un admin de la propia inmobiliaria puede usar estas rutas privadas. Las escrituras usan la misma protección CSRF del panel. La inmobiliaria y el actor se obtienen de la sesión.
+
+| Método y ruta | Contrato |
+| --- | --- |
+| `GET /v1/tenants/current/site` | Responde `{ version, config, publicada, history }`. `version` identifica el último borrador. `publicada` indica la versión visible, incluido el valor 0 para una web anterior, o `null` si está retirada. `history` lista las últimas veinte operaciones con versión, acción y fecha. La respuesta es privada y sin caché. |
+| `PUT /v1/tenants/current/site` | Acepta `{ version, accion, config }` para `guardar` o `publicar`, `{ version, accion: "perfil", perfil }`, `{ version, accion: "retirar" }` o `{ version, accion: "restaurar", origen }`. Devuelve `{ version }`. Cada operación crea una revisión. Restaurar copia a un borrador. Publicar reemplaza la proyección visible en la misma transacción. |
+| `PATCH /v1/tenants/current` | Sigue gestionando la organización, `website_mode` y la configuración de la web propia. Una vez migrado el sitio gestionado, intentar publicarlo o editarlo por el contrato anterior devuelve 409. Cambiar a `custom` mantiene la web ya publicada. |
+
+`config` es una instantánea completa, validada por `src/modules/public-site/versions.ts`. El esquema 1 contiene nombre público, descripción, lema, ciudad, dirección, teléfono, email, URLs HTTP(S) de logo, logo claro, ícono y portada, color hexadecimal, `tipografia` (geometrica o inter), `plantilla` (actual o clasica), `contacto` (formulario, telefono o email) y `mostrar_nosotros`. Los campos opcionales omitidos toman valores por defecto. El borrador admite descripción incompleta. Publicar requiere al menos 30 caracteres y un dato válido para la acción elegida. Una versión desactualizada responde 409, una revisión de origen ajena o inexistente responde 404 y una configuración inválida responde 400.
+
+### Secciones de inicio
+
+En el esquema 1, `config.inicio` es una lista ordenada con seis claves únicas. El editor recibe las seis, incluidas las ocultas. La lectura pública y la descarga solo incluyen las visibles y no exponen la imagen de portada cuando está oculta. Los sitios anteriores reciben valores iniciales al leer. En escrituras anteriores sin `inicio` se conserva el contenido y se respeta `mostrar_nosotros`. Si llega la lista se deriva ese indicador de la sección correspondiente.
+
+Cada elemento admite `clave`, `visible` (por defecto verdadero), `titulo` de hasta 100 caracteres y `bajada` de hasta 240. El orden inicial y los campos adicionales son los siguientes.
+
+| Clave | Campos específicos |
+| --- | --- |
+| `portada` | `imagen_movil_url`, `encuadre` (left, center, right, top o bottom) y `oscurecimiento` entre 35 y 85. En escritorio se usa `imagen_portada_url` de la identidad. |
+| `destacadas` | La portada muestra hasta cuatro tarjetas. Respeta las destacadas y completa los lugares libres priorizando las publicaciones con foto pública. Dentro de cada grupo se ordena por fecha descendente. |
+| `nosotros` | `historia`, `matricula`, `desde` (año o null), `equipo`, `valores` e `imagen_url`. |
+| `servicios` | De uno a seis `items` con `titulo`, `descripcion`, `icono` (casa, llave, mensaje, edificio, tasacion o administracion) y `destino` (venta, alquiler, consulta, tasacion o administracion). |
+| `tasaciones` | Usa el formulario con mensaje inicial de tasación o el contacto directo cuando el formulario está oculto. |
+| `contacto` | `horarios` y hasta seis `sucursales` con `nombre` y `direccion` obligatorios y `horarios` opcional. |
+
+Para publicar se necesita una sección visible independiente del inventario. Si se oculta Contacto debe haber una acción directa válida de email o teléfono. Incumplir estas condiciones devuelve 409. Los botones se construyen con destinos internos y valores enumerados.
+
+Ejemplo de primera escritura en un sitio nuevo con versión 0
+
+```json
+{
+  "version": 0,
+  "accion": "guardar",
+  "config": {
+    "esquema": 1,
+    "nombre": "Mirador Inmobiliaria",
+    "descripcion": "Propiedades seleccionadas en Tucumán y Yerba Buena.",
+    "color_primario": "#185148",
+    "plantilla": "actual"
+  }
+}
+```
+
+Para administración, `GET /v1/tenants/current/site?vista=perfil` devuelve `config`, `version`, `publicada` y las vistas previas `images.logo` e `images.cover`. Los archivos del borrador se incluyen como datos WebP para que la web pública siga sin exponerlos.
+
+La acción `perfil` guarda una revisión privada del perfil público. El formulario envía `nombre` (obligatorio), `descripcion`, `telefono`, `email`, `whatsapp`, `direccion`, `ciudad`, `logo_url` e `imagen_portada_url`. El servidor genera `logo_alt` con el nombre y `portada_alt` con el nombre y la ciudad, si está disponible. Al cambiar o quitar el logo principal, se descarta la variante anterior para fondos oscuros. Se conservan la modalidad web y los demás ajustes omitidos, incluidos los horarios y las imágenes de portada móvil y equipo.
+
+Para publicar, enviar de nuevo la configuración completa con `accion` igual a `publicar` y la versión obtenida al guardar. Conservar `version` y recargar ante conflicto. Retirar mantiene el historial y el último borrador.
+
+`GET /v1/public/sites/:slug` y su `/export` entregan la identidad publicada con `slug` y campos explícitos. Nunca entregan borrador, historial, actor ni configuración privada. El catálogo `/properties`, la ficha `/properties/:propertySlug` y la descarga pública siguen disponibles solo para sitios activos y publicados. La exportación con clave `/v1/export/site` mantiene la identidad de la organización y restringe `configSitio` a sus datos de integración y presentación.
+
+### Ficha, editor y contacto gestionados
+
+- `GET /v1/public/sites/:slug/properties/:propertySlug` devuelve `property` con disponibilidad, superficies, cochera, distribución, comodidades y servicios. Solo si admite alquiler incluye condiciones, garantía estructurada y `webRequirements`. No se proyectan requisitos internos, instrucciones, notas ni titulares.
+- Las altas y ediciones de propiedades admiten `webLocation`, `webCenter`, `webRequirements` y `webBranch`. Los valores nulos quitan una selección. La ubicación predeterminada del sitio es `exacta` por compatibilidad. `aproximada` publica zona y ciudad con un centro de zona opcional en formato `lat,lng`. `oculta` omite los tres. Los dos modos restringidos usan `ref-<uuid>` y suprimen imágenes, dirección, coordenadas reales, Maps y texto libre antes de publicar. Los filtros solo usan campos visibles. La exportación autenticada tiene un contrato independiente.
+- En configuración de sitio, `ubicacion`, `mapas`, `martina`, `saludo`, `whatsapp`, `logo_alt`, `portada_alt`, `seo_titulo` y `seo_descripcion` son opcionales. Las sucursales admiten `clave` estable, `principal`, `zona`, `telefono`, `whatsapp`, `email` y `enlace`. El contacto usa la sucursal del inmueble, luego principal y finalmente general. El campo WhatsApp requiere un número internacional, sin espacios. No se deriva del teléfono.
+- `POST /v1/tenants/current/site/media` requiere admin y CSRF. Recibe `{data}` en base64 sin prefijo, hasta 900.000 caracteres. JPEG, PNG y WebP estáticos de 24 px por lado a 12 MP se normalizan a WebP sin metadatos. La URL `/v1/public/sites/:slug/media/:id` responde 404 hasta que una sección visible la referencia en una publicación vigente. Al subir se eliminan medios del mismo sitio sin revisión después de 48 horas. El historial conserva sus archivos.
+- `GET /v1/tenants/current/site/preview?version=N` requiere la sesión de administración vigente y devuelve la revisión actual, destacados, medios privados integrados y `expires` a cinco minutos. Responde 409 ante cambios concurrentes. `GET /v1/tenants/current/site` también informa capacidades, revisiones y totales agregados de los últimos 30 días.
+- `POST /v1/public/:tenant_slug/leads` mantiene los clientes externos. Los formularios gestionados agregan `contexto` con `operacion_id` UUID, `motivo` (compra, alquiler, venta, tasacion, administracion, visita u otros), `origen` (inicio, ficha, tasaciones o servicios), `sucursal` opcional y, para tasación, `tasacion` con operación, tipo, dirección, ciudad y superficie numérica positiva. Una ficha requiere `property_slug` vigente. Exige nombre, mensaje y teléfono o correo. Se valida publicación y sucursal. La asignación corresponde al responsable o al turno comercial. Igual identificador y contenido devuelven el mismo lead sin repetir avisos. Reutilizar el identificador con otros datos devuelve 409.
+- `POST /v1/captations/from-lead/:id` con `{"revisada":true}` crea o recupera la captación en revisión para el administrador o el vendedor asignado. Conserva el vínculo con la consulta y deja publicación pendiente, sin propietario ni inmueble nuevos.
+- `POST /v1/public/sites/:slug/chat/sesion` y `GET/POST /v1/public/sites/:slug/chat/mensajes` conservan el contrato incremental del chat independiente. Las sesiones son independientes por superficie. Para enviar se admite `contexto` con `propiedad`, `op`, `tipo`, `moneda`, `dormitorios` y `max`. El contexto de pantalla solo orienta la lectura del turno.
+- `POST /v1/public/sites/:slug/eventos` admite únicamente `evento` con `ficha`, `whatsapp`, `sin_resultados` o `error`. Los eventos `formulario`, `chat` y `derivacion` se cuentan en servidor. Los conteos de navegador son orientativos y no acreditan una consulta recibida.
+
+### Catálogo paginado del sitio gestionado
+
+`GET /v1/public/sites/:slug/catalogo` requiere una inmobiliaria activa con sitio publicado. Aplica el contexto público de RLS y devuelve solo propiedades disponibles y comerciales. Responde 404 para una web retirada o suspendida. La búsqueda es pública y sin caché.
+
+| Parámetros opcionales | Interpretación |
+| --- | --- |
+| `q`, `ciudad`, `zona` | Hasta 120 caracteres. Texto libre literal sobre título, ciudad, zona y dirección. Ciudad y zona exactas, combinables para distinguir barrios homónimos. |
+| `op`, `tipo` | Venta o alquiler en minúsculas. Ambos incluyen las publicaciones de operación doble. Tipos de `TIPOS_FILTRO`. El alias `monoambiente` busca departamentos con cero dormitorios y registros históricos equivalentes. |
+| `moneda`, `min`, `max` | ARS o USD. Los extremos son inclusivos y requieren moneda. En una operación doble se usa el alquiler con `op=alquiler` y el precio de venta en los demás casos. No hay conversión. |
+| `dormitorios`, `banios`, `cochera` | Mínimos para dormitorios y baños. La selección explícita de monoambiente tiene prioridad sobre dormitorios. Cochera usa los valores de `COCHERA`. |
+| `sup_min`, `sup_max`, `cubierta_min`, `cubierta_max` | Rangos inclusivos en metros cuadrados para superficie total y cubierta. |
+| `mascotas`, `amoblado`, `disponibilidad` | Valores estructurados de `src/lib/property-opciones.ts`. Las opciones utilizables se incluyen en la respuesta. |
+| `sort` | `featured` por defecto, `recent`, `price-asc` o `price-desc`. Orden de precio agrupado por moneda, faltantes al final de su grupo. Desempate por identificador interno. |
+| `pagina`, `vista` | Desde 1, acotada a la última página. 12 tarjetas por página, 4 para `vista=inicio`. La búsqueda vacía devuelve la página 1 sin tarjetas. |
+
+El cuerpo incluye `data`, `total`, `pagina`, `tamano`, `paginas` y `opciones`. Las opciones describen el inventario visible completo de esa inmobiliaria. Incluyen pares de ciudad y zona, combinaciones de operación y tipo, monedas, máximos de habitaciones y disponibilidad de cada filtro. Los valores vacíos se ignoran. Un rango invertido, una página inválida o un filtro enumerado desconocido devuelve 400.
+
+Cada tarjeta proyecta slug, título, operación, tipo, precios, monedas, ciudad, zona, ambientes, dormitorios, baños, superficies, destacada, expensas de alquiler y hasta tres imágenes con la portada primero. No incluye descripción, dirección, coordenadas, IDs internos, notas ni claves de almacenamiento independientes. El parámetro `vista=tarjeta` de las imágenes locales entrega una miniatura WebP. Las rutas anteriores de listado, ficha, descarga y exportación con clave mantienen sus contratos.
+
 ## 5. Usuarios y equipo
 
 | Método | Ruta | Rol | Descripción |
@@ -93,6 +177,7 @@ Un borrador no lo ven el sitio, el export, el agente de IA ni el portal (RLS), y
 **Campos editables** (alta y PATCH): descripción, dirección, `zona`, `ciudad`, `punto_referencia`, ambientes, `dormitorios` (0 = Monoambiente), baños, superficies, `notas`, `requisitos`, mapa `lat/lng/link_maps`; alquiler `destino`, `plazo_contrato` (+ `a_convenir`), `plazo_otro`, `ajuste` (+ `semestral`, `anual`), `ajuste_otro`, `indice_ajuste` (+ `casa_propia`, `otro`, `a_convenir`), `indice_otro`, `indice_fijo_pct`, `expensas`, `mascotas` (+ `a_convenir`), `amoblado` (+ `semiamoblado`), `precio_alquiler`, `moneda_alquiler`; formulario único `cochera`, `cochera_cubierta`, `ambientes_lista`, `medidas_lote`, `comodidades`, `servicios` (listas de etiquetas cerradas), `acepta_ninos`, `garantia`, `deposito`, `deposito_detalle`, `disponibilidad`, `disponible_desde` (`AAAA-MM-DD`).
 
 - **Límite:** cada inmobiliaria tiene el máximo de propiedades de su plan (80 en el inicial) o uno propio. `limite: null` es sin límite. Cuenta todo el inventario, también borradores, privadas y las de Alquileres. Al llegar, las altas (`POST /properties`, `POST /rental-properties` y `POST /rental-contracts` con `nueva_propiedad`) responden `422 LIMIT_EXCEEDED`; editar y eliminar siguen funcionando.
+- **`linkPublico`:** el listado, `mine` y el detalle traen la dirección de la ficha en la web, o `null` si un visitante no la puede abrir (web sin publicar, propiedad no disponible, privada o administrativa). Con la ubicación restringida usa la referencia y no el slug.
 - **Tipos:** `departamento, casa, duplex, quinta, local_comercial, oficina, galpon, estacionamiento, terreno, otro`. `monoambiente` ya no es un tipo: si llega se guarda como departamento con 0 dormitorios.
 - **`user_id` (responsable):** solo admin puede mandar otro usuario, y tiene que ser un admin o agente activo del tenant (`400` si no; `403` si lo intenta un agente).
 - **`datos_internos`:** `{ llaves, visitas, garantia_detalle }`. Se guardan en `property_datos_internos`; nunca salen por el export, el sitio, el agente, el portal, los webhooks ni a `community`.
@@ -141,6 +226,8 @@ Rutas bajo `/v1`, con sesión de admin o agente y CSRF para escrituras. Las colu
 | POST | `/leads/:id/close` | Ganada exige `operacion` venta o alquiler. Perdida exige `motivo` entre no_califica, sin_respuesta, sin_interes, presupuesto, eligio_otra u otro. Admite `nota` de hasta 1000 caracteres. El par opcional `version` y `operacion_id` activa el control de escritura y repetición. Sin ambos conserva el contrato anterior y devuelve el lead completo. |
 
 La versión humana empieza en cero y aumenta por consulta. Sin `busqueda_id` se edita la consulta o su búsqueda principal. Para búsquedas adicionales se admiten operación, tipo, zonas, ciudad, dormitorios, moneda, importes, requisitos y preferencias. La temperatura de la conversación admite `fria`, `tibia`, `caliente` o null para dejarla sin evaluar. Liberar restaura la última fuente disponible, incluso cuando el interesado retiró el criterio. El registro de un avance no cambia de etapa hasta que el vendedor confirma el movimiento por separado.
+
+**Conversaciones sociales.** `GET /v1/leads/:id/hilo` incluye `conversacion.resumen` cuando hay un hilo visible. El valor es `null` o un objeto con `estado`, `detalles`, `siguiente` y `fecha`. Se proyecta el resumen guardado sin invocar a Martina. Listado, Pipeline y analíticas admiten el filtro `canal=tiktok`. TikTok permite consultar conversaciones de demostración sin cuenta conectada y con `salida_activa=false`.
 
 **Paginación y reversión.** Los cursores de Pipeline y actividad pertenecen a la inmobiliaria, usuario y rol que los obtuvieron. Pipeline también comprueba columna y filtros. Actividad comprueba la consulta. Ante `VALIDATION_ERROR` por cursor inválido, volver a pedir la primera página. Cada lectura verifica los permisos actuales.
 
@@ -419,7 +506,7 @@ Cada resultado agrega `precio_consulta`, `moneda_consulta` y `diferencias`. `met
 
 ### Propiedades que ya no se ofrecen
 
-`ver_propiedad`, `identify` y `similares` devuelven de una reservada, vendida, alquilada o próxima solo `{ id, titulo, estado, disponible: false }`: sin precio, dirección, fotos ni enlace.
+`ver_propiedad`, `identify` y `similares` devuelven de una reservada, vendida, alquilada o próxima solo `{ id, titulo, estado, disponible: false }`: sin precio, dirección, fotos ni enlace. El título respeta la privacidad de ubicación.
 
 ### Identificar una referencia
 
@@ -459,7 +546,7 @@ La lectura la hace `agent-ia` por `POST /adjunto` y reemplaza una única vez el 
 
 ### Datos de la propiedad para Martina
 
-`GET /agent/properties`, `/identify`, `/:idOrSlug` y `/similares` incluyen `garantia`, `deposito`, `deposito_detalle`, `acepta_ninos`, `disponibilidad`, `disponible_desde`, `cochera`, `cochera_cubierta`, `ambientes_lista`, `comodidades`, `servicios`, `medidas_lote`, `punto_referencia` e `indice_otro`. El detalle interno de la garantía no sale. Los filtros de zona y `q` también miran `punto_referencia`.
+`GET /agent/properties`, `/identify`, `/:idOrSlug` y `/similares` incluyen `garantia`, `deposito`, `deposito_detalle`, `acepta_ninos`, `disponibilidad`, `disponible_desde`, `cochera`, `cochera_cubierta`, `ambientes_lista`, `comodidades`, `servicios`, `medidas_lote`, `punto_referencia` e `indice_otro`. Son los mismos campos públicos de la web y respetan la privacidad de ubicación. El detalle interno de la garantía no sale. Los filtros de zona y `q` también miran `punto_referencia` cuando la ubicación es exacta.
 
 ### Seguimientos
 

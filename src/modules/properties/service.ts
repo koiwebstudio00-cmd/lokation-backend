@@ -26,6 +26,7 @@ import type {
 } from "../../lib/property-opciones.js";
 import { ETIQUETAS, faltantes, faltantesQueBloquean } from "./completitud.js";
 import { cupoPropiedades, reservarCupo } from "./cupo.js";
+import { enlacePublico, sitioSelect } from "../public-site/enlace.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
 const ctxOf = (a: AccessClaims) => ({
@@ -110,6 +111,11 @@ function conFaltantesListado<T extends Parameters<typeof faltantes>[0] & { datos
   return { ...rest, faltantes: faltantesPara(auth, p) };
 }
 
+/** Datos de la web de la inmobiliaria, para armar el enlace de cada ficha. */
+function sitioDe(tx: Tx, auth: AccessClaims) {
+  return tx.tenant.findUnique({ where: { id: auth.tenantId! }, select: sitioSelect });
+}
+
 /** Propiedades cargadas y límite de la inmobiliaria. */
 export async function propertyQuota(auth: AccessClaims) {
   return runWithContext(ctxOf(auth), cupoPropiedades);
@@ -118,6 +124,7 @@ export async function propertyQuota(auth: AccessClaims) {
 export async function listProperties(auth: AccessClaims, f: PropertyFilters) {
   return runWithContext(ctxOf(auth), async (tx) => {
     const where = whereFrom(f);
+    const sitio = await sitioDe(tx, auth);
     const [data, total] = await Promise.all([
       tx.property.findMany({
         where,
@@ -129,25 +136,30 @@ export async function listProperties(auth: AccessClaims, f: PropertyFilters) {
       tx.property.count({ where })
     ]);
     return {
-      data: data.map((p) => conFaltantesListado(auth, p)),
+      data: data.map((p) => ({ ...conFaltantesListado(auth, p), linkPublico: enlacePublico(sitio, p) })),
       meta: { page: f.page, limit: f.limit, total }
     };
   });
 }
 
+import {publicBrand} from "../public-site/versions.js";
 export async function propertyLocations(auth: AccessClaims) {
+  const site=await runWithContext({rol:"auth",tenantId:auth.tenantId},tx=>tx.tenant.findFirst({
+    where:{id:auth.tenantId!,sitePublished:true,estado:"activo"},include:{sitePublication:true}}));
+  const branches=site?publicBrand(site).inicio.find(s=>s.clave==="contacto")?.sucursales.map(({clave,nombre})=>({clave,nombre})):undefined;
   return runWithContext(ctxOf(auth), async (tx) => {
     const [zones, cities] = await Promise.all([
       tx.property.groupBy({ by: ["zona"], where: { zona: { not: null } }, orderBy: { zona: "asc" }, take: 200 }),
       tx.property.groupBy({ by: ["ciudad"], where: { ciudad: { not: null } }, orderBy: { ciudad: "asc" }, take: 200 })
     ]);
-    return { zonas: zones.map(p => p.zona!).filter(v => v.trim()), ciudades: cities.map(p => p.ciudad!).filter(v => v.trim()) };
+    return { ...(branches?.length?{branches}:{}),zonas: zones.map(p => p.zona!).filter(v => v.trim()), ciudades: cities.map(p => p.ciudad!).filter(v => v.trim()) };
   });
 }
 
 export async function myProperties(auth: AccessClaims, f: PropertyFilters) {
   return runWithContext(ctxOf(auth), async (tx) => {
     const where = { ...whereFrom(f), userId: auth.userId };
+    const sitio = await sitioDe(tx, auth);
     const [data, total, porEstado] = await Promise.all([
       tx.property.findMany({
         where,
@@ -170,7 +182,7 @@ export async function myProperties(auth: AccessClaims, f: PropertyFilters) {
       ])
     );
     return {
-      data: data.map((p) => conFaltantesListado(auth, p)),
+      data: data.map((p) => ({ ...conFaltantesListado(auth, p), linkPublico: enlacePublico(sitio, p) })),
       meta: { page: f.page, limit: f.limit, total },
       contadores
     };
@@ -333,7 +345,11 @@ export async function getProperty(auth: AccessClaims, id: string) {
     });
     if (!property) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     const datosInternos = "datosInternos" in property ? property.datosInternos : null;
-    return { ...property, faltantes: faltantesPara(auth, { ...property, datosInternos }) };
+    return {
+      ...property,
+      faltantes: faltantesPara(auth, { ...property, datosInternos }),
+      linkPublico: enlacePublico(await sitioDe(tx, auth), property)
+    };
   });
 }
 
@@ -360,6 +376,10 @@ export interface PropertyUpdate {
   supTotal?: number | null;
   notas?: string | null;
   requisitos?: string | null;
+  webLocation?:string|null;
+  webCenter?:string|null;
+  webBranch?:string|null;
+  webRequirements?:string|null;
   linkMaps?: string | null;
   // Campos de alquiler (todos nullable).
   destino?: Destino | null;

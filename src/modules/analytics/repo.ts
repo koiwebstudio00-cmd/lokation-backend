@@ -5,7 +5,7 @@ export interface AnalyticsFilters {
   from: string;
   to: string;
   timezone: string;
-  canal?: "web" | "whatsapp" | "instagram" | "messenger" | "manual";
+  canal?: "web" | "whatsapp" | "instagram" | "messenger" | "tiktok" | "manual";
   sellerId?: string;
   operacion?: "venta" | "alquiler" | "ambos";
   tipo?:

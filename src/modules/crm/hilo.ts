@@ -4,6 +4,7 @@ import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
+import { resumenSchema } from "../agent/resumen.js";
 import { CONVERSATION_SELECT } from "../agent/repo.js";
 import { ediciones, temperatura } from "../agent/ficha-valores.js";
 import { VENTANA_MS } from "../agent/respuestas-vendedor.js";
@@ -106,14 +107,23 @@ export function hiloConsulta(auth: AccessClaims, leadId: string, p: { cursor?: s
     if (chat) {
       const { id, estado, canal, bot_activo, perfil, vendedor_id, asignacion_id } = conversacionPayload(chat);
       perfil.temperatura = temperatura(await ediciones(tx,tenantId,[leadId]),chat);
-      const conectado = !!chat.channelAccountId && !!chat.providerConversationId;
+      const canalConectado = canal !== "tiktok" && !!chat.channelAccountId;
+      const conectado = canalConectado && !!chat.providerConversationId;
       const [cuenta] = conectado
         ? await tx.$queryRaw<{ activa: boolean }[]>`SELECT crm_canal_activo(${id}::uuid) AS activa` : [];
+      // El panel solo necesita el resumen comercial del hilo visible.
+      const brief = resumenSchema.safeParse(chat.resumen).data;
       conversacion = { id, estado, canal, bot_activo, perfil, vendedor_id, asignacion_id,
+        resumen: brief ? {
+          estado: brief.estado_conversacion ?? null,
+          detalles: brief.detalles_importantes ?? [],
+          siguiente: brief.proximo_paso_sugerido ?? null,
+          fecha: chat.resumenAt
+        } : null,
         martina_habilitada: chat.tenant.agentEnabled,
         // WhatsApp deja escribir libremente hasta 24 horas después del último mensaje de la persona.
         ventana_abierta: canal !== "whatsapp" || !chat.lastLeadMessageAt || Date.now() - chat.lastLeadMessageAt.getTime() < VENTANA_MS,
-        canal_conectado: !!chat.channelAccountId, salida_activa: cuenta?.activa ?? false };
+        canal_conectado: canalConectado, salida_activa: cuenta?.activa ?? false };
     }
     return { ambito, conversacion, siguiente, data: filas.slice(0, p.limit).reverse() };
   }, { isolationLevel: "RepeatableRead" });

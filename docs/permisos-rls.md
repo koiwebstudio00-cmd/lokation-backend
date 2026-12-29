@@ -27,6 +27,15 @@ create function is_super_admin() returns boolean language sql stable
 
 La API se conecta como rol `app_rt` (**sin** `BYPASSRLS`, sin `OWNER` de tablas). Requests públicos corren con contexto parcial: solo `app.tenant_id` y `app.rol = 'public'`. El tenant se resuelve según el caso: formulario web → `tenant_slug` en la URL; módulo export → API key (la key identifica al tenant).
 
+### Web gestionada
+
+`site_assets` admite lectura y escritura de administración con el tenant actual. La lectura pública usa el contexto interno tras resolver sitio activo, publicación y referencia visible. `site_metrics` guarda únicamente día, inmobiliaria, evento y total. El historial de revisiones no se entrega a vendedores, otras inmobiliarias ni visitantes. La vista `martina_coincidencias` aplica la política de ubicación también a las alertas por búsqueda. Los visitantes se separan por cuenta, tenant, hilo y vencimiento. El agente lee el contexto de pantalla del visitante para el turno y el worker lo actualiza al aceptar un mensaje nuevo.
+
+
+La migración `20261220020000_site_revisions` restringe `site_revisions` al admin de la inmobiliaria. Cada alta de revisión exige el actor de sesión. La aplicación no edita ni elimina el historial. `site_publications` mantiene la instantánea publicada. El contexto interno `auth` solo puede leer la proyección de sitios publicados y activos, sin acceso al borrador. La lectura por slug valida el tenant antes de usar el rol `public` para el inventario.
+
+En la misma transacción de lectura del inventario web se fija `app.public_site=1`. La política restrictiva de propiedades exige estado disponible e inventario comercial, además del aislamiento existente por inmobiliaria. La exportación autenticada por clave conserva sus reglas y no establece ese indicador.
+
 ## 2. Roles
 
 | Rol | Ámbito | Descripción |

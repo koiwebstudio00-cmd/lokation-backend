@@ -23,7 +23,8 @@ import * as followups from "./followup.repo.js";
 import { fichaFuente, fichaVigente, resumenConFicha } from "./ficha.js";
 import { ajustes, ediciones } from "./ficha-valores.js";
 import { reaccionesDelLead, resumenDeReacciones } from "./reacciones.js";
-import { baseSitio, compartidasDelLead } from "./propiedades-compartidas.js";
+import {countEvent} from "../public-site/metrics.js";
+import { slugDelEnlace,baseSitio, compartidasDelLead } from "./propiedades-compartidas.js";
 
 const agentCtx = (tenantId: string) => ({ rol: "agent" as const, tenantId });
 
@@ -245,16 +246,18 @@ export async function identificarPropiedad(tenantId: string, reference: string, 
   return runWithContext(agentCtx(tenantId), async (tx) => {
     const base = baseSitio(await repo.findTenantSitio(tx, tenantId));
     let key = reference;
-    let direct = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(key) || /^(venta|alquiler|ambos)-[a-z0-9-]+$/.test(key);
+    let direct = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(key) || /^(venta|alquiler|ambos|ref)-[a-z0-9-]+$/.test(key);
     if (/^https?:\/\//i.test(reference)) {
       const missing = { resultado: "no_identificada", propiedad: null, candidatos: [], total: 0 };
       try {
         const url = new URL(reference);
         if (url.hostname.replace(/^www\./, "") !== new URL(base).hostname.replace(/^www\./, ""))
           return { ...missing, motivo: "El enlace es externo; se necesita dirección u otra referencia. No se abrió la URL." };
-        const match = url.pathname.match(/^\/propiedades\/([^/]+)\/?$/);
-        if (!match) return missing;
-        key = decodeURIComponent(match[1]!);
+        const site=new URL(base);
+        if(site.pathname==="/"&&url.hostname!==site.hostname)url.hostname=site.hostname;
+        const slug=slugDelEnlace(url.href,site);
+        if(!slug)return missing;
+        key=slug;
         direct = true;
       } catch { return missing; }
     }
@@ -623,7 +626,12 @@ export async function contextoDelModelo(tenantId: string, conversationId: string
       ediciones(tx, tenantId, [conv.leadId]),
       tx.tenant.findUnique({ where: { id: tenantId }, select: { nombre: true } })
     ]);
+    const visitor=conv.canal==="web" && conv.channelAccountId && conv.providerConversationId && /^[0-9a-f-]{36}$/i.test(conv.providerConversationId)
+      ?await tx.martinaVisitante.findFirst({where:{tenantId,cuentaId:conv.channelAccountId,hilo:conv.providerConversationId,venceAt:{gt:new Date()}},select:{contexto:true}}):null;
+    const view=visitor?.contexto as {propiedad?:string}|null;
+    const current=view?.propiedad?await repo.findPropertyByIdOrSlug(tx,view.propiedad):null;
     return {
+      contexto_web:view?{...view,propiedad:current?.estado==="disponible"?current.slug:null,retirada:Boolean(view.propiedad&&!current)}:null,
       conversation: conversacionPayload(conv),
       busquedas: await tx.$queryRaw`SELECT nombre,activa,criterios,principal FROM martina_busquedas WHERE lead_id=${conv.leadId}::uuid ORDER BY creada_at,id LIMIT 50`,
       configuracion_inicial:conv.martinaConfigInicial, version_inicial:conv.martinaVersionInicial,
@@ -672,6 +680,7 @@ export async function derivar(
   conversationId: string,
   input: { motivo: string; resumen?: Resumen; operationKey?: string }
 ) {
+  let web=false;
   const { response } = await runWithContext(agentCtx(tenantId), async (tx) => {
     // Serializa dos ejecuciones del mismo turno antes de elegir vendedor.
     if (!(await followups.lock(tx, conversationId))) {
@@ -706,6 +715,7 @@ export async function derivar(
     }
 
     await repo.sincronizarVendedores(tx, tenantId);
+    web=conv.canal==="web" && Boolean(conv.channelAccountId);
     // Quien ya tenía la consulta la conserva cuando Martina la vuelve a derivar.
     const vendedorId = (await repo.responsableDisponible(tx, tenantId, conv.leadId)) ?? await repo.elegirVendedor(tx, tenantId);
     if (!vendedorId && conv.channelAccountId) {
@@ -748,6 +758,7 @@ export async function derivar(
       },
     };
   });
+  if(web)await countEvent(tenantId,"derivacion");
   return response;
 }
 

@@ -28,7 +28,7 @@ const envSchema = z.object({
   // El panel corre en 3000 y la API en 3001, así que el default NO es PORT.
   BANDEJA_LISTEN_URL: z.string().min(1).optional(),
   BANDEJA_PUBLIC_URL: z.string().url().optional(),
-  FRONT_URL: z.string().default("http://localhost:3000"),
+  FRONT_URL: z.string().default("http://localhost:3005"),
   // Resend tiene prioridad sobre SMTP. Sin proveedor, desarrollo omite envíos.
   RESEND_API_KEY: z.string().optional(),
   SMTP_HOST: z.string().optional(),
@@ -69,6 +69,7 @@ const envSchema = z.object({
   TZ_OFFSET_HORAS: z.coerce.number().default(-3),
   // Fallback del link público que el agente le manda al lead, cuando el tenant
   // no tiene `config_sitio.url_publica` cargado.
+  WEB_PUBLICA_URL:z.string().url().default("http://localhost:3002"),
   SITIO_PUBLICO_URL: z.string().default(""),
   // Servicio de Martina (agent-ia). El secreto firma credenciales breves usadas
   // solo por endpoints agent:*. Qué inmobiliarias la tienen se elige en superadmin.
@@ -83,7 +84,7 @@ const envSchema = z.object({
   ZERNIO_WEBHOOK_SECRET: z.string().optional(),
   // Base para armar el redirect_url del connect flow (URL del panel en cada
   // ambiente). Sin barra final.
-  ZERNIO_REDIRECT_BASE_URL: z.string().default("http://localhost:3000"),
+  ZERNIO_REDIRECT_BASE_URL: z.string().default("http://localhost:3005"),
   // Ventana de agrupado de ráfagas del worker de Zernio. Zernio manda un
   // webhook por mensaje; se espera este silencio antes de despachar la
   // conversación a agent-ia, para que el lead que escribe entrecortado reciba UNA

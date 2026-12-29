@@ -28,7 +28,9 @@ const publicLimiter: RequestHandler =
 const idParam = () => z.string().uuid();
 
 // ── Alta pública (formulario web del sitio del cliente) ──────────────────────
+import {webInquiry} from "../public-site/inquiry.js";
 const publicLeadSchema = z.object({
+  contexto:webInquiry.optional(),
   property_slug: z.string().regex(/^[a-z0-9-]{1,200}$/).optional(),
   property_id: z.string().uuid().optional(),
   nombre: z.string().trim().min(1, "El nombre es obligatorio.").max(200),
@@ -45,6 +47,7 @@ crmRoutes.post("/public/:tenant_slug/leads", publicLimiter, async (req, res) => 
   const lead = await crm.createPublicLead(slug, {
     propertyId: body.property_id,
     propertySlug: body.property_slug,
+    contexto: body.contexto,
     nombre: body.nombre,
     email: body.email,
     telefono: body.telefono,
@@ -60,7 +63,7 @@ const filtersSchema = z.object({
   temperatura: z.enum(["fria", "tibia", "caliente", "sin_evaluar"]).optional(),
   etapa: z.nativeEnum(LeadEtapa).optional(),
   estado: z.enum(["nueva", "en_contacto", "ganada", "perdida"]).optional(),
-  canal: z.enum(["web", "whatsapp", "instagram", "messenger", "manual"]).optional(),
+  canal: z.enum(["web", "whatsapp", "instagram", "messenger", "tiktok", "manual"]).optional(),
   clasificacion: z.enum(["potencial", "fantasma"]).optional(),
   // Solo los que tienen una derivación de Agente IA sin tomar.
   atencion: z.enum(["true", "false"]).optional(),
