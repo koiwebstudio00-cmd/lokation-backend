@@ -1,13 +1,13 @@
 import { ApiError } from "../../lib/errors.js";
 import { config } from "../../config.js";
-import type { Limites } from "../../lib/limites.js";
+import { cambiosDeLimites, type Limites } from "../../lib/limites.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
-import { audit } from "../platform/security.js";
+import { audit, cambios } from "../platform/security.js";
 import { resumenDeCuentas } from "../suscripcion/service.js";
 import { RESERVADOS } from "../public-site/direccion.js";
 import { snapshotLegacy, legacySite } from "../public-site/versions.js";
-import { createInvitation } from "../auth/service.js";
+import { createInvitation, exigirCorreoLibre } from "../auth/service.js";
 
 const ctxOf = (a: AccessClaims) => ({
   userId: a.userId,
@@ -17,48 +17,46 @@ const ctxOf = (a: AccessClaims) => ({
 
 export async function listTenants(auth: AccessClaims) {
   return runWithContext(ctxOf(auth), async (tx) => {
-    const [tenants, consumo, cuentaDe] = await Promise.all([
+    const [tenants, consumo, cuentaDe, ingresos] = await Promise.all([
       tx.tenant.findMany({
         orderBy: { createdAt: "desc" },
-        include: { _count: { select: { users: true } }, plan: { select: { id: true, nombre: true, limites: true } } }
+        include: { _count: { select: { users: true, properties: true } }, plan: { select: { id: true, nombre: true, limites: true } },
+          cliente: { select: { responsable: true, telefono: true, email: true, bajaAt: true } } }
       }),
       tx.$queryRaw<{ id: string; mensajes: number }[]>`
         SELECT tenant_id AS id, sum(cantidad)::int AS mensajes FROM consumo_mensual
         WHERE mes=mes_de(now()) AND concepto='mensaje' GROUP BY 1`,
-      resumenDeCuentas(tx)
+      resumenDeCuentas(tx),
+      tx.$queryRaw<{ id: string; ultimo: Date }[]>`SELECT u.tenant_id AS id, max(r.created_at) AS ultimo FROM refresh_tokens r JOIN users u ON u.id = r.user_id WHERE u.tenant_id IS NOT NULL GROUP BY 1`
     ]);
-    const usados = new Map(consumo.map((c) => [c.id, c.mensajes]));
-    return tenants.map((t) => ({ ...t, ...cuentaDe(t), mensajes_mes: usados.get(t.id) ?? 0 }));
+    const usados = new Map(consumo.map((c) => [c.id, c.mensajes])), ultimos = new Map(ingresos.map((i) => [i.id, i.ultimo]));
+    return tenants.map((t) => ({ ...t, ...cuentaDe({ ...t, baja: Boolean(t.cliente?.bajaAt) }), mensajes_mes: usados.get(t.id) ?? 0, ultimo_ingreso: ultimos.get(t.id) ?? null }));
   });
 }
 
 export async function createTenant(
   auth: AccessClaims,
-  data: { nombre: string; slug: string; adminEmail: string; planId?: string; martina?: boolean }
+  data: { nombre: string; slug: string; adminEmail: string; planId?: string; martina?: boolean; ciclo?: string; pruebaHasta?: string; responsable?: string; telefono?: string }
 ) {
   return runWithContext(ctxOf(auth), async (tx) => {
     if (RESERVADOS.has(data.slug)) throw new ApiError("CONFLICT", `«${data.slug}» está reservado para la plataforma. Elegí otro identificador.`);
     const slugTaken = await tx.tenant.findUnique({ where: { slug: data.slug } });
     if (slugTaken) throw new ApiError("CONFLICT", "Ese slug ya está en uso.");
-    const userTaken = await tx.user.findUnique({ where: { email: data.adminEmail } });
-    if (userTaken) throw new ApiError("CONFLICT", "Ese email ya tiene una cuenta en Cubiko.");
-    const pendingInvitation = await tx.invitation.findFirst({ where: {
-      email: data.adminEmail, acceptedAt: null, expiresAt: { gt: new Date() }
-    } });
-    if (pendingInvitation) throw new ApiError("CONFLICT", "Ese email ya tiene una invitación pendiente.");
-
+    await exigirCorreoLibre(tx, data.adminEmail);
     if (data.martina) exigirServicioDeMartina();
-    const plan = await tx.plan.findFirst({ where: { id: data.planId }, orderBy: { createdAt: "asc" }, select: { id: true } });
+    const plan = await tx.plan.findFirst({ where: { id: data.planId }, orderBy: { createdAt: "asc" }, select: { id: true, nombre: true } });
     if (data.planId && !plan) throw new ApiError("NOT_FOUND", "El plan no existe.");
     const tenant = await tx.tenant.create({
-      data: { nombre: data.nombre, slug: data.slug, planId: plan?.id, martinaHabilitada: data.martina, agentEnabled: data.martina }
+      data: { nombre: data.nombre, slug: data.slug, planId: plan?.id, martinaHabilitada: data.martina, agentEnabled: data.martina, ciclo: data.ciclo,
+        pruebaHasta: data.pruebaHasta ? new Date(data.pruebaHasta) : undefined,
+        cliente: { create: { responsable: data.responsable || null, telefono: data.telefono || null, email: data.adminEmail } } }
     });
     const invitation = await createInvitation(
       tx,
       { tenantId: tenant.id, invitedBy: auth.userId, email: data.adminEmail, rol: "admin" },
       tenant.nombre
     );
-    await audit(tx, auth.userId, "tenant.created", tenant.id);
+    await audit(tx, auth.userId, "tenant.created", tenant.id, { inmobiliaria: tenant.nombre, plan: plan?.nombre ?? "Sin plan" });
     return { tenant, devInvitationUrl: invitation.devInvitationUrl };
   });
 }
@@ -79,24 +77,6 @@ export async function consumoDelMes(auth: AccessClaims) {
       limite_propio('mensajes_ia') AS tope_mensajes, limite_propio('seguimientos') AS tope_seguimientos
     FROM consumo_mensual WHERE tenant_id=${auth.tenantId}::uuid AND mes=mes_de(now())`);
   return { mensajes_ia: { usado: fila!.mensajes, limite: fila!.tope_mensajes }, seguimientos: { usado: fila!.seguimientos, limite: fila!.tope_seguimientos } };
-}
-
-export async function resendTenantInvitation(auth: AccessClaims, tenantId: string) {
-  return runWithContext(ctxOf(auth), async (tx) => {
-    const tenant = await tx.tenant.findUnique({ where: { id: tenantId },
-      include: { _count: { select: { users: true } } } });
-    if (!tenant) throw new ApiError("NOT_FOUND", "La inmobiliaria no existe.");
-    if (tenant.estado !== "activo" || tenant._count.users > 0) {
-      throw new ApiError("CONFLICT", "La inmobiliaria ya tiene usuarios o está suspendida.");
-    }
-    const pending = await tx.invitation.findFirst({ where: { tenantId, acceptedAt: null },
-      orderBy: { createdAt: "desc" } });
-    if (!pending) throw new ApiError("NOT_FOUND", "No hay una invitación pendiente.");
-    const invitation = await createInvitation(tx, { tenantId, invitedBy: auth.userId,
-      email: pending.email, rol: "admin" }, tenant.nombre);
-    await audit(tx, auth.userId, "tenant.invitation.renewed", tenantId);
-    return { email: invitation.email, devInvitationUrl: invitation.devInvitationUrl };
-  });
 }
 
 export async function updateCurrentTenant(
@@ -183,13 +163,13 @@ export async function updateTenantPlan(
 ) {
   if (data.martina) exigirServicioDeMartina();
   return runWithContext(ctxOf(auth), async (tx) => {
-    const actual = await tx.tenant.findUnique({ where: { id }, select: { martinaHabilitada: true } });
+    const actual = await tx.tenant.findUnique({ where: { id }, select: { martinaHabilitada: true, limites: true, ciclo: true, pruebaHasta: true, plan: { select: { nombre: true } } } });
     if (!actual) throw new ApiError("NOT_FOUND", "La inmobiliaria no existe.");
     if (data.planId && !await tx.plan.findUnique({ where: { id: data.planId }, select: { id: true } })) {
       throw new ApiError("NOT_FOUND", "El plan no existe.");
     }
     const cambiaMartina = data.martina !== undefined && data.martina !== actual.martinaHabilitada;
-    const tenant = await tx.tenant.update({ where: { id }, data: {
+    const tenant = await tx.tenant.update({ where: { id }, include: { plan: { select: { nombre: true } } }, data: {
       ...(data.planId !== undefined && { planId: data.planId }),
       ...(data.limites && { limites: data.limites }),
       ...(data.ciclo && { ciclo: data.ciclo }),
@@ -199,8 +179,11 @@ export async function updateTenantPlan(
     } });
     if (cambiaMartina && !data.martina) await cancelarSeguimientos(tx, id);
     if (cambiaMartina) await audit(tx, auth.userId, data.martina ? "tenant.martina.enabled" : "tenant.martina.disabled", id);
-    if (data.ciclo || data.pruebaHasta !== undefined) await audit(tx, auth.userId, "tenant.suscripcion.updated", id);
-    if (data.planId !== undefined || data.limites) await audit(tx, auth.userId, "tenant.plan.updated", id);
+    const ciclo = (valor: string) => valor === "anual" ? "Por año" : "Por mes", dia = (fecha: Date | null) => fecha?.toISOString().slice(0, 10);
+    const suscripcion = cambios({ Paga: [ciclo(actual.ciclo), ciclo(tenant.ciclo)], "Prueba gratis hasta": [dia(actual.pruebaHasta), dia(tenant.pruebaHasta)] });
+    if (suscripcion.cambios.length) await audit(tx, auth.userId, "tenant.suscripcion.updated", id, suscripcion);
+    const plan = cambios({ Plan: [actual.plan?.nombre ?? "Sin plan", tenant.plan?.nombre ?? "Sin plan"], ...cambiosDeLimites(actual.limites as Limites, tenant.limites as Limites, "Según el plan") });
+    if (plan.cambios.length) await audit(tx, auth.userId, "tenant.plan.updated", id, plan);
     return tenant;
   });
 }
@@ -214,35 +197,22 @@ function exigirServicioDeMartina() {
 const cancelarSeguimientos = (tx: Tx, tenantId: string) => tx.conversation.updateMany({
   where: { tenantId, estado: "bot" }, data: { followupStep: 0, followupDueAt: null, followupClaimedAt: null } });
 
-export async function setTenantEstado(
-  auth: AccessClaims,
-  id: string,
-  estado: "activo" | "suspendido"
-) {
-  return runWithContext(ctxOf(auth), async (tx) => {
-    const tenant = await tx.tenant.update({
-      where: { id },
-      data: { estado, ...(estado === "suspendido" ? { authVersion: { increment: 1 } } : {}) }
-    });
-    if (estado === "suspendido") {
-      const users = await tx.user.findMany({ where: { tenantId: id }, select: { id: true } });
-      await tx.refreshToken.updateMany({
-        where: { userId: { in: users.map((user) => user.id) }, revokedAt: null },
-        data: { revokedAt: new Date() }
-      });
-      await tx.conversation.updateMany({
-        where: { tenantId: id, followupStep: { gt: 0 } },
-        data: { followupStep: 0, followupDueAt: null, followupClaimedAt: null }
-      });
-      const endpoints = await tx.webhookEndpoint.findMany({
-        where: { tenantId: id }, select: { id: true }
-      });
-      await tx.webhookDelivery.updateMany({
-        where: { endpointId: { in: endpoints.map((endpoint) => endpoint.id) }, estado: "pendiente" },
-        data: { estado: "fallida", claimId: null, claimedAt: null }
-      });
-    }
-    await audit(tx, auth.userId, `tenant.${estado}`, id);
-    return tenant;
+/** Cierra las sesiones y corta seguimientos y envíos pendientes. */
+export async function suspender(tx: Tx, id: string) {
+  const tenant = await tx.tenant.update({ where: { id }, data: { estado: "suspendido", authVersion: { increment: 1 } } });
+  await tx.refreshToken.updateMany({ where: { user: { tenantId: id }, revokedAt: null }, data: { revokedAt: new Date() } });
+  await tx.conversation.updateMany({
+    where: { tenantId: id, followupStep: { gt: 0 } },
+    data: { followupStep: 0, followupDueAt: null, followupClaimedAt: null }
   });
+  await tx.webhookDelivery.updateMany({
+    where: { endpoint: { tenantId: id }, estado: "pendiente" },
+    data: { estado: "fallida", claimId: null, claimedAt: null }
+  });
+  return tenant;
+}
+/** También deshace la baja: los datos siguen como estaban. */
+export async function reactivar(tx: Tx, id: string) {
+  await tx.cliente.updateMany({ where: { tenantId: id }, data: { bajaAt: null, bajaMotivo: null, bajaDetalle: null } });
+  return tx.tenant.update({ where: { id }, data: { estado: "activo" } });
 }

@@ -465,6 +465,8 @@ model Tenant {
   pruebaHasta           DateTime?    @map("prueba_hasta") @db.Date
   createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  cliente               Cliente?
+  notasCliente          ClienteNota[]
   pagosSuscripcion      PagoSuscripcion[]
   solicitudesDatos      SolicitudDatos[]
   notifications         Notification[]
@@ -534,6 +536,35 @@ model Plan {
   tenants   Tenant[]
 
   @@map("planes")
+}
+
+/// Datos comerciales de la inmobiliaria. Solo los ve la plataforma.
+model Cliente {
+  tenantId    String    @id @map("tenant_id") @db.Uuid
+  responsable String?
+  telefono    String?
+  email       String?   @db.Citext
+  origen      String?
+  bajaAt      DateTime? @map("baja_at") @db.Timestamptz(6)
+  bajaMotivo  String?   @map("baja_motivo")
+  bajaDetalle String?   @map("baja_detalle")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("clientes")
+}
+
+model ClienteNota {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  autorId   String?  @map("autor_id") @db.Uuid
+  texto     String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  autor     User?    @relation(fields: [autorId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([tenantId, createdAt(sort: Desc)], map: "cliente_notas_tenant")
+  @@map("cliente_notas")
 }
 
 /// Pago de la inmobiliaria a Cubiko. Lo carga la plataforma; no se borra, se anula.
@@ -612,6 +643,7 @@ model User {
   pushSalientes     PushSaliente[]
   security          UserSecurity?
   passkeys          Passkey[]
+  notasCliente      ClienteNota[]
   rol               UserRol
   estado            UserEstado         @default(activo)
   // Avisos de la campana también al celular (PWA). Ver push_subscriptions.
@@ -1970,9 +2002,12 @@ model PlatformAudit {
   actorId   String   @map("actor_id") @db.Uuid
   action    String
   targetId  String   @map("target_id") @db.Uuid
+  /// Qué cambió: `cambios` con antes y después, o datos sueltos.
+  detalle   Json     @default("{}")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([targetId, createdAt])
+  @@index([createdAt(sort: Desc), id], map: "platform_audit_fecha")
   @@map("platform_audit")
 }
 

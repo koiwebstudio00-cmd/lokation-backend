@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import * as OTPAuth from "otpauth";
 import { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions,
   verifyAuthenticationResponse, type RegistrationResponseJSON, type AuthenticationResponseJSON } from "@simplewebauthn/server";
@@ -33,8 +34,13 @@ function decrypt(value: string) {
 function totp(secret: string, email = "") {
   return new OTPAuth.TOTP({ issuer: "Cubiko", label: email, algorithm: "SHA1", digits: 6, period: 30, secret });
 }
-export async function audit(tx: Tx, actorId: string, action: string, targetId = actorId) {
-  await tx.platformAudit.createMany({ data: { actorId, action, targetId } });
+/** En las acciones `tenant.*` el destino es siempre la inmobiliaria. */
+export async function audit(tx: Tx, actorId: string, action: string, targetId = actorId, detalle: Prisma.InputJsonObject = {}) {
+  await tx.platformAudit.createMany({ data: { actorId, action, targetId, detalle } });
+}
+/** Lo que cambió, listo para leer. Sin diferencia no queda registrado. */
+export function cambios(campos: Record<string, [antes: string | number | null | undefined, despues: string | number | null | undefined]>) {
+  return { cambios: Object.entries(campos).map(([campo, [antes, despues]]) => ({ campo, antes: String(antes ?? ""), despues: String(despues ?? "") })).filter((c) => c.antes !== c.despues) };
 }
 export async function revoke(tx: Tx, userId: string) {
   await tx.user.update({ where: { id: userId }, data: { authVersion: { increment: 1 } } });

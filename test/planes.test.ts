@@ -94,8 +94,8 @@ describe.runIf(DB_AVAILABLE)("Planes, límites y consumo", () => {
     await encender(true).expect(200);
     await cambiar({ martina: false }).expect(200);
     expect(await vigente()).toMatchObject({ martinaHabilitada: false, agentEnabled: false });
-    const { body: { tenant } } = await plataforma.get("/platform/tenants/" + a.tenant.id).expect(200);
-    expect(tenant.activity.map((x: { action: string }) => x.action)).toEqual(expect.arrayContaining(["tenant.martina.enabled", "tenant.martina.disabled", "tenant.plan.updated"]));
+    const { body: { data } } = await plataforma.get("/platform/actividad?inmobiliaria=" + a.tenant.id).expect(200);
+    expect(data.map((x: { action: string }) => x.action)).toEqual(["tenant.martina.disabled", "tenant.martina.enabled"]);
   });
 
   it("corta usuarios y canales al llegar al límite", async () => {

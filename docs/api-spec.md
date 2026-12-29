@@ -395,6 +395,25 @@ vendedor, silencia el bot y marca la atención con usuario desconocido; uno con
 
 El mes es calendario, en horario de Tucumán. Se avisa a los administradores al 80 % y al completar cada cupo; al completarlo también a la plataforma. Un mensaje se cuenta al enviarse: borrar la consulta no devuelve cupo.
 
+### Gestión de clientes
+
+Todas exigen `super_admin`. Cada cambio queda en `platform_audit` con su `detalle`: `cambios: [{ campo, antes, despues }]` o datos sueltos.
+
+| Ruta | Resultado |
+| --- | --- |
+| `POST /tenants` | Además de lo básico acepta `ciclo`, `prueba_hasta`, `responsable` y `telefono`. |
+| `PUT /platform/tenants/:id/cliente` | `{ nombre, razonSocial, cuit, responsable, telefono, email, origen }`. Texto vacío borra el dato. |
+| `POST /platform/tenants/:id/notas` · `DELETE …/notas/:nota` | `{ texto }`. Notas internas con autor y fecha. |
+| `POST /platform/tenants/:id/invitaciones` | `{ email, rol }`. No cuenta contra el límite de usuarios del plan. |
+| `PATCH …/invitaciones/:id` · `DELETE …/invitaciones/:id` | Con `{ email }` corrige el correo; sin cuerpo la reenvía. El enlace anterior deja de servir. |
+| `PATCH …/usuarios/:id` | `{ rol?, estado? }`. 409 si la inmobiliaria queda sin un administrador activo; vale también para `PATCH /users/:id`. |
+| `POST …/usuarios/:id/clave` · `POST …/usuarios/:id/sesiones` | Manda el enlace para crear una clave nueva, o cierra sus sesiones. La plataforma no conoce ni cambia contraseñas. |
+| `POST /platform/tenants/:id/baja` | `{ motivo, detalle? }`. Suspende la cuenta y guarda el motivo. `PATCH /tenants/:id` con `{ estado: "activo" }` la deshace. |
+| `DELETE /platform/tenants/:id` | `{ confirmacion: slug }`. Borra todo, con sus archivos. Solo a los 90 días de la baja o si nadie llegó a entrar. |
+| `GET /platform/actividad` | Filtros `inmobiliaria`, `persona`, `tipo` (`clientes`, `pagos`, `planes`, `equipo`) y `pagina`. |
+
+Sin correo configurado, y fuera de producción, las invitaciones y el enlace de clave responden `dev_url` para entregarlos a mano.
+
 ### Suscripción y Mi cuenta
 
 | Ruta | Acceso y resultado |
@@ -403,7 +422,7 @@ El mes es calendario, en horario de Tucumán. Se avisa a los administradores al 
 | `POST /cuenta/datos` | Admin. Pide una copia de los datos y avisa a la plataforma. 409 si hay otra sin enviar. |
 | `POST /platform/tenants/:id/pagos` | super_admin. `{ fecha, desde, hasta, moneda, importe, medio, nota? }`. `nota` es interna. |
 | `POST /platform/tenants/:id/pagos/:pago/anular` | super_admin. Deja de contar para el vencimiento; el registro queda. |
-| `GET /platform/tenants/:id/datos` | super_admin, solo con un pedido pendiente. `.zip` con una planilla por tema: propiedades, personas, consultas, mensajes, contratos, cargos, pagos y tareas. |
+| `GET /platform/tenants/:id/datos` | super_admin, con un pedido pendiente o la inmobiliaria de baja. `.zip` con una planilla por tema: propiedades, personas, consultas, mensajes, contratos, cargos, pagos y tareas. |
 | `POST /platform/tenants/:id/datos/enviar` | super_admin. `{ por: "correo" }` la manda a quien la pidió; `{ por: "manual" }` la marca como enviada. |
 
 `vence` es la fecha más lejana entre el fin de la prueba y lo que cubren los pagos. Una cuenta vencida sigue funcionando: la suspensión se hace a mano. Cinco días antes de vencer, y otra vez al vencer, sale un aviso a los administradores; el segundo también a la plataforma. `GET /tenants` y `GET /platform/tenants/:id` incluyen el estado de cuenta.

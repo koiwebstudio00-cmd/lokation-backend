@@ -8,6 +8,14 @@ const tope = z.number().int().min(0).max(1_000_000).nullable();
 export const limitesSchema = z.object({ propiedades: tope, usuarios: tope, canales: tope, mensajes_ia: tope, seguimientos: tope, contratos_ia: tope }).partial().strict();
 export type Limites = z.infer<typeof limitesSchema>;
 
+export const NOMBRES_LIMITES: Record<keyof Limites, string> = { propiedades: "Propiedades", usuarios: "Usuarios", canales: "Canales", mensajes_ia: "Mensajes de Martina",
+  seguimientos: "Seguimientos", contratos_ia: "Lecturas de contratos" };
+/** Antes y después de cada límite, para la actividad. */
+export function cambiosDeLimites(antes: Limites, despues: Limites, ausente = "Sin límite") {
+  const texto = (l: Limites, clave: keyof Limites) => l[clave] === undefined ? ausente : l[clave] === null ? "Sin límite" : String(l[clave]);
+  return Object.fromEntries((Object.keys(NOMBRES_LIMITES) as (keyof Limites)[]).map((k) => [NOMBRES_LIMITES[k], [texto(antes, k), texto(despues, k)] as [string, string]]));
+}
+
 /** Corta con 422 si ya se ocupó todo lo que incluye el plan. */
 export async function exigirLugar(tx: Tx, clave: "usuarios" | "canales", ocupados: number) {
   const [{ limite }] = await tx.$queryRaw<[{ limite: number | null }]>`SELECT limite_propio(${clave}) AS limite`;

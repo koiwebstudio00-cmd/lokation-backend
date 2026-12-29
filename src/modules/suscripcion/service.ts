@@ -12,10 +12,10 @@ import { copiaDeDatos } from "./datos.js";
 const iso = (fecha: Date | string | null) => fecha && new Date(fecha).toISOString().slice(0, 10);
 
 /** Vence cuando termina lo último que cubre la prueba o un pago. Sin ninguno, no vence. */
-export function estadoDeCuenta(cuenta: { estado: string; pruebaHasta: Date | string | null; pagadoHasta: Date | string | null }, hoy = rentalDay()) {
+export function estadoDeCuenta(cuenta: { estado: string; baja?: boolean; pruebaHasta: Date | string | null; pagadoHasta: Date | string | null }, hoy = rentalDay()) {
   const prueba = iso(cuenta.pruebaHasta), pagado = iso(cuenta.pagadoHasta);
   const vence = [prueba, pagado].filter((f) => f !== null).sort().at(-1) ?? null;
-  const estado = cuenta.estado === "suspendido" ? "suspendida" : !vence ? "sin_vencimiento" : vence < hoy ? "vencida" : pagado && pagado >= hoy ? "al_dia" : "prueba";
+  const estado = cuenta.baja ? "baja" : cuenta.estado === "suspendido" ? "suspendida" : !vence ? "sin_vencimiento" : vence < hoy ? "vencida" : pagado && pagado >= hoy ? "al_dia" : "prueba";
   return { estado, vence } as const;
 }
 
@@ -56,7 +56,7 @@ export async function pedirDatos(auth: AccessClaims) {
 }
 
 /** Lo que ve la plataforma en la ficha de la inmobiliaria. */
-export async function suscripcionDe(tx: Tx, tenant: { id: string; estado: string; ciclo: string; pruebaHasta: Date | null }) {
+export async function suscripcionDe(tx: Tx, tenant: { id: string; estado: string; baja: boolean; ciclo: string; pruebaHasta: Date | null }) {
   const [pagos, pagado, solicitud] = await Promise.all([
     tx.pagoSuscripcion.findMany({ where: { tenantId: tenant.id }, orderBy: [{ fecha: "desc" }, { createdAt: "desc" }], take: 60 }),
     pagadoHasta(tx, tenant.id),
@@ -72,7 +72,7 @@ export async function resumenDeCuentas(tx: Tx) {
     tx.solicitudDatos.findMany({ where: { enviadaAt: null }, select: { tenantId: true } })
   ]);
   const hasta = new Map(pagos.map((p) => [p.tenantId, p._max.hasta])), piden = new Set(solicitudes.map((s) => s.tenantId));
-  return (t: { id: string; estado: string; pruebaHasta: Date | null }) =>
+  return (t: { id: string; estado: string; baja: boolean; pruebaHasta: Date | null }) =>
     ({ cuenta: estadoDeCuenta({ ...t, pagadoHasta: hasta.get(t.id) ?? null }), pideDatos: piden.has(t.id) });
 }
 
@@ -82,20 +82,19 @@ export async function registrarPago(auth: AccessClaims, tenantId: string, pago: 
     if (!await tx.tenant.findUnique({ where: { id: tenantId }, select: { id: true } })) throw new ApiError("NOT_FOUND", "La inmobiliaria no existe.");
     const creado = await tx.pagoSuscripcion.create({ data: { ...pago, fecha: new Date(pago.fecha), desde: new Date(pago.desde), hasta: new Date(pago.hasta),
       nota: pago.nota || null, tenantId, creadoPor: auth.userId } });
-    await audit(tx, auth.userId, "tenant.pago.registrado", tenantId);
+    await audit(tx, auth.userId, "tenant.pago.registrado", tenantId, { importe: `${pago.moneda} ${pago.importe}`, desde: pago.desde, hasta: pago.hasta });
     return creado;
   });
 }
 
 export async function anularPago(auth: AccessClaims, tenantId: string, id: string) {
   await runWithContext(auth, async (tx) => {
-    const { count } = await tx.pagoSuscripcion.updateMany({ where: { id, tenantId, ...vigentes }, data: { anuladoAt: new Date(), anuladoPor: auth.userId } });
-    if (!count) throw new ApiError("NOT_FOUND", "El pago no existe o ya está anulado.");
-    await audit(tx, auth.userId, "tenant.pago.anulado", tenantId);
+    const [pago] = await tx.pagoSuscripcion.updateManyAndReturn({ where: { id, tenantId, ...vigentes }, data: { anuladoAt: new Date(), anuladoPor: auth.userId } });
+    if (!pago) throw new ApiError("NOT_FOUND", "El pago no existe o ya está anulado.");
+    await audit(tx, auth.userId, "tenant.pago.anulado", tenantId, { importe: `${pago.moneda} ${pago.importe}`, desde: iso(pago.desde), hasta: iso(pago.hasta) });
   });
 }
 
-/** Los datos se pueden bajar solo mientras haya un pedido de la inmobiliaria sin enviar. */
 async function pedidoPendiente(auth: AccessClaims, tenantId: string) {
   const pedido = await runWithContext(auth, (tx) => tx.solicitudDatos.findFirst({ where: { tenantId, enviadaAt: null },
     select: { id: true, user: { select: { id: true, nombre: true, email: true } }, tenant: { select: { nombre: true } } } }));
@@ -103,9 +102,11 @@ async function pedidoPendiente(auth: AccessClaims, tenantId: string) {
   return pedido;
 }
 
+/** Se pueden bajar solo si la inmobiliaria los pidió o si está dada de baja. */
 export async function descargarDatos(auth: AccessClaims, tenantId: string) {
-  const { user } = await pedidoPendiente(auth, tenantId);
-  const archivo = await copiaDeDatos(tenantId, user.id);
+  const deBaja = await runWithContext(auth, (tx) => tx.user.findFirst({ where: { tenantId, rol: "admin", tenant: { cliente: { bajaAt: { not: null } } } }, orderBy: { createdAt: "asc" }, select: { id: true } }));
+  const { id } = deBaja ?? (await pedidoPendiente(auth, tenantId)).user;
+  const archivo = await copiaDeDatos(tenantId, id);
   await runWithContext(auth, (tx) => audit(tx, auth.userId, "tenant.datos.descargados", tenantId));
   return archivo;
 }

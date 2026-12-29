@@ -7,7 +7,8 @@ import {
 } from "../src/modules/agent/service.js";
 import { updateLead } from "../src/modules/crm/service.js";
 import { runWithContext } from "../src/lib/prisma.js";
-import { currentTenant, setTenantEstado, updateCurrentTenant } from "../src/modules/tenants/service.js";
+import { cambiarEstado } from "../src/modules/platform/clientes.js";
+import { currentTenant, updateCurrentTenant } from "../src/modules/tenants/service.js";
 import { adminDb, DB_AVAILABLE, seedSuperAdmin, seedTenantWithUsers, truncateAll } from "./helpers.js";
 
 describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
@@ -70,7 +71,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
     const operator = { userId: (await seedSuperAdmin()).id, rol: "super_admin" as const };
     const send = vi.fn(async () => ({ id: "should-not-send" }));
 
-    await setTenantEstado(operator, seeded.tenant.id, "suspendido");
+    await cambiarEstado(operator, seeded.tenant.id, "suspendido");
     const cancelled = await adminDb().conversation.findUniqueOrThrow({ where: { id: conversation.id } });
     expect(cancelled.followupStep).toBe(0);
     expect(cancelled.followupDueAt).toBeNull();
@@ -78,7 +79,7 @@ describe.runIf(DB_AVAILABLE)("Seguimiento automático de WhatsApp", () => {
     await processFollowupsOnce({ now: dueAt, send });
     expect(send).not.toHaveBeenCalled();
 
-    await setTenantEstado(operator, seeded.tenant.id, "activo");
+    await cambiarEstado(operator, seeded.tenant.id, "activo");
     await processFollowupsOnce({ now: dueAt, send });
     expect(send).not.toHaveBeenCalled();
   });

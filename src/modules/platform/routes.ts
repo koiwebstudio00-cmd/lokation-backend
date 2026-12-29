@@ -5,6 +5,7 @@ import { config } from "../../config.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { setAuthCookies } from "../../lib/cookies.js";
 import { limitesSchema } from "../../lib/limites.js";
+import * as clientes from "./clientes.js";
 import * as platform from "./service.js";
 import * as security from "./security.js";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
@@ -24,6 +25,64 @@ platformRoutes.post("/auth/passkey/verify", limiter, async (req, res) => {
 platformRoutes.use("/platform", requireAuth, requireRole("super_admin"));
 platformRoutes.get("/platform/stats", async (req, res) => res.json(await platform.statistics(req.auth!)));
 platformRoutes.get("/platform/tenants/:id", async (req, res) => res.json({ tenant: await platform.tenantDetail(req.auth!, uuid.parse(req.params.id)) }));
+
+const texto = (max: number) => z.string().trim().max(max).transform((v) => v || null);
+const datosCliente = z.object({ nombre: z.string().trim().min(2).max(120), razonSocial: texto(160),
+  cuit: texto(13).refine((v) => !v || /^\d{2}-?\d{8}-?\d$/.test(v), "El CUIT tiene 11 números.").transform((v) => v?.replaceAll("-", "") ?? null),
+  responsable: texto(120), telefono: texto(40), email: z.union([z.literal("").transform(() => null), z.string().trim().email().max(254)]), origen: texto(120) }).strict();
+const rol = z.enum(["admin", "agente", "community"]), correo = z.string().trim().email().max(254);
+const invitacion = (r: { email: string; devInvitationUrl?: string }) => ({ email: r.email, dev_url: r.devInvitationUrl });
+platformRoutes.put("/platform/tenants/:id/cliente", async (req, res) => {
+  res.json({ cliente: await clientes.guardarDatos(req.auth!, uuid.parse(req.params.id), datosCliente.parse(req.body)) });
+});
+platformRoutes.post("/platform/tenants/:id/notas", async (req, res) => {
+  const { texto } = z.object({ texto: z.string().trim().min(1).max(2000) }).strict().parse(req.body);
+  res.status(201).json({ nota: await clientes.agregarNota(req.auth!, uuid.parse(req.params.id), texto) });
+});
+platformRoutes.delete("/platform/tenants/:id/notas/:nota", async (req, res) => {
+  await clientes.borrarNota(req.auth!, uuid.parse(req.params.id), uuid.parse(req.params.nota));
+  res.json({ ok: true });
+});
+platformRoutes.post("/platform/tenants/:id/invitaciones", limiter, async (req, res) => {
+  const body = z.object({ email: correo, rol }).strict().parse(req.body);
+  res.status(201).json(invitacion(await clientes.invitar(req.auth!, uuid.parse(req.params.id), body)));
+});
+platformRoutes.patch("/platform/tenants/:id/invitaciones/:invitacion", limiter, async (req, res) => {
+  const { email } = z.object({ email: correo.optional() }).strict().parse(req.body);
+  res.json(invitacion(await clientes.reenviarInvitacion(req.auth!, uuid.parse(req.params.id), uuid.parse(req.params.invitacion), email)));
+});
+platformRoutes.delete("/platform/tenants/:id/invitaciones/:invitacion", async (req, res) => {
+  await clientes.anularInvitacion(req.auth!, uuid.parse(req.params.id), uuid.parse(req.params.invitacion));
+  res.json({ ok: true });
+});
+platformRoutes.patch("/platform/tenants/:id/usuarios/:usuario", async (req, res) => {
+  const body = z.object({ rol, estado: z.enum(["activo", "inactivo"]) }).partial().strict().refine((b) => b.rol || b.estado, "No hay cambios para guardar.").parse(req.body);
+  res.json({ user: await clientes.cambiarUsuario(req.auth!, uuid.parse(req.params.id), uuid.parse(req.params.usuario), body) });
+});
+platformRoutes.post("/platform/tenants/:id/usuarios/:usuario/clave", limiter, async (req, res) => {
+  const { email, devUrl } = await clientes.enviarEnlaceDeClave(req.auth!, uuid.parse(req.params.id), uuid.parse(req.params.usuario));
+  res.json({ email, dev_url: devUrl });
+});
+platformRoutes.post("/platform/tenants/:id/usuarios/:usuario/sesiones", async (req, res) => {
+  await clientes.cerrarSesiones(req.auth!, uuid.parse(req.params.id), uuid.parse(req.params.usuario));
+  res.json({ ok: true });
+});
+platformRoutes.post("/platform/tenants/:id/baja", async (req, res) => {
+  const body = z.object({ motivo: z.enum(clientes.MOTIVOS_BAJA), detalle: z.string().trim().max(500).optional() }).strict().parse(req.body);
+  await clientes.darDeBaja(req.auth!, uuid.parse(req.params.id), body);
+  res.json({ ok: true });
+});
+platformRoutes.delete("/platform/tenants/:id", async (req, res) => {
+  const { confirmacion } = z.object({ confirmacion: z.string().max(60) }).strict().parse(req.body);
+  await clientes.borrar(req.auth!, uuid.parse(req.params.id), confirmacion);
+  res.json({ ok: true });
+});
+platformRoutes.get("/platform/actividad", async (req, res) => {
+  const filtro = z.object({ inmobiliaria: uuid.optional(), persona: uuid.optional(), tipo: z.enum(["clientes", "pagos", "planes", "equipo"]).optional(),
+    pagina: z.coerce.number().int().min(1).max(10_000).default(1) }).parse(req.query);
+  res.json(await clientes.actividad(req.auth!, filtro));
+});
+
 const precio = z.number().min(0).max(9_999_999_999).multipleOf(0.01).nullable().default(null);
 const plan = z.object({ nombre: z.string().trim().min(2).max(60), limites: limitesSchema, moneda: z.enum(["USD", "ARS"]).default("USD"), precioMensual: precio, precioAnual: precio }).strict();
 platformRoutes.get("/platform/plans", async (req, res) => res.json({ data: await platform.listPlans(req.auth!) }));

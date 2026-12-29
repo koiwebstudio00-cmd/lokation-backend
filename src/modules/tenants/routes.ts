@@ -5,6 +5,7 @@ import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { runWithContext } from "../../lib/prisma.js";
 import {upload} from "../public-site/assets.js";
 import { preview, readAgencyProfile, readSite, siteChange, writeSite } from "../public-site/versions.js";
+import { cambiarEstado } from "../platform/clientes.js";
 import * as tenants from "./service.js";
 
 export const tenantRoutes = Router();
@@ -45,7 +46,11 @@ tenantRoutes.post("/tenants", requireRole("super_admin"), async (req, res) => {
         .regex(/^[a-z0-9][a-z0-9-]{0,47}[a-z0-9]$/, "Identificador inválido: usá minúsculas, números y guiones, sin guion al final."),
       admin_email: z.string().email(),
       plan_id: z.string().uuid().optional(),
-      martina: z.boolean().optional()
+      martina: z.boolean().optional(),
+      ciclo: z.enum(["mensual", "anual"]).optional(),
+      prueba_hasta: z.string().date().optional(),
+      responsable: z.string().trim().max(120).optional(),
+      telefono: z.string().trim().max(40).optional()
     })
     .parse(req.body);
   const result = await tenants.createTenant(req.auth!, {
@@ -53,7 +58,11 @@ tenantRoutes.post("/tenants", requireRole("super_admin"), async (req, res) => {
     slug: body.slug,
     adminEmail: body.admin_email,
     planId: body.plan_id,
-    martina: body.martina
+    martina: body.martina,
+    ciclo: body.ciclo,
+    pruebaHasta: body.prueba_hasta,
+    responsable: body.responsable,
+    telefono: body.telefono
   });
   res.status(201).json({ tenant: result.tenant, ...(result.devInvitationUrl
     ? { dev_invitation_url: result.devInvitationUrl } : {}) });
@@ -119,13 +128,6 @@ tenantRoutes.patch("/tenants/current", requireRole("admin"), async (req, res) =>
   res.json({ tenant });
 });
 
-tenantRoutes.post("/tenants/:id/resend-invitation", requireRole("super_admin"), async (req, res) => {
-  const id = z.string().uuid().parse(req.params.id);
-  const result = await tenants.resendTenantInvitation(req.auth!, id);
-  res.json({ email: result.email, ...(result.devInvitationUrl
-    ? { dev_invitation_url: result.devInvitationUrl } : {}) });
-});
-
 tenantRoutes.patch("/tenants/:id", requireRole("super_admin"), async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const body = z.union([
@@ -134,7 +136,7 @@ tenantRoutes.patch("/tenants/:id", requireRole("super_admin"), async (req, res) 
       .refine((b) => Object.keys(b).length > 0, "No hay cambios para guardar.")
   ]).parse(req.body);
   const tenant = "estado" in body
-    ? await tenants.setTenantEstado(req.auth!, id, body.estado)
+    ? await cambiarEstado(req.auth!, id, body.estado)
     : await tenants.updateTenantPlan(req.auth!, id, { planId: body.plan_id, limites: body.limites, martina: body.martina, ciclo: body.ciclo, pruebaHasta: body.prueba_hasta });
   res.json({ tenant });
 });

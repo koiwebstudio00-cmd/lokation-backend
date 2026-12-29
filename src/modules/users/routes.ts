@@ -49,7 +49,7 @@ userRoutes.post("/users/me/password", async (req, res) => {
   res.json({ ok: true });
 });
 
-userRoutes.post("/users/:id/password", requireRole("admin", "super_admin"), async (req, res) => {
+userRoutes.post("/users/:id/password", requireRole("admin"), async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const body = z
     .object({
@@ -64,7 +64,7 @@ userRoutes.post("/users/:id/password", requireRole("admin", "super_admin"), asyn
   res.json({ ok: true });
 });
 
-userRoutes.patch("/users/:id", requireRole("admin", "super_admin"), async (req, res) => {
+userRoutes.patch("/users/:id", requireRole("admin"), async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const body = z
     .object({

@@ -1,10 +1,11 @@
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { ApiError } from "../../lib/errors.js";
-import type { Limites } from "../../lib/limites.js";
+import { cambiosDeLimites, type Limites } from "../../lib/limites.js";
 import { hashPassword } from "../../lib/passwords.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { suscripcionDe } from "../suscripcion/service.js";
-import { audit, revoke } from "./security.js";
+import { clienteSelect, conNombres } from "./clientes.js";
+import { audit, cambios, revoke } from "./security.js";
 const safe = { id: true, nombre: true, email: true, estado: true, createdAt: true } as const;
 export async function listOperators(auth: AccessClaims) {
   return runWithContext(auth, (tx) => tx.user.findMany({ where: { rol: "super_admin", deletedAt: null }, select: safe, orderBy: { createdAt: "asc" } }));
@@ -15,7 +16,7 @@ export async function createOperator(auth: AccessClaims, data: { nombre: string;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(710011)`;
     if (await tx.user.findUnique({ where: { email: data.email } })) throw new ApiError("CONFLICT", "Ese email ya tiene una cuenta.");
     const user = await tx.user.create({ data: { nombre: data.nombre, email: data.email, passwordHash, rol: "super_admin" }, select: safe });
-    await audit(tx, auth.userId, "operator.created", user.id);
+    await audit(tx, auth.userId, "operator.created", user.id, { persona: user.nombre });
     return user;
   });
 }
@@ -32,7 +33,7 @@ export async function updateOperator(auth: AccessClaims, id: string, data: { nom
     if (data.email && await tx.user.findFirst({ where: { email: data.email, id: { not: id } } })) throw new ApiError("CONFLICT", "Ese email ya tiene una cuenta.");
     const user = await tx.user.update({ where: { id }, data: { ...data, ...(data.email ? { googleSubject: null } : {}), ...(remove ? { deletedAt: new Date(), estado: "inactivo" as const } : {}) }, select: safe });
     if (remove || data.estado || data.email) await revoke(tx, id);
-    await audit(tx, auth.userId, remove ? "operator.deleted" : "operator.updated", id);
+    await audit(tx, auth.userId, remove ? "operator.deleted" : "operator.updated", id, { persona: user.nombre, ...cambios(remove ? {} : { Nombre: [target.nombre, user.nombre], Correo: [target.email, user.email], Estado: [target.estado, user.estado] }) });
     return user;
   });
 }
@@ -42,13 +43,19 @@ export async function tenantDetail(auth: AccessClaims, id: string) {
       id: true, nombre: true, slug: true, estado: true, createdAt: true, sitePublished: true, logoUrl: true,
       agentEnabled: true, martinaHabilitada: true, limites: true, ciclo: true, pruebaHasta: true, plan: true, configSitio: true,
       _count: { select: { users: true, properties: true, leads: true, conversations: true } },
-      users: { select: { ...safe, rol: true }, orderBy: { createdAt: "asc" } },
-      invitations: { where: { acceptedAt: null }, select: { email: true, expiresAt: true } }
+      razonSocial: true, cuit: true, cliente: { select: clienteSelect },
+      notasCliente: { select: { id: true, texto: true, createdAt: true, autor: { select: { nombre: true } } }, orderBy: { createdAt: "desc" }, take: 100 },
+      users: { where: { deletedAt: null }, select: { ...safe, rol: true }, orderBy: { createdAt: "asc" } },
+      invitations: { where: { acceptedAt: null }, select: { id: true, email: true, rol: true, expiresAt: true }, orderBy: { createdAt: "asc" } }
     } });
     if (!tenant) throw new ApiError("NOT_FOUND", "Inmobiliaria no encontrada.");
-    const activity = await tx.platformAudit.findMany({ where: { targetId: id }, orderBy: { createdAt: "desc" }, take: 20 });
-    const [{ metricas }] = await tx.$queryRaw<[{ metricas: object }]>`SELECT plataforma_metricas(${id}::uuid) AS metricas`;
-    return { ...tenant, activity, metricas, suscripcion: await suscripcionDe(tx, tenant) };
+    const [[{ metricas }], sesiones] = await Promise.all([
+      tx.$queryRaw<[{ metricas: object }]>`SELECT plataforma_metricas(${id}::uuid) AS metricas`,
+      tx.$queryRaw<{ id: string; ultimo: Date; abiertas: number }[]>`SELECT r.user_id AS id, max(r.created_at) AS ultimo, count(*) FILTER (WHERE r.revoked_at IS NULL AND r.expires_at > now())::int AS abiertas
+        FROM refresh_tokens r JOIN users u ON u.id = r.user_id WHERE u.tenant_id = ${id}::uuid GROUP BY 1`
+    ]);
+    return { ...tenant, users: tenant.users.map((u) => { const s = sesiones.find((x) => x.id === u.id); return { ...u, ultimo_ingreso: s?.ultimo ?? null, sesiones: s?.abiertas ?? 0 }; }),
+      metricas, suscripcion: await suscripcionDe(tx, { ...tenant, baja: Boolean(tenant.cliente?.bajaAt) }) };
   });
 }
 export async function listPlans(auth: AccessClaims) {
@@ -65,25 +72,29 @@ export async function createPlan(auth: AccessClaims, data: PlanInput) {
   return runWithContext(auth, async (tx) => {
     await nombreLibre(tx, data.nombre);
     const plan = await tx.plan.create({ data });
-    await audit(tx, auth.userId, "plan.created", plan.id);
+    await audit(tx, auth.userId, "plan.created", plan.id, { plan: plan.nombre });
     return plan;
   });
 }
 export async function updatePlan(auth: AccessClaims, id: string, data: PlanInput) {
   return runWithContext(auth, async (tx) => {
-    if (!await tx.plan.findUnique({ where: { id }, select: { id: true } })) throw new ApiError("NOT_FOUND", "El plan no existe.");
+    const antes = await tx.plan.findUnique({ where: { id } });
+    if (!antes) throw new ApiError("NOT_FOUND", "El plan no existe.");
     await nombreLibre(tx, data.nombre, id);
     const plan = await tx.plan.update({ where: { id }, data });
-    await audit(tx, auth.userId, "plan.updated", id);
+    const precio = (p: typeof antes, valor: typeof antes.precioMensual) => valor && `${p.moneda} ${valor}`;
+    await audit(tx, auth.userId, "plan.updated", id, { plan: plan.nombre, ...cambios({ Nombre: [antes.nombre, plan.nombre], "Por mes": [precio(antes, antes.precioMensual), precio(plan, plan.precioMensual)],
+      "Por año": [precio(antes, antes.precioAnual), precio(plan, plan.precioAnual)], ...cambiosDeLimites(antes.limites as Limites, plan.limites as Limites) }) });
     return plan;
   });
 }
 export async function deletePlan(auth: AccessClaims, id: string) {
   await runWithContext(auth, async (tx) => {
     if (await tx.tenant.count({ where: { planId: id } })) throw new ApiError("CONFLICT", "Hay inmobiliarias con este plan. Cambialas de plan antes de eliminarlo.");
-    const { count } = await tx.plan.deleteMany({ where: { id } });
-    if (!count) throw new ApiError("NOT_FOUND", "El plan no existe.");
-    await audit(tx, auth.userId, "plan.deleted", id);
+    const plan = await tx.plan.findUnique({ where: { id }, select: { nombre: true } });
+    if (!plan) throw new ApiError("NOT_FOUND", "El plan no existe.");
+    await tx.plan.delete({ where: { id } });
+    await audit(tx, auth.userId, "plan.deleted", id, { plan: plan.nombre });
   });
 }
 export async function statistics(auth: AccessClaims) {
@@ -102,6 +113,6 @@ export async function statistics(auth: AccessClaims) {
     return { totals: { tenants: tenants.length, active: tenants.filter(t => t.estado === "activo").length,
       published: tenants.filter(t => t.estado === "activo" && t.sitePublished).length, users, properties, leads, conversations,
       mensajes_mes: consumo.reduce((s, c) => s + c.mensajes, 0), tokens_mes: consumo.reduce((s, c) => s + c.tokens, 0) },
-      tenants: tenants.map(t => ({ ...t, mensajes_mes: consumo.find(c => c.id === t.id)?.mensajes ?? 0 })), propertyStates, leadStates, activity, growth, generatedAt: new Date().toISOString() };
+      tenants: tenants.map(t => ({ ...t, mensajes_mes: consumo.find(c => c.id === t.id)?.mensajes ?? 0 })), propertyStates, leadStates, activity: await conNombres(tx, activity), growth, generatedAt: new Date().toISOString() };
   });
 }

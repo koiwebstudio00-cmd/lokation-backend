@@ -161,16 +161,21 @@ export async function logout(refreshToken: string | undefined, all: boolean, use
   });
 }
 
-export async function forgotPassword(email: string) {
-  await runWithContext(AUTH_CTX, async (tx) => {
+/** Sin correo configurado, en desarrollo devuelve el enlace para entregarlo a mano. */
+export async function crearEnlaceDeClave(email: string) {
+  return runWithContext(AUTH_CTX, async (tx) => {
     const user = await tx.user.findFirst({ where: { email, estado: "activo" } });
-    if (!user) return; // misma respuesta exista o no
+    if (!user) return { enviado: false };
     const token = randomToken();
     await tx.passwordReset.create({
       data: { userId: user.id, tokenHash: sha256(token), expiresAt: addHours(RESET_TTL_HOURS) }
     });
-    await sendMail(resetEmail(user.email, token));
+    return { enviado: await sendMail(resetEmail(user.email, token)),
+      devUrl: config.NODE_ENV !== "production" && !mailConfigured() ? `${config.FRONT_URL}/actualizar-clave?token=${token}` : undefined };
   });
+}
+export async function forgotPassword(email: string) {
+  await crearEnlaceDeClave(email); // misma respuesta exista o no
 }
 
 export async function resetPassword(token: string, password: string) {
@@ -221,6 +226,14 @@ export async function acceptInvitation(
     await tx.invitation.update({ where: { id: inv.id }, data: { acceptedAt: new Date() } });
     return createSession(tx, { ...user, tenant: inv.tenant }, userAgent);
   });
+}
+
+/** El correo identifica a la persona en toda la plataforma. */
+export async function exigirCorreoLibre(tx: Tx, email: string, invitacion?: string) {
+  if (await tx.user.findUnique({ where: { email }, select: { id: true } })) throw new ApiError("CONFLICT", "Ese email ya tiene una cuenta en Cubiko.");
+  if (await tx.invitation.findFirst({ where: { email, acceptedAt: null, expiresAt: { gt: new Date() }, id: { not: invitacion } }, select: { id: true } })) {
+    throw new ApiError("CONFLICT", "Ese email ya tiene una invitación pendiente.");
+  }
 }
 
 /** Crea una invitación + email. Reutilizado por tenants (alta) y users (equipo). */
