@@ -3,6 +3,7 @@ import { ApiError } from "../../lib/errors.js";
 import type { Limites } from "../../lib/limites.js";
 import { hashPassword } from "../../lib/passwords.js";
 import type { AccessClaims } from "../../lib/tokens.js";
+import { suscripcionDe } from "../suscripcion/service.js";
 import { audit, revoke } from "./security.js";
 const safe = { id: true, nombre: true, email: true, estado: true, createdAt: true } as const;
 export async function listOperators(auth: AccessClaims) {
@@ -39,7 +40,7 @@ export async function tenantDetail(auth: AccessClaims, id: string) {
   return runWithContext(auth, async (tx) => {
     const tenant = await tx.tenant.findUnique({ where: { id }, select: {
       id: true, nombre: true, slug: true, estado: true, createdAt: true, sitePublished: true, logoUrl: true,
-      agentEnabled: true, martinaHabilitada: true, limites: true, plan: { select: { id: true, nombre: true, limites: true } }, configSitio: true,
+      agentEnabled: true, martinaHabilitada: true, limites: true, ciclo: true, pruebaHasta: true, plan: true, configSitio: true,
       _count: { select: { users: true, properties: true, leads: true, conversations: true } },
       users: { select: { ...safe, rol: true }, orderBy: { createdAt: "asc" } },
       invitations: { where: { acceptedAt: null }, select: { email: true, expiresAt: true } }
@@ -47,13 +48,13 @@ export async function tenantDetail(auth: AccessClaims, id: string) {
     if (!tenant) throw new ApiError("NOT_FOUND", "Inmobiliaria no encontrada.");
     const activity = await tx.platformAudit.findMany({ where: { targetId: id }, orderBy: { createdAt: "desc" }, take: 20 });
     const [{ metricas }] = await tx.$queryRaw<[{ metricas: object }]>`SELECT plataforma_metricas(${id}::uuid) AS metricas`;
-    return { ...tenant, activity, metricas };
+    return { ...tenant, activity, metricas, suscripcion: await suscripcionDe(tx, tenant) };
   });
 }
 export async function listPlans(auth: AccessClaims) {
   return runWithContext(auth, (tx) => tx.plan.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }], include: { _count: { select: { tenants: true } } } }));
 }
-type PlanInput = { nombre: string; limites: Limites };
+type PlanInput = { nombre: string; limites: Limites; moneda: string; precioMensual: number | null; precioAnual: number | null };
 /** El índice único es la garantía; esto solo da un mensaje claro. */
 async function nombreLibre(tx: Tx, nombre: string, id?: string) {
   if (await tx.plan.findFirst({ where: { nombre: { equals: nombre, mode: "insensitive" }, id: { not: id } }, select: { id: true } })) {

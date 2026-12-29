@@ -21,6 +21,7 @@ import { oportunidadesRoutes } from "./modules/agent/oportunidades.routes.js";
 import { agentRoutes, conversationRoutes } from "./modules/agent/routes.js";
 import { analyticsRoutes } from "./modules/analytics/routes.js";
 import { platformRoutes } from "./modules/platform/routes.js";
+import { suscripcionRoutes } from "./modules/suscripcion/routes.js";
 import { authRoutes } from "./modules/auth/routes.js";
 import { gestionRoutes } from "./modules/crm/gestion.routes.js";
 import { crmRoutes } from "./modules/crm/routes.js";
@@ -99,6 +100,7 @@ export function buildApp() {
   v1.use(pushRoutes);
   v1.use(authRoutes);
   v1.use(platformRoutes);
+  v1.use(suscripcionRoutes);
   v1.use(tenantRoutes);
   v1.use(userRoutes);
   v1.use(propertyRoutes);

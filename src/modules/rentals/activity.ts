@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { csv } from "../../lib/csv.js";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { deleteRentalPdf } from "../../lib/rental-documents-storage.js";
@@ -87,11 +88,6 @@ function filters(q: z.infer<typeof query>) {
   return Prisma.join(clauses, " AND ");
 }
 
-function csvCell(value: unknown) {
-  const text = value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
-  return /[";\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
 function changesText(changes: unknown) {
   if (!changes || typeof changes !== "object") return "";
   return Object.entries(changes as Record<string, { antes: unknown; despues: unknown }>)
@@ -130,10 +126,10 @@ rentalActivityRoutes.get("/rental-activity", async (req, res) => {
       return `${part.day}/${part.month}/${part.year} ${part.hour}:${part.minute}`;
     };
     const lines = result.rows.map((r) => [stamp(r.created_at), r.actor_name, r.actor_type, r.action, r.summary,
-      r.property_title, changesText(r.changes), r.reason].map(csvCell).join(";"));
+      r.property_title, changesText(r.changes), r.reason]);
     res.set("Content-Type", "text/csv; charset=utf-8")
       .set("Content-Disposition", `attachment; filename="actividad-alquileres.csv"`)
-      .send("﻿" + [header.join(";"), ...lines].join("\r\n"));
+      .send(csv(header, lines));
     return;
   }
   res.json({

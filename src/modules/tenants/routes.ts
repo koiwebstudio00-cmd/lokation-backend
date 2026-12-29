@@ -106,11 +106,11 @@ tenantRoutes.patch("/tenants/:id", requireRole("super_admin"), async (req, res) 
   const id = z.string().uuid().parse(req.params.id);
   const body = z.union([
     z.object({ estado: z.enum(["activo", "suspendido"]) }).strict(),
-    z.object({ plan_id: z.string().uuid().nullable(), limites: limitesSchema, martina: z.boolean() }).partial().strict()
+    z.object({ plan_id: z.string().uuid().nullable(), limites: limitesSchema, martina: z.boolean(), ciclo: z.enum(["mensual", "anual"]), prueba_hasta: z.string().date().nullable() }).partial().strict()
       .refine((b) => Object.keys(b).length > 0, "No hay cambios para guardar.")
   ]).parse(req.body);
   const tenant = "estado" in body
     ? await tenants.setTenantEstado(req.auth!, id, body.estado)
-    : await tenants.updateTenantPlan(req.auth!, id, { planId: body.plan_id, limites: body.limites, martina: body.martina });
+    : await tenants.updateTenantPlan(req.auth!, id, { planId: body.plan_id, limites: body.limites, martina: body.martina, ciclo: body.ciclo, pruebaHasta: body.prueba_hasta });
   res.json({ tenant });
 });

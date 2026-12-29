@@ -56,7 +56,7 @@
 | POST | `/tenants` | super_admin | `{ nombre, slug, admin_email, plan_id?, martina? }` → crea tenant + invitación de admin (ver `onboarding.md`). Sin `plan_id` usa el plan más antiguo |
 | GET | `/tenants/current` | admin, agente | Tenant propio con config |
 | PATCH | `/tenants/current` | admin | `{ logo_url?, config_sitio?, agente_activo?, seguimiento_activo?, seguimiento_mensaje_1?, seguimiento_mensaje_2? }`. Los mensajes son texto no vacío de hasta 1000 caracteres |
-| PATCH | `/tenants/:id` | super_admin | `{ estado }` suspende o reactiva. `{ plan_id?, limites?, martina? }` cambia el plan, las excepciones o habilita Martina |
+| PATCH | `/tenants/:id` | super_admin | `{ estado }` suspende o reactiva. `{ plan_id?, limites?, martina?, ciclo?, prueba_hasta? }` cambia el plan, las excepciones, la suscripción o habilita Martina |
 | GET | `/tenants/current/consumo` | admin | Mensajes y seguimientos de Martina de este mes, con su límite |
 
 *(Dominios/subdominios custom: fuera de alcance por ahora.)*
@@ -181,9 +181,11 @@ Solo el sistema establece `con_agente`. Para devolver a `para_contactar` se exig
 
 | Operación | Acceso y resultado |
 | --- | --- |
-| `GET /v1/tasks?leadId=<uuid>` | Mantiene paginación y filtros. Solo cuenta vínculos visibles. Cada tarea lleva `consulta` con `leadId` y `lead.assignedTo`, o null. |
-| `POST /v1/tasks` | Admin. Agregar `leadId` opcional, `assignedToId` de un admin o del vendedor vigente y `dueDate` opcional en formato AAAA-MM-DD. |
-| `PATCH /v1/tasks/:id` | Admin puede cambiar el vínculo o quitarlo mediante `leadId: null`. El responsable puede cambiar únicamente `status`. |
+| `GET /v1/tasks` | Filtros: `leadId`, `propertyId`, `q` (título, detalle, propiedad o persona), `status` (`abierta`, `pendiente`, `en_curso`, `completada`, `cancelada`), `priority`, `assignedToId`, `page` y `limit` (hasta 50). Primero las abiertas, por prioridad y vencimiento; después las cerradas, de la más reciente a la más vieja. `meta` trae `prioridades: { alta, normal, baja }`, con los demás filtros aplicados, y `vencidas`. Cada tarea lleva `property` y, si se puede ver la consulta, `consulta: { leadId, lead: { assignedTo, nombre, telefono, property } }`; si no, null. |
+| `GET /v1/tasks/:id` | `{ task, historial, contactos }`. `historial` son los cambios con su autor; en la creación, `autor: null` es Martina. `contactos` son las últimas personas a las que se les pasó una tarea. |
+| `POST /v1/tasks/:id/compartir` | Admin o responsable. `{ nombre, telefono? }`, con el teléfono en formato internacional sin `+`. Deja registrado a quién se le pasó; el mensaje lo manda la persona desde su WhatsApp, no la API. |
+| `POST /v1/tasks` | Admin. Agregar `leadId` opcional, `assignedToId` de un admin o del vendedor vigente, `propertyId` opcional y `dueDate` opcional en formato AAAA-MM-DD. Si la recibe otra persona, se le avisa. |
+| `PATCH /v1/tasks/:id` | Admin puede cambiar los vínculos o quitarlos mediante `leadId: null` o `propertyId: null`. El responsable puede cambiar únicamente `status`. |
 | `martina` en cada tarea | Pedido de un inquilino o propietario que anotó Martina: `{ tipo, contacto, requestId, conversation: { leadId } }`, o null. `contacto` es `inquilino`, `propietario` o `sin_verificar`. `leadId` también filtra estas tareas. El estado de la tarea y el de la solicitud se siguen entre sí. |
 
 Para una tarea vinculada, elegir como título Coordinar visita, Realizar seguimiento, Preparar propuesta o Revisar documentación. La descripción queda vacía. El estado de la tarea es independiente de visitas, etapas y cierres.
@@ -295,7 +297,7 @@ vendedor, silencia el bot y marca la atención con usuario desconocido; uno con
 
 ### Planes, límites y consumo
 
-`super_admin` administra los planes en `/platform/plans` (`GET`, `POST`, `PATCH /:id`, `DELETE /:id`; un plan en uso no se elimina). Un plan es `{ nombre, limites }`. Las claves de `limites` son `propiedades`, `usuarios`, `canales`, `mensajes_ia`, `seguimientos` y `contratos_ia`; `null` o ausente es sin límite. `tenants.limites` guarda las excepciones de una inmobiliaria con la misma forma: una clave presente pisa al plan.
+`super_admin` administra los planes en `/platform/plans` (`GET`, `POST`, `PATCH /:id`, `DELETE /:id`; un plan en uso no se elimina). Un plan es `{ nombre, limites, moneda, precioMensual, precioAnual }`; un precio `null` es sin precio. Las claves de `limites` son `propiedades`, `usuarios`, `canales`, `mensajes_ia`, `seguimientos` y `contratos_ia`; `null` o ausente es sin límite. `tenants.limites` guarda las excepciones de una inmobiliaria con la misma forma: una clave presente pisa al plan.
 
 | Límite | Al completarlo |
 |---|---|
@@ -305,6 +307,19 @@ vendedor, silencia el bot y marca la atención con usuario desconocido; uno con
 | `contratos_ia` (mes) | Los contratos en PDF se siguen subiendo, pero no se leen: se cargan a mano con el archivo a la vista |
 
 El mes es calendario, en horario de Tucumán. Se avisa a los administradores al 80 % y al completar cada cupo; al completarlo también a la plataforma. Un mensaje se cuenta al enviarse: borrar la consulta no devuelve cupo.
+
+### Suscripción y Mi cuenta
+
+| Ruta | Acceso y resultado |
+| --- | --- |
+| `GET /cuenta` | Admin. `estado` (`prueba`, `al_dia`, `vencida`, `suspendida` o `sin_vencimiento`), `desde` y `vence` del período que corre, `ciclo`, `plan` con su precio, `limites`, `uso`, `inmobiliaria`, `pagos` sin los anulados y la última `solicitud` de datos. |
+| `POST /cuenta/datos` | Admin. Pide una copia de los datos y avisa a la plataforma. 409 si hay otra sin enviar. |
+| `POST /platform/tenants/:id/pagos` | super_admin. `{ fecha, desde, hasta, moneda, importe, medio, nota? }`. `nota` es interna. |
+| `POST /platform/tenants/:id/pagos/:pago/anular` | super_admin. Deja de contar para el vencimiento; el registro queda. |
+| `GET /platform/tenants/:id/datos` | super_admin, solo con un pedido pendiente. `.zip` con una planilla por tema: propiedades, personas, consultas, mensajes, contratos, cargos, pagos y tareas. |
+| `POST /platform/tenants/:id/datos/enviar` | super_admin. `{ por: "correo" }` la manda a quien la pidió; `{ por: "manual" }` la marca como enviada. |
+
+`vence` es la fecha más lejana entre el fin de la prueba y lo que cubren los pagos. Una cuenta vencida sigue funcionando: la suspensión se hace a mano. Cinco días antes de vencer, y otra vez al vencer, sale un aviso a los administradores; el segundo también a la plataforma. `GET /tenants` y `GET /platform/tenants/:id` incluyen el estado de cuenta.
 
 `consumo_mensual` suma mensajes, seguimientos y los tokens que informa `agent-ia` en `uso` (respuestas, lectura de adjuntos y pruebas). `GET /platform/tenants/:id` agrega `metricas`: uso del plan, actividad del mes y doce meses de consumo. Son solo totales, sin nombres, teléfonos ni mensajes.
 

@@ -432,8 +432,13 @@ model Tenant {
   planId                String?      @map("plan_id") @db.Uuid
   limites               Json         @default("{}")
   martinaHabilitada     Boolean      @default(false) @map("martina_habilitada")
+  /// `mensual` o `anual`. El vencimiento sale de la prueba y de los pagos.
+  ciclo                 String       @default("mensual")
+  pruebaHasta           DateTime?    @map("prueba_hasta") @db.Date
   createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  pagosSuscripcion      PagoSuscripcion[]
+  solicitudesDatos      SolicitudDatos[]
   notifications         Notification[]
   users                 User[]
   invitations           Invitation[]
@@ -494,10 +499,48 @@ model Plan {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   nombre    String
   limites   Json     @default("{}")
+  moneda        String   @default("USD")
+  precioMensual Decimal? @map("precio_mensual") @db.Decimal(12, 2)
+  precioAnual   Decimal? @map("precio_anual") @db.Decimal(12, 2)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   tenants   Tenant[]
 
   @@map("planes")
+}
+
+/// Pago de la inmobiliaria a Cubiko. Lo carga la plataforma; no se borra, se anula.
+model PagoSuscripcion {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  fecha      DateTime  @db.Date
+  desde      DateTime  @db.Date
+  hasta      DateTime  @db.Date
+  moneda     String
+  importe    Decimal   @db.Decimal(12, 2)
+  medio      String
+  nota       String?
+  creadoPor  String?   @map("creado_por") @db.Uuid
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  anuladoPor String?   @map("anulado_por") @db.Uuid
+  anuladoAt  DateTime? @map("anulado_at") @db.Timestamptz(6)
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([tenantId, hasta(sort: Desc)], map: "pagos_suscripcion_tenant")
+  @@map("pagos_suscripcion")
+}
+
+/// Pedido de una copia de los datos. Hay uno pendiente por inmobiliaria, como máximo.
+model SolicitudDatos {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  enviadaPor String?   @map("enviada_por") @db.Uuid
+  enviadaAt  DateTime? @map("enviada_at") @db.Timestamptz(6)
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("solicitudes_datos")
 }
 
 /// Lo escriben un trigger de mensajes y `consumo_ia`, nunca la aplicación.
@@ -536,6 +579,7 @@ model User {
   googleSubject     String?            @unique @map("google_subject")
   deletedAt         DateTime?          @map("deleted_at") @db.Timestamptz(6)
   notifications     Notification[]
+  solicitudesDatos  SolicitudDatos[]
   pushSubscriptions PushSubscription[]
   pushSalientes     PushSaliente[]
   security          UserSecurity?
@@ -592,6 +636,7 @@ model User {
 }
 
 model Property {
+  teamTasks TeamTask[]
   fic_relations fic_relations[]
   captations    Captation[]
 
@@ -2054,8 +2099,15 @@ model TeamTask {
   status       String    @default("pendiente")
   priority     String    @default("normal")
   dueDate      DateTime? @map("due_date") @db.Date
+  propertyId   String?   @map("property_id") @db.Uuid
+  /// Última persona de afuera a la que se le pasó por WhatsApp.
+  sharedName   String?   @map("shared_name")
+  sharedPhone  String?   @map("shared_phone")
+  sharedAt     DateTime? @map("shared_at") @db.Timestamptz(6)
   createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  property     Property? @relation(fields: [propertyId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  events       TeamTaskEvent[]
   tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   assignedTo   User      @relation("taskAssignee", fields: [assignedToId, tenantId], references: [id, tenantId])
   createdBy    User      @relation("taskCreator", fields: [createdById, tenantId], references: [id, tenantId])
@@ -2063,7 +2115,23 @@ model TeamTask {
   @@index([tenantId, status, dueDate])
   @@index([tenantId, assignedToId, createdAt(sort: Desc)])
   @@unique([id,tenantId])
+  @@index([propertyId])
   @@map("team_tasks")
+}
+
+/// La escribe un trigger. Sin actor, la anotó Martina.
+model TeamTaskEvent {
+  id        BigInt   @id @default(autoincrement())
+  tenantId  String   @map("tenant_id") @db.Uuid
+  taskId    String   @map("task_id") @db.Uuid
+  actorId   String?  @map("actor_id") @db.Uuid
+  action    String
+  detail    String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  task      TeamTask @relation(fields: [taskId, tenantId], references: [id, tenantId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([taskId, id(sort: Desc)])
+  @@map("team_task_events")
 }
 
 /// Append-only conditions; same-period corrections retain earlier versions.

@@ -3,6 +3,7 @@ import { searchFilter } from "./search.js";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { csv } from "../../lib/csv.js";
 import { ApiError } from "../../lib/errors.js";
 import type { Tx } from "../../lib/prisma.js";
 import { deleteRentalPdf, detectPrivateFile, readRentalPdf, savePrivateFile } from "../../lib/rental-documents-storage.js";
@@ -372,15 +373,14 @@ rentalPaymentRoutes.get("/rental-payments", async (req, res) => {
     return { rows, total: count!.n, totals, byMethod };
   });
   if (q.formato === "csv") {
-    const cell = (v: string) => (/[";\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v);
     const d = (v: Date | string) => new Date(v).toISOString().slice(0, 10).split("-").reverse().join("/");
     const amount = (v: string) => new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(v));
     const header = ["Fecha", "Inquilino", "Pagó", "Propiedad", "Períodos", "Medio", "Moneda", "Importe", "Comprobante", "Estado", "Registró"];
     const lines = result.rows.map((r) => [d(r.paid_at), r.tenant ?? "", r.payer_is_tenant ? "" : (r.payer ?? ""), r.property,
       (r.periods ?? []).map((p) => d(p.period).slice(3)).join(", "), methodLabels[r.method as PaymentMethod] ?? r.method, r.currency, amount(r.amount),
-      r.attachment ? "Sí" : "No", r.voided_at ? "Revertido" : "Registrado", r.created_by ?? ""].map((v) => cell(String(v))).join(";"));
+      r.attachment ? "Sí" : "No", r.voided_at ? "Revertido" : "Registrado", r.created_by]);
     res.set("Content-Type", "text/csv; charset=utf-8").set("Content-Disposition", 'attachment; filename="pagos-recibidos.csv"')
-      .send("﻿" + [header.join(";"), ...lines].join("\r\n"));
+      .send(csv(header, lines));
     return;
   }
   res.json({ data: result.rows.map(batchJson), totals: result.totals, byMethod: result.byMethod,
@@ -478,17 +478,15 @@ rentalPaymentRoutes.get("/rental-received", async (req, res) => {
     return { rows, total: count!.n, totals };
   });
   if (q.formato === "csv") {
-    const cell = (v: string) => (/[";\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v);
     const d = (v: Date | string) => new Date(v).toISOString().slice(0, 10).split("-").reverse().join("/");
     const amount = (v: string) => new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(v));
     const labels: Record<string, string> = { cobrado: "Cobrado", parcial: "Parcial", pendiente: "Pendiente", vencido: "Vencido", revertido: "Revertido" };
     const header = ["Fecha", "Inquilino", "Pagó", "Propietario", "Propiedad", "Períodos", "Medio", "Moneda", "Importe", "Comprobante", "Estado"];
     const lines = result.rows.map((r) => [d(r.date), r.tenant ?? "", r.payer ?? "", r.owner ?? "", r.property,
       (r.periods ?? []).map((p) => d(p.period).slice(3)).join(", "), r.method ? (methodLabels[r.method as PaymentMethod] ?? r.method) : "",
-      r.currency, amount(r.amount), r.kind === "cobro" ? (r.attachment ? "Sí" : "No") : "", labels[r.status] ?? r.status]
-      .map((v) => cell(String(v))).join(";"));
+      r.currency, amount(r.amount), r.kind === "cobro" ? (r.attachment ? "Sí" : "No") : "", labels[r.status] ?? r.status]);
     res.set("Content-Type", "text/csv; charset=utf-8").set("Content-Disposition", 'attachment; filename="pagos-recibidos.csv"')
-      .send("\uFEFF" + [header.join(";"), ...lines].join("\r\n"));
+      .send(csv(header, lines));
     return;
   }
   res.json({

@@ -5,6 +5,8 @@ export interface Mail {
   to: string;
   subject: string;
   text: string;
+  /** Contenido en base64. */
+  attachments?: { filename: string; content: string }[];
 }
 
 export function mailConfigured(): boolean {
@@ -35,7 +37,7 @@ export async function sendMail(mail: Mail): Promise<boolean> {
         method: "POST",
         headers: { Authorization: `Bearer ${config.RESEND_API_KEY}`, "Content-Type": "application/json" },
         body: JSON.stringify({ from: config.EMAIL_FROM, ...mail }),
-        signal: AbortSignal.timeout(4000)
+        signal: AbortSignal.timeout(mail.attachments ? 30_000 : 4000)
       });
       if (!response.ok) throw new Error("Resend rejected request");
       const data = await response.json() as { id?: string };
@@ -47,7 +49,7 @@ export async function sendMail(mail: Mail): Promise<boolean> {
       console.info("[mail-dev] envío omitido: configurar RESEND_API_KEY y EMAIL_FROM.");
       return false;
     }
-    await t.sendMail({ from: config.EMAIL_FROM, ...mail });
+    await t.sendMail({ from: config.EMAIL_FROM, ...mail, attachments: mail.attachments?.map((a) => ({ ...a, encoding: "base64" })) });
     return true;
   } catch {
     // No registrar tokens, destinatarios ni respuestas del proveedor.
@@ -61,6 +63,15 @@ export function invitationEmail(to: string, token: string, tenantNombre: string)
     to,
     subject: `Invitación a ${tenantNombre}`,
     text: `Te invitaron a sumarte a ${tenantNombre}.\n\nAceptá la invitación acá (vence en 7 días):\n${config.FRONT_URL}/aceptar-invitacion?token=${token}`
+  };
+}
+
+export function dataCopyEmail(to: string, nombre: string, tenantNombre: string, archivo: { nombre: string; contenido: Buffer }): Mail {
+  return {
+    to,
+    subject: `Copia de los datos de ${tenantNombre}`,
+    text: `Hola ${nombre}:\n\nAdjuntamos la copia de los datos de ${tenantNombre} que pediste desde Mi cuenta. Es un archivo comprimido con una planilla por tema, que se abre con Excel.\n\nIncluye datos personales de clientes, inquilinos y propietarios: guardalo en un lugar seguro.\n\nCubiko`,
+    attachments: [{ filename: archivo.nombre, content: archivo.contenido.toString("base64") }]
   };
 }
 

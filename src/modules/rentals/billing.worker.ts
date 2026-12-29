@@ -3,8 +3,8 @@ import { Prisma } from "@prisma/client";
 import { runWithContext } from "../../lib/prisma.js";
 import { actualizarIndices, leerIndices, proponer, sumarMeses } from "./indices.js";
 
-export function rentalDay() {
-  return new Date(Date.now() + config.TZ_OFFSET_HORAS * 3600000)
+export function rentalDay(momento = Date.now()) {
+  return new Date(momento + config.TZ_OFFSET_HORAS * 3600000)
     .toISOString()
     .slice(0, 10);
 }

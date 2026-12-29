@@ -3,6 +3,7 @@ import { config } from "../../config.js";
 import type { Limites } from "../../lib/limites.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
+import { resumenDeCuentas } from "../suscripcion/service.js";
 import { audit } from "../platform/security.js";
 import { createInvitation } from "../auth/service.js";
 
@@ -14,17 +15,18 @@ const ctxOf = (a: AccessClaims) => ({
 
 export async function listTenants(auth: AccessClaims) {
   return runWithContext(ctxOf(auth), async (tx) => {
-    const [tenants, consumo] = await Promise.all([
+    const [tenants, consumo, cuentaDe] = await Promise.all([
       tx.tenant.findMany({
         orderBy: { createdAt: "desc" },
         include: { _count: { select: { users: true } }, plan: { select: { id: true, nombre: true, limites: true } } }
       }),
       tx.$queryRaw<{ id: string; mensajes: number }[]>`
         SELECT tenant_id AS id, sum(cantidad)::int AS mensajes FROM consumo_mensual
-        WHERE mes=mes_de(now()) AND concepto='mensaje' GROUP BY 1`
+        WHERE mes=mes_de(now()) AND concepto='mensaje' GROUP BY 1`,
+      resumenDeCuentas(tx)
     ]);
     const usados = new Map(consumo.map((c) => [c.id, c.mensajes]));
-    return tenants.map((t) => ({ ...t, mensajes_mes: usados.get(t.id) ?? 0 }));
+    return tenants.map((t) => ({ ...t, ...cuentaDe(t), mensajes_mes: usados.get(t.id) ?? 0 }));
   });
 }
 
@@ -36,7 +38,7 @@ export async function createTenant(
     const slugTaken = await tx.tenant.findUnique({ where: { slug: data.slug } });
     if (slugTaken) throw new ApiError("CONFLICT", "Ese slug ya está en uso.");
     const userTaken = await tx.user.findUnique({ where: { email: data.adminEmail } });
-    if (userTaken) throw new ApiError("CONFLICT", "Ese email ya tiene una cuenta en Lokation.");
+    if (userTaken) throw new ApiError("CONFLICT", "Ese email ya tiene una cuenta en Cubiko.");
     const pendingInvitation = await tx.invitation.findFirst({ where: {
       email: data.adminEmail, acceptedAt: null, expiresAt: { gt: new Date() }
     } });
@@ -160,11 +162,11 @@ export async function updateCurrentTenant(
   });
 }
 
-/** Lo que solo decide la plataforma: plan, excepciones de sus límites y Martina. */
+/** Lo que solo decide la plataforma: plan, excepciones de sus límites, suscripción y Martina. */
 export async function updateTenantPlan(
   auth: AccessClaims,
   id: string,
-  data: { planId?: string | null; limites?: Limites; martina?: boolean }
+  data: { planId?: string | null; limites?: Limites; martina?: boolean; ciclo?: string; pruebaHasta?: string | null }
 ) {
   if (data.martina) exigirServicioDeMartina();
   return runWithContext(ctxOf(auth), async (tx) => {
@@ -177,11 +179,14 @@ export async function updateTenantPlan(
     const tenant = await tx.tenant.update({ where: { id }, data: {
       ...(data.planId !== undefined && { planId: data.planId }),
       ...(data.limites && { limites: data.limites }),
+      ...(data.ciclo && { ciclo: data.ciclo }),
+      ...(data.pruebaHasta !== undefined && { pruebaHasta: data.pruebaHasta && new Date(data.pruebaHasta) }),
       // Al habilitarla queda atendiendo; la inmobiliaria puede pausarla desde su panel.
       ...(cambiaMartina && { martinaHabilitada: data.martina, agentEnabled: data.martina })
     } });
     if (cambiaMartina && !data.martina) await cancelarSeguimientos(tx, id);
     if (cambiaMartina) await audit(tx, auth.userId, data.martina ? "tenant.martina.enabled" : "tenant.martina.disabled", id);
+    if (data.ciclo || data.pruebaHasta !== undefined) await audit(tx, auth.userId, "tenant.suscripcion.updated", id);
     if (data.planId !== undefined || data.limites) await audit(tx, auth.userId, "tenant.plan.updated", id);
     return tenant;
   });

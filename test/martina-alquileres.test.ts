@@ -95,7 +95,7 @@ describe.runIf(DB_AVAILABLE)("Martina anota pedidos de alquileres", () => {
     const { body } = await admin.get("/tasks").expect(200);
     expect(body.data).toHaveLength(1);
     expect(body.data[0]).toMatchObject({ title: "Reclamo: Pérdida de agua en la cocina", priority: "alta", status: "pendiente",
-      assignedToId: a.admin.id, martina: { tipo: "reclamo", contacto: "inquilino", requestId: solicitud!.id, conversation: { leadId: hilo.leadId } } });
+      assignedToId: a.admin.id, property: { titulo: "Belgrano" }, martina: { tipo: "reclamo", contacto: "inquilino", requestId: solicitud!.id, conversation: { leadId: hilo.leadId } } });
     expect(body.data[0].description).toContain("Ana Belgrano (inquilino)\nBelgrano · Belgrano 100\nTeléfono: 5493815551234");
     expect((await admin.get("/tasks?leadId=" + hilo.leadId)).body.meta.total).toBe(1);
 
@@ -145,7 +145,7 @@ describe.runIf(DB_AVAILABLE)("Martina anota pedidos de alquileres", () => {
     await db().conversation.update({ where: { id: hilo.id }, data: { canal: "web", canalRef: "3815551234" } });
     expect((await contextoDelModelo(a.tenant.id, hilo.id, 20)).alquileres.contactos).toEqual([]);
     await registrarPedido(a.tenant.id, hilo.id, reclamo({ turn_id: turno("b"), tipo: "consulta", nombre: "Ana", direccion: "Lamadrid 100" }));
-    const [web] = (await admin.get("/tasks")).body.data;
+    const [, web] = (await admin.get("/tasks")).body.data;
     expect(web).toMatchObject({ priority: "normal", martina: { contacto: "sin_verificar" } });
     expect(web.description).not.toContain("Teléfono");
   });

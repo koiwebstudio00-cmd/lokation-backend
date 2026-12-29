@@ -100,7 +100,7 @@ export async function enviarPrueba(auth: AccessClaims) {
       throw new ApiError("VALIDATION_ERROR", "No tenés dispositivos con avisos activos.");
     }
     const envio = await tx.pushSaliente.create({
-      data: { tenantId: auth.tenantId!, userId: auth.userId, tipo: "prueba", ...AVISO_PRUEBA, link: "/perfil" },
+      data: { tenantId: auth.tenantId!, userId: auth.userId, tipo: "prueba", ...AVISO_PRUEBA, link: "/cuenta?seccion=perfil" },
       select: { id: true }
     });
     return { envio_id: envio.id };

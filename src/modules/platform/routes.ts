@@ -24,7 +24,8 @@ platformRoutes.post("/auth/passkey/verify", limiter, async (req, res) => {
 platformRoutes.use("/platform", requireAuth, requireRole("super_admin"));
 platformRoutes.get("/platform/stats", async (req, res) => res.json(await platform.statistics(req.auth!)));
 platformRoutes.get("/platform/tenants/:id", async (req, res) => res.json({ tenant: await platform.tenantDetail(req.auth!, uuid.parse(req.params.id)) }));
-const plan = z.object({ nombre: z.string().trim().min(2).max(60), limites: limitesSchema }).strict();
+const precio = z.number().min(0).max(9_999_999_999).multipleOf(0.01).nullable().default(null);
+const plan = z.object({ nombre: z.string().trim().min(2).max(60), limites: limitesSchema, moneda: z.enum(["USD", "ARS"]).default("USD"), precioMensual: precio, precioAnual: precio }).strict();
 platformRoutes.get("/platform/plans", async (req, res) => res.json({ data: await platform.listPlans(req.auth!) }));
 platformRoutes.post("/platform/plans", async (req, res) => res.status(201).json({ plan: await platform.createPlan(req.auth!, plan.parse(req.body)) }));
 platformRoutes.patch("/platform/plans/:id", async (req, res) => res.json({ plan: await platform.updatePlan(req.auth!, uuid.parse(req.params.id), plan.parse(req.body)) }));

@@ -189,7 +189,9 @@ Tests de integración obligatorios por tabla: (a) usuario de tenant B no ve/edit
 | `tenants.plan_id`, `limites`, `martina_habilitada` | Cambia | Lee | Lee su inmobiliaria |
 | `consumo_mensual` | Lee | Lee el suyo | — |
 
-El trigger `tenant_solo_plataforma` rechaza que otro rol cambie el plan, los límites o la habilitación, aunque la política de `tenants` le permita editar su fila. Nadie escribe `consumo_mensual` desde la API: lo hacen el trigger de mensajes y `consumo_ia` (`worker` y `admin`, solo en su inmobiliaria). `plataforma_metricas` devuelve totales y solo a `super_admin`. Cobertura: `test/planes.test.ts`.
+La suscripción sigue la misma regla. `pagos_suscripcion` la carga y anula solo `super_admin`; el admin lee los pagos de su inmobiliaria y no hay `DELETE`. En `solicitudes_datos` el admin crea la suya y la lee; solo `super_admin` la marca como enviada. El plan propio se lee con `cuenta_propia()`, porque `planes` no se abre a las inmobiliarias. La copia de los datos se arma con el contexto del admin que la pidió, así que RLS la limita a su inmobiliaria, y la plataforma solo puede bajarla con un pedido pendiente; cada descarga queda en `platform_audit`. Cobertura: `test/suscripcion.test.ts`.
+
+El trigger `tenant_solo_plataforma` rechaza que otro rol cambie el plan, los límites, el período de pago, la prueba o la habilitación, aunque la política de `tenants` le permita editar su fila. Nadie escribe `consumo_mensual` desde la API: lo hacen el trigger de mensajes y `consumo_ia` (`worker` y `admin`, solo en su inmobiliaria). `plataforma_metricas` devuelve totales y solo a `super_admin`. Cobertura: `test/planes.test.ts`.
 
 ## CRM comercial
 
@@ -218,6 +220,8 @@ La función `crm_canal_activo` solo devuelve un booleano. Valida tenant, convers
 La tabla `lead_ficha_ediciones` solo admite lectura e inserción para el rol de aplicación bajo RLS. Se exige el tenant, el actor de la sesión, la consulta abierta y la capacidad `crm_ficha_editable`. El vendedor debe ser el responsable vigente. Cada edición se serializa por consulta y guarda su ámbito, versión, actor, fecha y motivo. El contexto interno de Martina puede leer para proyectar valores, pero no insertar, cambiar ni liberar correcciones. La API del motor omite motivos y autores. `criterios_fuente` conserva la última extracción antes de aplicar los valores protegidos a las coincidencias.
 
 ### Seguimiento y tareas del CRM
+
+`team_tasks.property_id` usa una clave compuesta con el tenant: una tarea no puede apuntar a una propiedad de otra inmobiliaria. El responsable que no es admin cambia el estado y registra a quién se la pasó (`shared_*`); el trigger `guard_task_update` rechaza el resto, aunque la API se equivoque. `team_task_events` guarda cada cambio con su autor: lo escribe un trigger y se lee con la tarea. Cobertura: `test/tareas.test.ts`.
 
 `tareas_consultas` tiene claves compuestas por tenant y RLS propia. Un admin puede vincular una tarea a una consulta de su inmobiliaria con lectura habilitada. El vendedor necesita ser responsable vigente de ambos registros. Tras reasignar la consulta, pierde el vínculo incluso en las respuestas a cambios de estado. Community conserva las tareas ordinarias sin acceso a vínculos. Los títulos neutros y la descripción vacía evitan que una tarea conserve detalles del interesado.
 

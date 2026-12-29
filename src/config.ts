@@ -21,7 +21,7 @@ const envSchema = z.object({
   // directamente no manda la cookie de sesión y el login no funciona.
   // 'none' exige COOKIE_SECURE=true, si no el navegador la descarta.
   COOKIE_SAMESITE: z.enum(["lax", "none", "strict"]).default("lax"),
-  // Para compartir la cookie entre subdominios del dominio de Lokation.
+  // Para compartir la cookie entre subdominios del dominio de Cubiko.
   // Vacío = solo el host que la emitió.
   COOKIE_DOMAIN: z.string().optional(),
   // URL del panel: los links de los emails (invitación/reset) apuntan ahí.
@@ -75,7 +75,7 @@ const envSchema = z.object({
   AGENT_SERVICE_URL: z.string().url().optional(),
   AGENT_SERVICE_SECRET: z.string().optional(),
   // ── Zernio (canales de mensajería) ──────────────────────────────────────────
-  // Una sola key para el team de Zernio de Lokation; nunca se expone al panel.
+  // Una sola key para el team de Zernio de Cubiko; nunca se expone al panel.
   ZERNIO_API_KEY: z.string().optional(),
   // Verifica X-Zernio-Signature en /webhooks/zernio. Sin ella, el endpoint
   // rechaza todo (falla cerrado: mejor no recibir mensajes que aceptarlos sin
@@ -92,7 +92,8 @@ const envSchema = z.object({
   ZERNIO_BUFFER_MS: z.coerce.number().default(8000)
 });
 
-export const config = envSchema.parse(process.env);
+// Una variable vacía es una sin configurar: docker compose las pasa así.
+export const config = envSchema.parse(Object.fromEntries(Object.entries(process.env).filter(([, valor]) => valor !== "")));
 
 if (config.AGENT_SERVICE_URL) {
   // Sin secreto Martina queda sin configurar y superadmin no deja habilitarla.
