@@ -1,9 +1,12 @@
 import { ApiError } from "../../lib/errors.js";
+import { exigirEspacio } from "../../lib/espacio.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { deleteObjects, newImageKey, presignUpload, publicUrl, verifyUploadedObject } from "../../lib/storage.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
 const MAX_FOTOS = 20;
+// El tamaño final se conoce recién al subirla: se reserva lo que ocupa una foto comprimida.
+const FOTO_BYTES = 400_000;
 
 const ctxOf = (a: AccessClaims) => ({
   userId: a.userId,
@@ -22,6 +25,7 @@ async function editableProperty(tx: Tx, auth: AccessClaims, propertyId: string) 
 }
 
 export async function presign(auth: AccessClaims, propertyId: string, count: number) {
+  await exigirEspacio(auth.tenantId!, count * FOTO_BYTES);
   return runWithContext(ctxOf(auth), async (tx) => {
     await editableProperty(tx, auth, propertyId);
     const existing = await tx.propertyImage.count({ where: { propertyId } });

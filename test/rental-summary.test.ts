@@ -57,7 +57,7 @@ describe.runIf(DB_AVAILABLE)("Alquileres · Resumen (Para hacer y cartera)", () 
       VALUES (${a.tenant.id}::uuid, ${adminProperty}::uuid, ${ending}::uuid, 'reclamo', 'Pérdida en el baño', 'normal', 'nueva', ${a.admin.id}::uuid, ${daysFrom(-1)}::date, now() - interval '2 days')`;
 
     // El vendedor tiene un contrato largo en su inmueble.
-    sellerContract = (await sellerA.post("rental-contracts", body(sellerProperty, daysFrom(-10), daysFrom(400))).expect(201)).body.contract.id;
+    sellerContract = (await sellerA.post("rental-contracts", body(sellerProperty, daysFrom(40), daysFrom(400))).expect(201)).body.contract.id;
     await sellerA.post(`rental-contracts/${sellerContract}/activate`, { note: "Firmado" }).expect(200);
   });
 

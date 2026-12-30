@@ -45,13 +45,98 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
     cuenta = (await db().channelAccount.create({ data: { tenantId: equipo.tenant.id,
       canal: "whatsapp", zernioProfileId: "perfil", zernioAccountId: account, conectadaPor: equipo.admin.id } })).id;
     await evento("message.received", "entrada-1", "Quiero información");
-    await ingresarPendientes(new Set([equipo.tenant.id]));
+    await ingresarPendientes();
     const c = await db().conversation.findFirstOrThrow({ where: { channelAccountId: cuenta } });
     hilo = c.id; lead = c.leadId;
     await db().lead.update({ where: { id: lead }, data: { assignedTo: equipo.agente.id } });
     await db().conversation.update({ where: { id: hilo }, data: { estado: "esperando_humano", vendedorId: equipo.agente.id } });
     asignacion = (await db().handoff.create({ data: { tenantId: equipo.tenant.id, conversationId: hilo,
       vendedorId: equipo.agente.id, motivo: "visita", venceAt: new Date(Date.now() + 900000) } })).id;
+  });
+
+  it("muestra solo el resumen comercial de TikTok y bloquea la salida aun con una cuenta asociada", async () => {
+    await db().lead.update({ where: { id: lead }, data: { canal: "tiktok" } });
+    await db().conversation.update({ where: { id: hilo }, data: { canal: "tiktok",
+      resumen: { estado_conversacion: "Pidió el plano", detalles_importantes: ["Patio"], privado: "No exponer" }
+    } });
+    const usuario = await sesion(equipo.agente.email);
+    const url = "/v1/leads/" + lead + "/hilo";
+    const { body } = await usuario.browser.get(url).expect(200);
+    expect(body.conversacion).toMatchObject({ canal: "tiktok", canal_conectado: false, salida_activa: false,
+      resumen: { estado: "Pidió el plano", detalles: ["Patio"] } });
+    expect(JSON.stringify(body)).not.toContain("No exponer");
+    await usuario.post(ruta()).send({ asignacion_id: asignacion, operacion_id: randomUUID(), contenido: "Respuesta" }).expect(409);
+    for (const u of [par, otro.admin]) await (await sesion(u.email)).browser.get(url).expect(404);
+  });
+
+  it("pagina actividad sin mezclar chats, sin tomar ni enviar notas y sin IA", async () => {
+    const usuario = await sesion(equipo.agente.email);
+    const url = "/v1/leads/" + lead + "/hilo";
+    const tenantId = equipo.tenant.id;
+    const oculto = await db().conversation.create({ data: { tenantId, leadId: lead, canal: "instagram",
+      canalRef: "otro-chat", vendedorId: par.id, updatedAt: new Date(0) } });
+    await db().conversationMessage.create({ data: { tenantId, conversationId: oculto.id, rol: "lead", contenido: "Otro chat" } });
+    const fecha = new Date();
+    await db().conversationMessage.createMany({ data: Array.from({ length: 5 }, (_, i) => ({
+      tenantId, conversationId: hilo, rol: "lead" as const, contenido: "M" + i, createdAt: fecha
+    })) });
+    await db().martinaAvance.create({ data: { tenantId, conversationId: hilo, actorId: equipo.agente.id,
+      id: randomUUID(), etapa: "visita_agendada", nota: "Sábado" } });
+    await usuario.post("/v1/leads/" + lead + "/notes").send({ nota: "Privada" }).expect(201);
+    const filas: { id: string; fecha: string; datos: { tipo: string; contenido: string } }[] = [];
+    let cursor: string | null = null;
+    do {
+      const { body: pagina } = await usuario.browser.get(url).query({ limit: 2, ...(cursor && { cursor }) }).expect(200);
+      expect(pagina.conversacion).toMatchObject({ id: hilo, asignacion_id: asignacion, salida_activa: true });
+      filas.unshift(...pagina.data);
+      cursor = pagina.siguiente;
+      expect(filas.length).toBeLessThan(15);
+    } while (cursor);
+    expect(filas.map(f => f.fecha)).toEqual(filas.map(f => f.fecha).sort());
+    expect(filas.filter(f => f.datos.tipo === "mensaje").map(f => f.datos.contenido))
+      .toEqual(["Quiero información", "M0", "M1", "M2", "M3", "M4"]);
+    expect(filas.map(f => f.datos.tipo)).toEqual(expect.arrayContaining(["nota", "avance", "pase"]));
+    expect(new Set(filas.map(f => f.id)).size).toEqual(filas.length);
+    expect((await db().lead.findUniqueOrThrow({ where: { id: lead } })).tomadoAt).toBeNull();
+    expect(await db().conversationMessage.count({ where: { contenido: "Privada" } })).toBe(0);
+    await usuario.browser.get(url + "?cursor=mal").expect(400);
+    for (const u of [par, otro.admin]) await (await sesion(u.email)).browser.get(url).expect(404);
+    await db().channelAccount.update({ where: { id: cuenta }, data: { estado: "desconectada" } });
+    expect((await usuario.browser.get(url).expect(200)).body.conversacion.salida_activa).toBe(false);
+    await usuario.post(ruta()).send({ asignacion_id: asignacion, contenido: "Prueba", operacion_id: randomUUID() }).expect(409);
+  });
+
+  it("no inicia recontacto al encolar, lo inicia al aceptar y lo cancela al responder por el canal", async () => {
+    const tenantId = equipo.tenant.id;
+    const usuario = await sesion(equipo.agente.email);
+    const actual = () => db().lead.findUniqueOrThrow({where:{id:lead}});
+    const enviar = () => usuario.post(ruta()).send({contenido:"¿Coordinamos?",operacion_id:randomUUID(),
+      asignacion_id:asignacion}).expect(202);
+    const salida = vi.fn(async () => ({id:randomUUID()}));
+    await enviar();
+    await despacharRespuesta(salida);
+    expect((await actual()).etapa).toBe("en_seguimiento");
+    await db().lead.update({where:{id:lead},data:{etapa:"dormida"}});
+    await enviar();
+    expect(await actual()).toMatchObject({etapa:"dormida",recontactoVenceAt:null});
+    await despacharRespuesta(salida);
+    expect(await actual()).toMatchObject({etapa:"recontacto",recontactoVenceAt:expect.any(Date)});
+    await evento("message.received","vuelve","Sí, el lunes");
+    await ingresarPendientes();
+    expect(await actual()).toMatchObject({etapa:"en_seguimiento",recontactoVenceAt:null});
+    const pendientes = () => db().$queryRaw`SELECT regla FROM crm_plazos WHERE lead_id=${lead}::uuid AND estado='pendiente'`;
+    expect(await pendientes()).toEqual([{regla:"respuesta"}]);
+    await enviar();
+    await despacharRespuesta(salida);
+    await evento("message.received","vuelve-otra-vez","Gracias");
+    await ingresarPendientes();
+    expect(await pendientes()).toEqual([{regla:"respuesta"}]);
+    const historial=await db().leadMovimiento.count({where:{leadId:lead}});
+    await db().tenant.update({where:{id:tenantId},data:{crmAutomatizaciones:false,crmAvisos:false}});
+    expect(await pendientes()).toEqual([]);
+    expect(await db().leadMovimiento.count({where:{leadId:lead}})).toBe(historial);
+    expect(await db().conversationMessage.count({where:{conversationId:hilo,estadoEnvio:"aceptado"}})).toBe(3);
+    expect(salida).toHaveBeenCalledTimes(3);
   });
 
   it("registra con Martina pausada, toma al responder y conserva la autoría y los acuses", async () => {
@@ -66,7 +151,7 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
     await titular!.post(ruta()).send({ ...operacion, asignacion_id: randomUUID() }).expect(409);
     await evento("message.received", "entrada-2", "Prefiero una casa");
     await evento("message.received", "entrada-2", "Prefiero una casa");
-    await ingresarPendientes(new Set([equipo.tenant.id]));
+    await ingresarPendientes();
     expect((await titular!.browser.get(ruta()).expect(200)).body.data.map((m: { contenido: string }) => m.contenido))
       .toEqual(["Quiero información", "Prefiero una casa"]);
     const inmueble = await db().property.create({ data: { tenantId: equipo.tenant.id, userId: par.id, titulo: "Casa de prueba",
@@ -77,17 +162,19 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
     const respuestas = await Promise.all([0,1].map(() => titular!.post(ruta()).send(operacion).expect(202)));
     expect(respuestas[0]!.body.id).toBe(respuestas[1]!.body.id);
     expect(await db().handoff.findUniqueOrThrow({ where: { id: asignacion } })).toMatchObject({ resultado: "tomado" });
-    expect(await db().lead.findUniqueOrThrow({ where: { id: lead } })).toMatchObject({ tomadoPor: equipo.agente.id });
+    expect(await db().lead.findUniqueOrThrow({ where: { id: lead } })).toMatchObject({ tomadoPor: equipo.agente.id, etapa: "para_contactar" });
     await admin!.post(`/v1/conversations/${hilo}/release`).expect(409);
     const send = vi.fn(async () => ({ id: "salida-1" }));
     expect(await despacharRespuesta(send)).toBe(true);
     expect(await despacharRespuesta(send)).toBe(false);
     expect(send).toHaveBeenCalledTimes(1);
+    expect(await db().lead.findUniqueOrThrow({ where: { id: lead } })).toMatchObject({ etapa: "en_seguimiento" });
+    expect(await db().leadStatusHistory.count({ where: { leadId: lead, toState: "en_contacto" } })).toBe(1);
     expect(send).toHaveBeenCalledWith({ accountId: account, providerConversationId: thread,
       content: operacion.contenido, idempotencyKey: operacion.operacion_id });
     for (const tipo of ["message.read","message.delivered"]) {
       await evento(tipo, "salida-1");
-      await processChannelEventsOnce({ bufferMs: 0, codeTenantIds: new Set([equipo.tenant.id]) });
+      await processChannelEventsOnce({ bufferMs: 0 });
     }
     expect((await titular!.browser.get(ruta()).expect(200)).body.data.at(-1)).toMatchObject({
       estado_envio: "leido", autor_panel_id: equipo.agente.id, contenido: operacion.contenido });
@@ -132,7 +219,7 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
       await primero.post(ruta()).send({ contenido: "Borrador viejo", operacion_id: randomUUID(), asignacion_id: asignacion }).expect(404);
       b.close();
       await evento("message.received", "entrada-3", "Sigo interesado");
-      await ingresarPendientes(new Set([equipo.tenant.id]));
+      await ingresarPendientes();
       const reconectado = abrir(await ticket(segundo));
       try {
         await new Promise(resolve => reconectado.once("bandeja.actualizada", resolve));
@@ -162,7 +249,7 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
     expect(oferta.titulo).toBe(si.titulo);
     const enviar=()=>titular.post(ruta+"/ofertas/"+oferta.id+"/enviar").send({});
     await enviar().expect(403);
-    const permiso=async(texto:string)=>{await evento("message.received",randomUUID(),texto);await ingresarPendientes(new Set([equipo.tenant.id]));};
+    const permiso=async(texto:string)=>{await evento("message.received",randomUUID(),texto);await ingresarPendientes();};
     await permiso("AVISARME");
     await enviar().expect(202);
     await permiso("BAJA");
@@ -209,7 +296,7 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
 
   it("recupera una derivación nacida sin vendedor y la asigna una sola vez",async()=>{
     const tenant=equipo.tenant.id;
-    await db().tenant.update({where:{id:tenant},data:{agentEnabled:true}});
+    await db().tenant.update({where:{id:tenant},data:{martinaHabilitada:true,agentEnabled:true}});
     await db().handoff.deleteMany({where:{conversationId:hilo}});
     await db().lead.update({where:{id:lead},data:{assignedTo:null}});
     await db().conversation.update({where:{id:hilo},data:{estado:"bot",vendedorId:null}});
@@ -227,10 +314,13 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
   it("Martina envía una novedad autorizada una sola vez y usa plantilla fuera de ventana", async()=>{
     const titular=await sesion(equipo.agente.email), tenantId=equipo.tenant.id;
     await titular.post(`/v1/leads/${lead}/busquedas`).send({nombre:"Vivienda",criterios:{operacion:"comprar",tipo_propiedad:["casa"]}}).expect(201);
-    await db().tenant.update({where:{id:tenantId},data:{agentEnabled:true,configSitio:{url_publica:"https://demo.example"},
-      agentConfig:{plantilla_novedades:"propiedad_nueva",idioma_plantilla:"es_AR"}}});
+    await db().tenant.update({where:{id:tenantId},data:{martinaHabilitada:true,agentEnabled:true,configSitio:{url_publica:"https://demo.example"}}});
+    const cuenta=(await db().conversation.findUniqueOrThrow({where:{id:hilo}})).channelAccountId!;
+    const plantilla=await db().whatsappTemplate.create({data:{tenantId,channelAccountId:cuenta,name:"propiedad_nueva",language:"es_AR",category:"MARKETING",status:"APPROVED",
+      components:[{type:"BODY",text:"Entró {{1}}, que coincide con tu búsqueda. Mirala en {{2}} y contanos."}],variables:["propiedad","enlace"]}});
+    await db().tenant.update({where:{id:tenantId},data:{noveltyTemplateId:plantilla.id, limites:{seguimientos:1, seguimientos_plantilla:0}}});
     await db().conversation.update({where:{id:hilo},data:{estado:"bot",vendedorId:null}});
-    await evento("message.received","alta","AVISARME"); await ingresarPendientes(new Set([tenantId]));
+    await evento("message.received","alta","AVISARME"); await ingresarPendientes();
     await db().conversation.update({where:{id:hilo},data:{lastLeadMessageAt:new Date(Date.now()-25*3600000)}});
     await db().property.create({data:{tenantId,userId:equipo.agente.id,operacion:"venta",tipo:"casa",precio:93000,titulo:"Nueva casa"}});
     await revisarInventario();
@@ -241,9 +331,13 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({template:{elements:[expect.objectContaining({name:"propiedad_nueva"})]}}));
     await db().channelWebhookEvent.updateMany({where:{evento:"message.received"},data:{estado:"procesado"}});
+    const intento = await db().outboundMessageAttempt.findFirstOrThrow({ where: { tenantId, providerMessageId: "template-1" } });
+    expect(intento.content).toMatch(/^Entró Nueva casa,/);
+    expect(await db().martinaReserva.findUnique({ where: { intentoId: intento.id } }))
+      .toMatchObject({ estado: "consumida", concepto: "seguimiento", plantillaId: plantilla.id, paso: null });
     await evento("message.read","template-1");
-    await processChannelEventsOnce({bufferMs:0,codeTenantIds:new Set([tenantId])});
-    expect(await db().conversationMessage.findFirst({where:{conversationId:hilo,rol:"agente_ia",providerMessageId:"template-1"}})).toMatchObject({estadoEnvio:"leido"});
+    await processChannelEventsOnce({bufferMs:0});
+    expect(await db().conversationMessage.findFirst({where:{conversationId:hilo,rol:"agente_ia",providerMessageId:"template-1"}})).toMatchObject({estadoEnvio:"leido",tipo:"plantilla",contenido:expect.stringMatching(/^Entró Nueva casa, .*https:\/\/demo\.example\/propiedades\/.* y contanos\.$/)});
   });
 
 });

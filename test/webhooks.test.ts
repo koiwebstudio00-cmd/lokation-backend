@@ -4,7 +4,7 @@ import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildTestApp } from "./http-app.js";
 import { processDeliveriesOnce } from "../src/modules/webhooks/worker.js";
-import { setTenantEstado } from "../src/modules/tenants/service.js";
+import { cambiarEstado } from "../src/modules/platform/clientes.js";
 import {
   adminDb,
   DB_AVAILABLE,
@@ -176,7 +176,7 @@ describe.runIf(DB_AVAILABLE)("Webhooks: outbox, entrega firmada y reintentos", (
     try {
       const processing = processDeliveriesOnce();
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-      await setTenantEstado(operator, tenantId, "suspendido");
+      await cambiarEstado(operator, tenantId, "suspendido");
       respond!(new Response(null, { status: 200 }));
       await processing;
       const stored = await adminDb().webhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } });
@@ -185,7 +185,7 @@ describe.runIf(DB_AVAILABLE)("Webhooks: outbox, entrega firmada y reintentos", (
     } finally {
       respond?.(new Response(null, { status: 200 }));
       vi.unstubAllGlobals();
-      await setTenantEstado(operator, tenantId, "activo");
+      await cambiarEstado(operator, tenantId, "activo");
       const login = await adminA.agent.post("/v1/auth/login")
         .send({ email: adminEmail, password: TEST_PASSWORD });
       expect(login.status).toBe(200);
@@ -242,12 +242,12 @@ describe.runIf(DB_AVAILABLE)("Webhooks: outbox, entrega firmada y reintentos", (
     const before = received.length;
     const operator = { userId: superAdminId, rol: "super_admin" as const };
 
-    await setTenantEstado(operator, tenantId, "suspendido");
+    await cambiarEstado(operator, tenantId, "suspendido");
     expect((await adminDb().webhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } })).estado).toBe("fallida");
     await processDeliveriesOnce();
     expect(received).toHaveLength(before);
 
-    await setTenantEstado(operator, tenantId, "activo");
+    await cambiarEstado(operator, tenantId, "activo");
     const login = await adminA.agent.post("/v1/auth/login")
       .send({ email: adminEmail, password: TEST_PASSWORD });
     expect(login.status).toBe(200);

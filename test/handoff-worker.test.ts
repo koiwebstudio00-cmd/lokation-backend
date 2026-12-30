@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { config } from "../src/config.js";
 import { runWithContext } from "../src/lib/prisma.js";
 import { processHandoffsOnce, startHandoffWorker, stopHandoffWorker } from "../src/modules/agent/handoff.worker.js";
 import { abrirConversacion, derivar, tomarConversacion } from "../src/modules/agent/service.js";
@@ -25,7 +24,7 @@ describe.runIf(DB_AVAILABLE)("Worker de derivaciones vencidas", () => {
   beforeEach(async () => {
     await truncateAll();
     [a, b] = await Promise.all([seedTenantWithUsers("turno-a"), seedTenantWithUsers("turno-b")]);
-    await adminDb().tenant.updateMany({ data: { agentEnabled: true } });
+    await adminDb().tenant.updateMany({ data: { martinaHabilitada: true, agentEnabled: true } });
   });
 
   it("conserva el pendiente, avisa una vez a cada admin propio y retoma con un vendedor nuevo", async () => {
@@ -118,8 +117,7 @@ describe.runIf(DB_AVAILABLE)("Worker de derivaciones vencidas", () => {
 
   it("recupera pendientes al arrancar y procesa los vencimientos posteriores desde el temporizador", async () => {
     const h = await derivacionVencida(a.tenant.id);
-    const anteriores = config.HANDOFF_WORKER_TENANT_IDS;
-    config.HANDOFF_WORKER_TENANT_IDS = [a.tenant.id];
+    const ajena = await derivacionVencida(b.tenant.id);
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const esperarRevision = (id: string) => vi.waitFor(async () => {
       const fila = await adminDb().handoff.findUniqueOrThrow({ where: { id } });
@@ -127,14 +125,15 @@ describe.runIf(DB_AVAILABLE)("Worker de derivaciones vencidas", () => {
     });
     try {
       startHandoffWorker();
+      // Sin lista de inmobiliarias: revisa todas las activas.
       await esperarRevision(h.id);
+      await esperarRevision(ajena.id);
       const siguiente = await derivacionVencida(a.tenant.id);
       await vi.advanceTimersByTimeAsync(30_000);
       await esperarRevision(siguiente.id);
     } finally {
       stopHandoffWorker();
       vi.useRealTimers();
-      config.HANDOFF_WORKER_TENANT_IDS = anteriores;
     }
   });
 });

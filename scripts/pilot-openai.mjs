@@ -37,9 +37,9 @@ let agentServer;
 async function fixture(label, marker) {
   const slug = `pilot-${label}-${marker}`;
   const tenant = await db.tenant.create({ data: {
-    nombre: `Inmobiliaria piloto ${label}`, slug, agentEnabled: true,
+    nombre: `Inmobiliaria piloto ${label}`, slug, martinaHabilitada: true, agentEnabled: true,
     agentConfig: {
-      model: process.env.OPENAI_MODEL || "gpt-5-mini",
+      model: process.env.OPENAI_MODEL || "gpt-5.4-mini",
       instructions: "Sos un asistente inmobiliario. Respondé en español, con brevedad. Ante una consulta sobre inmuebles, buscá propiedades reales con la herramienta antes de contestar. Solo mencioná inmuebles encontrados para esta inmobiliaria."
     }
   } });

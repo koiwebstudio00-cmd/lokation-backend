@@ -154,6 +154,18 @@ union all select 'conversation_messages', count(*) from conversation_messages;
 
 6. Anotar cuánto tardó y el procedimiento en `RESTORE.md`. Objetivo: menos de 1 hora.
 
+**Si nadie puede entrar a superadmin.** En Dokploy, abrir la terminal del servicio `api` y correr, con la clave de la base que está en las variables del Compose:
+
+```bash
+DATABASE_URL_MIGRATE="postgresql://lokation_owner:<POSTGRES_PASSWORD>@db:5432/lokation" npm run recuperar-superadmin -- <email>
+```
+
+Imprime una clave nueva, quita los dos pasos y las passkeys de esa cuenta y cierra sus sesiones. Queda anotado en Actividad.
+
+**Que superadmin avise si falta un respaldo.** Definir `BACKUP_WEBHOOK_SECRET` en la API (`openssl rand -hex 32`). En Dokploy → **Notifications** → **Webhook**: URL `https://<api>/webhooks/respaldo`, en **Advanced** el encabezado `Authorization` con el valor `Bearer <el secreto>`, y activar solo **Database Backup**. Al terminar el próximo, Salud del servicio muestra cuándo se hizo. Si pasan 26 horas sin uno bueno, avisa.
+
+**Que alguien avise si se cae la API.** Desde adentro no se puede: Cubiko lo cuenta recién al volver. Conviene un monitor externo gratuito sobre `https://<api>/v1/health`.
+
 ---
 
 ## 7. Smoke test contra producción

@@ -4,6 +4,8 @@ import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { TIPOS_FILTRO } from "../../lib/property-opciones.js";
+import type { PlantillaLista } from "../integrations/template-text.js";
+import { plantillaParaChat } from "../integrations/templates.js";
 import { baseSitio } from "./propiedades-compartidas.js";
 import { findTenantSitio } from "./repo.js";
 
@@ -51,14 +53,14 @@ export async function actualizarPrincipal(
     ),
   );
   if (!criterios.success) {
-    await tx.$executeRaw`UPDATE martina_busquedas SET criterios='{}' WHERE tenant_id=${tenantId}::uuid AND lead_id=${leadId}::uuid AND principal AND criterios<>'{}'`;
+    await tx.$executeRaw`UPDATE martina_busquedas SET criterios='{}' WHERE tenant_id=${tenantId}::uuid AND lead_id=${leadId}::uuid AND principal AND coalesce(criterios_fuente,criterios)<>'{}'`;
     return;
   }
   const datos = JSON.stringify(criterios.data);
   await tx.$executeRaw`INSERT INTO martina_busquedas(tenant_id,lead_id,conversation_id,nombre,principal,criterios)
     VALUES (${tenantId}::uuid,${leadId}::uuid,${chat}::uuid,'Búsqueda de la ficha',true,${datos}::jsonb)
-    ON CONFLICT (lead_id) WHERE principal DO UPDATE SET criterios=EXCLUDED.criterios
-    WHERE martina_busquedas.criterios IS DISTINCT FROM EXCLUDED.criterios`;
+    ON CONFLICT (lead_id) WHERE principal DO UPDATE SET criterios=EXCLUDED.criterios_fuente
+    WHERE coalesce(martina_busquedas.criterios_fuente,martina_busquedas.criterios) IS DISTINCT FROM EXCLUDED.criterios_fuente`;
 }
 
 type Revision = { tenant_id: string; clase: string; recurso: string };
@@ -97,29 +99,30 @@ export type Oferta = {
   afinidades: string[];
   ciudad: string | null;
 };
-export function leerOfertas(tx: Tx, lead: string) {
+export function leerOfertas(tx: Tx, lead: string, chat: string) {
   return tx.$queryRaw<
     Oferta[]
   >`SELECT o.id,m.busqueda_id,m.titulo,m.slug,m.importe::text,m.moneda,m.zona,m.ciudad,m.afinidades
     FROM martina_coincidencias m JOIN martina_oportunidades o USING(busqueda_id,propiedad_id,tenant_id,conversation_id)
-    WHERE m.lead_id=${lead}::uuid AND o.descartada_at IS NULL ORDER BY cardinality(m.afinidades) DESC,o.detectada_at DESC,o.id LIMIT 100`;
+    WHERE m.lead_id=${lead}::uuid AND m.conversation_id=${chat}::uuid AND o.descartada_at IS NULL ORDER BY cardinality(m.afinidades) DESC,o.detectada_at DESC,o.id LIMIT 100`;
 }
 export function contextoPanel(auth: AccessClaims) {
   return { rol: auth.rol, userId: auth.userId, tenantId: auth.tenantId };
 }
 export async function hiloDelLead(tx: Tx, leadId: string, escritura = false) {
   const chat = await tx.conversation.findFirst({
-    where: { leadId, channelAccountId: { not: null } },
+    where: { leadId },
     select: {
       id: true,
       estado: true,
       vendedorId: true,
       permisoNovedades: true,
-      lead: { select: { estado: true } },
+      channelAccountId: true,
+      lead: { select: { estado: true, assignedTo: true } },
     },
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
   });
-  if (!chat) throw new ApiError("NOT_FOUND", "El chat no está disponible.");
+  if (!chat || (escritura && !chat.channelAccountId)) throw new ApiError("NOT_FOUND", "El chat no está disponible.");
   if (escritura && (chat.estado === "cerrada" || ["ganada", "perdida"].includes(chat.lead.estado)))
     throw new ApiError("CONFLICT", "La consulta está cerrada.");
   return chat;
@@ -127,9 +130,11 @@ export async function hiloDelLead(tx: Tx, leadId: string, escritura = false) {
 export async function panelBusquedas(auth: AccessClaims, lead: string) {
   return runWithContext(contextoPanel(auth), async (tx) => {
     const chat = await hiloDelLead(tx, lead);
+    if (auth.rol === "agente" && chat.lead.assignedTo !== auth.userId) throw new ApiError("NOT_FOUND","Consulta no disponible.");
+    const abierta = !!chat.channelAccountId && chat.estado !== "cerrada" && !["ganada","perdida"].includes(chat.lead.estado);
     const busquedas =
       await tx.$queryRaw`SELECT id,nombre,activa,principal,criterios,siguiente_paso,fecha_paso::text
-      FROM martina_busquedas WHERE lead_id=${lead}::uuid ORDER BY principal DESC,creada_at,id`;
+      FROM martina_busquedas WHERE lead_id=${lead}::uuid AND conversation_id=${chat.id}::uuid ORDER BY principal DESC,creada_at,id`;
     const avances =
       await tx.$queryRaw`SELECT a.id,a.etapa,a.nota,a.creado_at,u.nombre AS autor FROM martina_avances a JOIN users u ON u.id=a.actor_id
       WHERE a.conversation_id=${chat.id}::uuid ORDER BY a.creado_at DESC,a.id LIMIT 100`;
@@ -141,12 +146,12 @@ export async function panelBusquedas(auth: AccessClaims, lead: string) {
       chat: chat.id,
       avances,
       ofertas_enviadas: ofertasEnviadas,
-      tomada: chat.estado === "humano",
+      tomada: abierta && chat.estado === "humano",
       permiso: chat.permisoNovedades,
       responsable: chat.vendedorId === auth.userId,
-      abierta: chat.estado !== "cerrada",
+      abierta,
       busquedas,
-      oportunidades: await leerOfertas(tx, lead),
+      oportunidades: abierta ? await leerOfertas(tx, lead, chat.id) : [],
     };
   });
 }
@@ -165,7 +170,6 @@ type Destino = {
   slug: string;
   libre: boolean;
   plantilla: string | null;
-  idioma: string | null;
 };
 export async function validarNovedad(
   tx: Tx,
@@ -173,7 +177,7 @@ export async function validarNovedad(
   chat: string,
   oferta: string,
   contenido: string,
-) {
+): Promise<Partial<PlantillaLista> | null> {
   const [d] = await tx.$queryRaw<
     Destino[]
   >`SELECT * FROM martina_validar_envio(${oferta}::uuid,${chat}::uuid)`;
@@ -181,24 +185,6 @@ export async function validarNovedad(
   const { enlace, texto } = await textoOferta(tx, tenant, d.titulo, d.slug);
   if (texto !== contenido) return null;
   if (d.libre) return {};
-  if (!d.plantilla || !d.idioma) return null;
-  return {
-    template: {
-      elements: [
-        {
-          name: d.plantilla,
-          language: d.idioma,
-          components: [
-            {
-              type: "body",
-              parameters: [
-                { type: "text", text: d.titulo },
-                { type: "text", text: enlace },
-              ],
-            },
-          ],
-        },
-      ],
-    },
-  };
+  // Fuera de las 24 horas, solo con la plantilla elegida y si Meta la mantiene aprobada.
+  return plantillaParaChat(tx, tenant, chat, d.plantilla, { propiedad: d.titulo, enlace });
 }

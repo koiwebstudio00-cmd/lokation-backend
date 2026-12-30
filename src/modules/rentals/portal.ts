@@ -3,12 +3,14 @@ import { Router, type RequestHandler } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
+import { tieneFuncion } from "../../lib/funciones.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { randomToken, sha256, addDays, addHours } from "../../lib/tokens.js";
 import { hashPassword, verifyPassword } from "../../lib/passwords.js";
-import { mailConfigured, sendMail } from "../../lib/mailer.js";
+import { mailConfigured } from "../../lib/mailer.js";
 import { config } from "../../config.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
+import { enviarCorreo } from "../avisos/correos.js";
 import { readRentalPdf } from "../../lib/rental-documents-storage.js";
 
 type PortalIdentity = { accountId: string; tenantId: string; slug: string };
@@ -25,6 +27,7 @@ const authCtx = { rol: "auth" as const };
 const limiter: RequestHandler = config.NODE_ENV === "test" ? (_req, _res, next) => next()
   : rateLimit({ windowMs: 60_000, limit: 5, standardHeaders: true, legacyHeaders: false });
 
+const portalAbierto = (tenant: { estado: string; funcionesActivas: string[] }) => tenant.estado === "activo" && tieneFuncion("alquileres", tenant.funcionesActivas);
 function portalCtx(req: import("express").Request) {
   if (!req.portal) throw new ApiError("UNAUTHORIZED", "Iniciá sesión en el portal.");
   return { tenantId: req.portal.tenantId, userId: req.portal.accountId, rol: "portal" as const };
@@ -36,12 +39,12 @@ export const requirePortal: RequestHandler = async (req, _res, next) => {
   const requestedSlug = slug.parse(req.params.slug);
   const session = await runWithContext(authCtx, (tx) => tx.rentalPortalSession.findUnique({
     where: { tokenHash: sha256(match[1]!) }, include: {
-      tenant: { select: { slug: true, estado: true } },
+      tenant: { select: { slug: true, estado: true, funcionesActivas: true } },
       account: { select: { active: true, accesses: { where: { active: true }, select: { tenantId: true } } } }
     }
   }));
   if (!session || session.revokedAt || session.expiresAt <= new Date()
-    || !session.account.active || session.tenant.estado !== "activo"
+    || !session.account.active || !portalAbierto(session.tenant)
     || session.tenant.slug !== requestedSlug
     || !session.account.accesses.some((access) => access.tenantId === session.tenantId)) {
     throw new ApiError("UNAUTHORIZED", "La sesión del portal venció o fue revocada.");
@@ -53,9 +56,9 @@ export const requirePortal: RequestHandler = async (req, _res, next) => {
 rentalPortalRoutes.get("/portal/:slug/brand", async (req, res) => {
   const tenant = await runWithContext(authCtx, (tx) => tx.tenant.findUnique({
     where: { slug: slug.parse(req.params.slug) }, select: { id: true, nombre: true,
-      logoUrl: true, configSitio: true, estado: true }
+      logoUrl: true, configSitio: true, estado: true, funcionesActivas: true }
   }));
-  if (!tenant || tenant.estado !== "activo") throw new ApiError("NOT_FOUND", "Portal no disponible.");
+  if (!tenant || !portalAbierto(tenant)) throw new ApiError("NOT_FOUND", "Portal no disponible.");
   const site = tenant.configSitio && typeof tenant.configSitio === "object" && !Array.isArray(tenant.configSitio)
     ? tenant.configSitio as Record<string, unknown> : {};
   const color = typeof site.color_primario === "string" && /^#[0-9a-fA-F]{6}$/.test(site.color_primario)
@@ -90,8 +93,8 @@ rentalPortalRoutes.post("/rental-people/:id/portal-invite", requireAuth, require
     return tenant;
   });
   const path = `/portal/${tenant.slug}/activar?token=${token}`;
-  const delivered = await sendMail({ to: person.email!, subject: `Acceso al portal de ${tenant.nombre}`,
-    text: `Te invitaron a consultar tus alquileres en ${tenant.nombre}.\n\nActivá el acceso (vence en 7 días):\n${config.FRONT_URL}${path}` });
+  const delivered = await enviarCorreo({ to: person.email!, subject: `Acceso al portal de ${tenant.nombre}`,
+    text: `Te invitaron a consultar tus alquileres en ${tenant.nombre}.\n\nActivá el acceso (vence en 7 días):\n${config.FRONT_URL}${path}` }, { tipo: "portal", tenantId: auth.tenantId });
   if (!delivered && config.NODE_ENV === "production") {
     await runWithContext(authCtx, (tx) => tx.rentalPortalInvitation.delete({ where: { tokenHash: sha256(token) } }));
     throw new ApiError("CONFLICT", "El correo no pudo enviarse. Intentá nuevamente.");
@@ -103,9 +106,9 @@ rentalPortalRoutes.post("/portal/invitations/accept", limiter, async (req, res) 
   const body = z.object({ token: z.string().min(32).max(128), password, slug }).strict().parse(req.body);
   const result = await runWithContext(authCtx, async (tx) => {
     const invitation = await tx.rentalPortalInvitation.findUnique({ where: { tokenHash: sha256(body.token) },
-      include: { tenant: { select: { slug: true, estado: true } }, person: { select: { email: true } } } });
+      include: { tenant: { select: { slug: true, estado: true, funcionesActivas: true } }, person: { select: { email: true } } } });
     if (!invitation || invitation.acceptedAt || invitation.expiresAt <= new Date()
-      || invitation.tenant.estado !== "activo" || invitation.tenant.slug !== body.slug || !invitation.person.email
+      || !portalAbierto(invitation.tenant) || invitation.tenant.slug !== body.slug || !invitation.person.email
       || invitation.person.email.toLowerCase() !== invitation.email.toLowerCase()) {
       throw new ApiError("UNAUTHORIZED", "La invitación venció o ya no es válida.");
     }
@@ -133,7 +136,7 @@ rentalPortalRoutes.post("/portal/:slug/login", limiter, async (req, res) => {
   const result = await runWithContext(authCtx, async (tx) => {
     const tenant = await tx.tenant.findUnique({ where: { slug: tenantSlug } });
     const account = await tx.rentalPortalAccount.findUnique({ where: { email: body.email } });
-    if (!tenant || tenant.estado !== "activo" || !account?.active
+    if (!tenant || !portalAbierto(tenant) || !account?.active
       || !(await verifyPassword(account.passwordHash, body.password))
       || !await tx.rentalPortalAccess.count({ where: { tenantId: tenant.id, accountId: account.id, active: true } })) {
       throw new ApiError("UNAUTHORIZED", "Correo o contraseña incorrectos.");
@@ -156,17 +159,17 @@ rentalPortalRoutes.post("/portal/:slug/forgot-password", limiter, async (req, re
   const result = await runWithContext(authCtx, async (tx) => {
     const tenant = await tx.tenant.findUnique({ where: { slug: requestedSlug } });
     const account = await tx.rentalPortalAccount.findUnique({ where: { email } });
-    if (!tenant || tenant.estado !== "activo" || !account?.active ||
+    if (!tenant || !portalAbierto(tenant) || !account?.active ||
       !await tx.rentalPortalAccess.count({ where: { tenantId: tenant.id, accountId: account.id, active: true } })) return null;
     const token = randomToken();
     await tx.rentalPortalPasswordReset.create({ data: { tenantId: tenant.id, accountId: account.id,
       tokenHash: sha256(token), expiresAt: addHours(1) } });
-    return { token, to: account.email, tenantName: tenant.nombre };
+    return { token, to: account.email, tenantId: tenant.id, tenantName: tenant.nombre };
   });
   if (result) {
     const path = `/portal/${requestedSlug}/restablecer?token=${result.token}`;
-    const sent = await sendMail({ to: result.to, subject: `Restablecer acceso a ${result.tenantName}`,
-      text: `Para crear una contraseña nueva abrí este enlace (vence en 1 hora):\n${config.FRONT_URL}${path}\n\nSi no lo pediste, ignorá este mensaje.` });
+    const sent = await enviarCorreo({ to: result.to, subject: `Restablecer acceso a ${result.tenantName}`,
+      text: `Para crear una contraseña nueva abrí este enlace (vence en 1 hora):\n${config.FRONT_URL}${path}\n\nSi no lo pediste, ignorá este mensaje.` }, { tipo: "portal", tenantId: result.tenantId });
     if (!sent && config.NODE_ENV === "production") throw new ApiError("CONFLICT", "No pudimos enviar el correo.");
     if (config.NODE_ENV !== "production") { res.json({ ok: true, dev_reset_url: path }); return; }
   }
@@ -178,9 +181,9 @@ rentalPortalRoutes.post("/portal/:slug/reset-password", limiter, async (req, res
   const body = z.object({ token: z.string().min(32).max(128), password }).strict().parse(req.body);
   await runWithContext(authCtx, async (tx) => {
     const reset = await tx.rentalPortalPasswordReset.findUnique({ where: { tokenHash: sha256(body.token) },
-      include: { tenant: { select: { slug: true, estado: true } } } });
+      include: { tenant: { select: { slug: true, estado: true, funcionesActivas: true } } } });
     if (!reset || reset.consumedAt || reset.expiresAt <= new Date() || reset.tenant.slug !== requestedSlug
-      || reset.tenant.estado !== "activo") throw new ApiError("UNAUTHORIZED", "El enlace venció o ya fue usado.");
+      || !portalAbierto(reset.tenant)) throw new ApiError("UNAUTHORIZED", "El enlace venció o ya fue usado.");
     const { count } = await tx.rentalPortalPasswordReset.updateMany({ where: { id: reset.id, consumedAt: null },
       data: { consumedAt: new Date() } });
     if (!count) throw new ApiError("UNAUTHORIZED", "El enlace ya fue usado.");

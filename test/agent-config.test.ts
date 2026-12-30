@@ -5,6 +5,8 @@ import { DB_AVAILABLE, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from ".
 
 describe.runIf(DB_AVAILABLE)("Configuración del agente por inmobiliaria", () => {
   const app = buildTestApp();
+  let A: Awaited<ReturnType<typeof seedTenantWithUsers>>;
+  let B: typeof A;
   let adminA: ReturnType<typeof request.agent>;
   let adminB: ReturnType<typeof request.agent>;
   let csrfA = "";
@@ -15,8 +17,8 @@ describe.runIf(DB_AVAILABLE)("Configuración del agente por inmobiliaria", () =>
 
   beforeAll(async () => {
     await truncateAll();
-    const A = await seedTenantWithUsers("agent-config-a");
-    const B = await seedTenantWithUsers("agent-config-b");
+    A = await seedTenantWithUsers("agent-config-a");
+    B = await seedTenantWithUsers("agent-config-b");
     async function login(email: string) {
       const agent = request.agent(app);
       const res = await agent.post("/v1/auth/login").send({ email, password: TEST_PASSWORD });
@@ -37,7 +39,7 @@ describe.runIf(DB_AVAILABLE)("Configuración del agente por inmobiliaria", () =>
   });
 
   it("guarda instrucciones de A sin exponerlas a B", async () => {
-    const config = { model: "gpt-5-mini", instructions: "Atendé consultas inmobiliarias de la empresa A." };
+    const config = { model: "gpt-5.4-mini", instructions: "Atendé consultas inmobiliarias de la empresa A." };
     const saved = await adminA.patch("/v1/tenants/current")
       .set("x-csrf-token", csrfA).send({ agent_config: config });
     expect(saved.status).toBe(200);
@@ -48,17 +50,19 @@ describe.runIf(DB_AVAILABLE)("Configuración del agente por inmobiliaria", () =>
     expect(own.body.config).toEqual(config);
     expect(other.status).toBe(200);
     expect(other.body.config).toBeNull();
+    // El nombre de cada inmobiliaria viaja con su configuración, también si no cargó nada.
+    expect([own.body.inmobiliaria.nombre, other.body.inmobiliaria.nombre]).toEqual([A.tenant.nombre, B.tenant.nombre]);
   });
 
-  it("rechaza una key de exportación y configuración incompleta", async () => {
+  it("rechaza una key de exportación y configuración inválida", async () => {
     const denied = await request(app).get("/v1/agent/config").set("x-api-key", keyExport);
     expect(denied.status).toBe(403);
     const bad = await adminB.patch("/v1/tenants/current")
-      .set("x-csrf-token", csrfB).send({ agent_config: { model: "x", instructions: "corto" } });
+      .set("x-csrf-token", csrfB).send({ agent_config: { nombre: "Martina", presentacion: "x".repeat(161) } });
     expect(bad.status).toBe(400);
     const gatewayModel = await adminB.patch("/v1/tenants/current")
       .set("x-csrf-token", csrfB)
-      .send({ agent_config: { model: "openai/gpt-5-mini", instructions: "Atendé consultas inmobiliarias de la empresa B." } });
+      .send({ agent_config: { model: "openai/gpt-5.4-mini", instructions: "Atendé consultas inmobiliarias de la empresa B." } });
     expect(gatewayModel.status).toBe(400);
   });
 });

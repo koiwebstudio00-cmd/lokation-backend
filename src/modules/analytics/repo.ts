@@ -5,7 +5,7 @@ export interface AnalyticsFilters {
   from: string;
   to: string;
   timezone: string;
-  canal?: "web" | "whatsapp" | "instagram" | "messenger" | "manual";
+  canal?: "web" | "whatsapp" | "instagram" | "messenger" | "tiktok" | "manual";
   sellerId?: string;
   operacion?: "venta" | "alquiler" | "ambos";
   tipo?:
@@ -41,16 +41,70 @@ function propertyFilters(f: AnalyticsFilters) {
   `;
 }
 
-function leadWhere(f: AnalyticsFilters) {
+function leadWhere(f: AnalyticsFilters, fecha = Prisma.sql`l.created_at`) {
   return Prisma.sql`
-    l.created_at >= (${f.from}::date::timestamp at time zone ${f.timezone})
-    and l.created_at < ((${f.to}::date + 1)::timestamp at time zone ${f.timezone})
+    ${fecha} >= (${f.from}::date::timestamp at time zone ${f.timezone})
+    and ${fecha} < ((${f.to}::date + 1)::timestamp at time zone ${f.timezone})
     and not (l.canal = 'web' and l.canal_ref is not null and not exists (select from conversations real where real.lead_id=l.id and real.channel_account_id is not null))
     ${f.canal ? Prisma.sql`and l.canal = ${f.canal}::lead_canal` : Prisma.empty}
     ${f.clasificacion ? Prisma.sql`and l.clasificacion = ${f.clasificacion}::lead_clasificacion` : Prisma.empty}
     ${propertyFilters(f)}
   `;
 }
+
+// La cohorte se define por ingreso. Los cierres se atribuyen a la fecha
+// del primer cierre, con el resultado vigente incluso si hubo correcciones.
+export async function comercial(tx: Tx, f: AnalyticsFilters) {
+  const confiable = Prisma.sql`NOT l.etapa_estimada AND l.etapa_desde >= l.created_at
+    AND NOT EXISTS (SELECT FROM lead_movimientos i WHERE i.lead_id=l.id AND i.origen='importacion')`;
+  const [resumen] = await tx.$queryRaw<{
+    consultas:number; pendientes:number; visitas:number; resueltos:number; recuperados:number;
+    etapas:{etapa:string; minutos:number}[];
+  }[]>`
+    WITH cohorte AS (
+      SELECT l.id,l.etapa,l.created_at FROM leads l LEFT JOIN properties p ON p.id=l.property_id
+      WHERE ${leadWhere(f)} AND ${confiable}
+    ), pasos AS (
+      SELECT m.lead_id,m.etapa,m.desde,c.created_at,lead(m.desde) OVER w AS fin,
+        lead(m.evento) OVER w AS salida
+      FROM lead_movimientos m JOIN cohorte c ON c.id=m.lead_id
+      WHERE m.anterior IS DISTINCT FROM m.etapa
+      WINDOW w AS (PARTITION BY m.lead_id ORDER BY m.version)
+    ), completos AS (
+      SELECT * FROM pasos WHERE desde>=created_at AND fin>=desde AND etapa NOT IN ('ganada','perdida')
+    ), tiempos AS (
+      SELECT etapa,round((percentile_cont(0.5) WITHIN GROUP (
+        ORDER BY extract(epoch FROM fin-desde)/60))::numeric,2) AS minutos
+      FROM completos GROUP BY etapa
+    )
+    SELECT count(*)::int AS consultas, (count(*) FILTER (WHERE etapa='para_contactar'))::int AS pendientes,
+      (SELECT count(*)::int FROM (
+        SELECT lead_id FROM pasos WHERE etapa='visita' AND desde>=created_at
+        UNION
+        SELECT c.id FROM cohorte c JOIN conversations h ON h.lead_id=c.id
+          JOIN martina_avances a ON a.conversation_id=h.id
+          WHERE a.etapa IN ('visita_agendada','visita_realizada') AND a.creado_at>=c.created_at
+      ) v) AS visitas,
+      (SELECT count(*)::int FROM completos WHERE etapa='recontacto') AS resueltos,
+      (SELECT count(*)::int FROM completos WHERE etapa='recontacto' AND salida='respuesta_entrante') AS recuperados,
+      coalesce((SELECT jsonb_agg(t ORDER BY etapa) FROM tiempos t),'[]') AS etapas
+    FROM cohorte`;
+  const cierres = await tx.$queryRaw<{canal:string; vendedor_id:string|null; vendedor:string|null; total:number; ganadas:number}[]>`
+    SELECT l.canal,l.assigned_to AS vendedor_id,u.nombre AS vendedor,count(*)::int AS total,
+      (count(*) FILTER (WHERE l.estado='ganada'))::int AS ganadas
+    FROM leads l LEFT JOIN properties p ON p.id=l.property_id LEFT JOIN users u ON u.id=l.assigned_to
+    JOIN LATERAL (SELECT m.desde FROM lead_movimientos m
+      WHERE m.lead_id=l.id AND m.etapa IN ('ganada','perdida') ORDER BY m.version LIMIT 1) cierre ON true
+    WHERE l.estado IN ('ganada','perdida') AND cierre.desde>=l.created_at
+      AND ${leadWhere(f, Prisma.sql`cierre.desde`)} AND ${confiable}
+    GROUP BY l.canal,l.assigned_to,u.nombre ORDER BY l.canal,u.nombre,l.assigned_to`;
+  const total = cierres.reduce((s,c)=>s+c.total,0);
+  const ganadas = cierres.reduce((s,c)=>s+c.ganadas,0);
+  const tasa = (n:number,d:number) => d ? Math.round(n*1000/d)/10 : null;
+  return { ...resumen!, recuperacion:tasa(resumen!.recuperados,resumen!.resueltos),
+    cierres, total, ganadas, exito:tasa(ganadas,total) };
+}
+
 
 // Conversaciones de Agente IA iniciadas en el período. Igual que leadWhere, deja
 // afuera el probador del panel (lead web con canal_ref): son pruebas, no

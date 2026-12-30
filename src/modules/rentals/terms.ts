@@ -5,6 +5,8 @@ import { z } from "zod";
 import { config } from "../../config.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import type { Tx } from "../../lib/prisma.js";
+import { leerIndices, proponer, sumarMeses } from "./indices.js";
+import { rentalDay } from "./billing.worker.js";
 import { runWithRentalContext } from "./management-context.js";
 import { ApiError } from "../../lib/errors.js";
 
@@ -52,10 +54,10 @@ export function nextAdjustment(terms: RentalTerms | null, latest: Date | null, e
 export async function termsOverview(tx: Tx, id: string) {
   const contract = await tx.rentalContract.findUnique({ where: { id } });
   if (!contract) throw new ApiError("NOT_FOUND", "El contrato no existe.");
-  const [versions, adjustments, lastRent] = await Promise.all([
+  const [versions, adjustments, lastSettled] = await Promise.all([
     tx.rentalTerms.findMany({ where: { contractId: id }, orderBy: [...termsOrder] }),
     tx.rentalAdjustment.findMany({ where: { contractId: id }, orderBy: { effectivePeriod: "desc" } }),
-    tx.rentalCharge.findFirst({ where: { contractId: id, concept: "alquiler" }, orderBy: { period: "desc" }, select: { period: true } })
+    tx.rentalCharge.findFirst({ where: { contractId: id, concept: "alquiler", settlements: { some: { status: { not: "cancelada" } } } }, orderBy: { period: "desc" }, select: { period: true } })
   ]);
   const thisMonth = currentPeriod();
   const applicable = termsAt(versions, thisMonth);
@@ -63,14 +65,16 @@ export async function termsOverview(tx: Tx, id: string) {
   // A scheduled future version supersedes the current rule before its next review.
   const next = candidate && termsAt(versions, candidate)?.id === applicable?.id ? candidate : null;
   const base = adjustments[0]?.amount ?? contract.monthlyRent;
-  const suggestedAmount = next && applicable?.adjustmentMethod === "fijo" && applicable.fixedPercent !== null
-    ? base.mul(new Prisma.Decimal(1).plus(applicable.fixedPercent.div(100))).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toFixed(2) : null;
-  const firstOpen = new Date(Math.max(thisMonth.valueOf(), periodDate(contract.startDate.toISOString().slice(0, 7)).valueOf()));
-  for (const previous of [lastRent?.period, adjustments[0]?.effectivePeriod]) {
-    if (previous && firstOpen <= previous) firstOpen.setTime(Date.UTC(previous.getUTCFullYear(), previous.getUTCMonth() + 1, 1));
-  }
+  const { proposals, waiting } = next && applicable ? proponer(base, { method: applicable.adjustmentMethod, frequency: applicable.frequencyMonths,
+    fixedPercent: applicable.fixedPercent }, next, await leerIndices(tx)) : { proposals: [], waiting: null };
+  // Primer mes que admite un importe nuevo: el que esté sin confirmar o, si no, desde
+  // el mes actual. Un mes ya ajustado o liquidado al propietario no se cambia.
+  const meses = [thisMonth, periodDate(contract.startDate.toISOString().slice(0, 7)),
+    ...[lastSettled?.period, adjustments[0]?.effectivePeriod].flatMap((d) => d ? [sumarMeses(d, 1)] : [])];
+  const open = new Date(Math.max(...meses.map(Number)));
+  const firstOpen = next && next < open ? next : open;
   return { versions, applicable, firstOpenRentMonth: firstOpen.toISOString().slice(0, 7),
-    nextScheduledAdjustment: adjustments.filter((item) => item.effectivePeriod > thisMonth).at(-1) ?? null, nextAdjustmentPeriod: next, suggestedAmount, currentPeriod: thisMonth,
+    nextScheduledAdjustment: adjustments.filter((item) => item.effectivePeriod > thisMonth).at(-1) ?? null, nextAdjustmentPeriod: next, suggestedAmount: proposals[0]?.amount ?? null, proposals, waiting, currentPeriod: thisMonth,
     overdue: Boolean(next && next <= thisMonth), status: contract.status };
 }
 
@@ -98,6 +102,8 @@ rentalTermsRoutes.post("/rental-contracts/:id/terms", async (req, res) => {
       effectivePeriod: effective, commissionRate: body.commission_rate, commissionBasis: body.commission_basis,
       adjustmentMethod: body.adjustment_method, frequencyMonths: body.frequency_months,
       firstAdjustmentPeriod: first, fixedPercent: body.fixed_percent, note: body.note } });
+    // Las condiciones nuevas pueden destrabar un mes que esperaba un ajuste.
+    if (contract.status === "vigente") await tx.$queryRaw`SELECT rental_contract_charges(${id}::uuid, ${rentalDay()}::date)`;
     return terms;
   });
   res.status(201).json({ terms });

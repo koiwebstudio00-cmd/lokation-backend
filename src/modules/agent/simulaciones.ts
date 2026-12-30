@@ -3,6 +3,7 @@ import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { config } from "../../config.js";
 import { signAgentServiceToken } from "../../lib/agent-service-token.js";
+import { registrarConsumoIA } from "../../lib/limites.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { ApiError } from "../../lib/errors.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
@@ -51,6 +52,9 @@ simulacionesRoutes.post(base + "/:id", limitador, async (req, res) => {
   if (!config.AGENT_SERVICE_URL || !config.AGENT_SERVICE_SECRET)
     throw new ApiError("CONFLICT", "El servicio de Martina está sin configurar.");
   const ctx = contextoPanel(auth);
+  const { martinaHabilitada } = await runWithContext(ctx, (tx) =>
+    tx.tenant.findUniqueOrThrow({ where: { id: tenant }, select: { martinaHabilitada: true } }));
+  if (!martinaHabilitada) throw new ApiError("CONFLICT", "Martina no está habilitada para tu inmobiliaria.");
   const [antes] = await runWithContext(ctx, async (tx) => {
     await tx.$executeRaw`INSERT INTO martina_simulaciones(tenant_id,id) VALUES(${tenant}::uuid,${id}) ON CONFLICT DO NOTHING`;
     return tx.$queryRaw<Simulacion[]>`SELECT turnos,revision FROM martina_simulaciones WHERE id=${id}`;
@@ -72,11 +76,13 @@ simulacionesRoutes.post(base + "/:id", limitador, async (req, res) => {
     body: JSON.stringify({ tenant_id: tenant, mensajes: historial }),
     signal: AbortSignal.timeout(45000),
   });
+  const cuerpo: unknown = await respuesta.json().catch(() => null);
+  await registrarConsumoIA(tenant, "prueba", cuerpo);
   if (!respuesta.ok)
     throw new ApiError("CONFLICT", "El modelo de prueba no respondió. Verificá su configuración.");
   const r = z
     .object({ texto: z.string().min(1).max(10000), version: z.number().int().optional() })
-    .parse(await respuesta.json());
+    .parse(cuerpo);
   const nuevos = [
     historial.at(-1),
     { rol: "agente", texto: r.texto, operacion: b.operacion, version: r.version },

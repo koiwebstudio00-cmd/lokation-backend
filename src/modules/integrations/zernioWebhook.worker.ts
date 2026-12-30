@@ -2,29 +2,27 @@
 // lead, resuelve accountId → tenant y despierta al agente de IA. Ver
 // lamelas-agent/docs/plan-implementacion-zernio.md §5.3.
 //
-// Para el motor en código, el historial se confirma antes de armar el turno.
-// Los chats en atención humana siguen recibiendo mensajes con el motor pausado.
-// El flujo legado de n8n conserva la ingesta de los chats que atiende.
+// Toda entrada queda en Consultas, tenga o no Martina habilitada la inmobiliaria:
+// sin Martina, o con su cupo del mes usado, la atiende una persona.
 //
-// Decisión (2026-08-23): el BUFFER DE RÁFAGAS vive acá y no en n8n. Kapso
-// agrupaba del lado de ellos y mandaba un solo webhook con `data: [...]`;
-// Zernio emite uno por mensaje. Sin agrupar, un lead que escribe "hola" /
-// "busco depto" / "en yerba buena" dispara tres ejecuciones y Sofi contesta
-// tres veces con contexto parcial. Se agrupa acá porque la cola ya es una
-// tabla de Postgres (persistente, inspeccionable y testeable) y porque el
-// equivalente en n8n exigiría Redis y dejaría ejecuciones colgadas por cada
-// mensaje descartado.
-//
-// El transporte legado de n8n se conserva únicamente para WhatsApp.
+// Decisión (2026-08-23): el BUFFER DE RÁFAGAS vive acá. Zernio emite un webhook
+// por mensaje: sin agrupar, un lead que escribe "hola" / "busco depto" / "en
+// yerba buena" recibiría tres respuestas con contexto parcial. La cola ya es una
+// tabla de Postgres, persistente e inspeccionable.
+import { contactoConfirmado } from "../crm/movimientos.js";
 import { createHash, randomUUID } from "node:crypto";
 import { abrirConversacionEnTx, registrarMensajesEnTx, derivar } from "../agent/service.js";
 import { dispatchAgentMessage } from "../agent/dispatch.service.js";
 import { config } from "../../config.js";
 import { signAgentServiceToken } from "../../lib/agent-service-token.js";
 import { emitEvent } from "../../lib/events.js";
+import { cupoRestante, registrarConsumoIA } from "../../lib/limites.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 import * as channels from "./channels.repo.js";
+import { sincronizarPlantillas } from "./templates.js";
 import * as webhookRepo from "./zernioWebhook.repo.js";
+import { anuncioDe, guardarAdjuntos, leerArchivo, type Adjunto, type Archivo } from "./adjuntos.js";
 
 const WORKER_CTX = { rol: "worker" as const };
 
@@ -32,17 +30,18 @@ const WORKER_CTX = { rol: "worker" as const };
 // si se partiera en dos lotes, la segunda mitad saldría como un turno aparte y
 // el buffer no habría servido de nada.
 const BATCH = 100;
-const CLAIM_LEASE_MS = 60_000;
+// Cubre bajar un adjunto (20 s), leerlo (45 s) y la respuesta de agent-ia (45 s).
+const CLAIM_LEASE_MS = 180_000;
 
 interface ZernioEventPayload {
-  metadata?: { standby?: boolean; quotedMessageId?:string };
+  metadata?: { standby?: boolean; buttonPayload?: string; quotedMessageId?: string; quotedMessage?: { platformMessageId?: string }; referral?: unknown };
   test?:boolean;
   id?: string;
   event?: string;
   // Zernio manda los dos y son el mismo valor: `id` y `accountId` ("canonical
   // field for account filtering", según la doc). Aceptamos ambos para no
   // depender de cuál incluya cada tipo de evento.
-  account?: { id?: string; accountId?: string; platform?: string };
+  account?: { id?: string; accountId?: string; platform?: string; reason?: string };
   message?: {
     id?: string;
     platformMessageId?: string;
@@ -53,7 +52,7 @@ interface ZernioEventPayload {
     timestamp?:string|number;
     sender?: { id?: string; name?: string };
     text?: string | { body?: string };
-    attachments?: Array<{ type?: string; url?: string }>;
+    attachments?: Adjunto[];
   };
   conversation?: { id?: string; participantId?: string; participantName?: string };
 }
@@ -83,18 +82,14 @@ async function despertarAgente(
   providerConversationId: string,
   turnId: string,
   payloads: unknown[],
-  useCode: boolean, hiloCrm?: string | null
+  hiloCrm: string
 ) {
-  const target = useCode ? config.AGENT_SERVICE_URL : config.N8N_WHATSAPP_WEBHOOK_URL;
-  if (!target) throw new PermanentError(useCode
-    ? "AGENT_SERVICE_URL no configurado" : "N8N_WHATSAPP_WEBHOOK_URL no configurado");
-  if (useCode && !config.AGENT_SERVICE_SECRET) {
-    throw new PermanentError("AGENT_SERVICE_SECRET no configurado");
+  if (!config.AGENT_SERVICE_URL || !config.AGENT_SERVICE_SECRET) {
+    throw new PermanentError("AGENT_SERVICE_URL y AGENT_SERVICE_SECRET no configurados");
   }
-  const res = await fetch(useCode ? new URL("/turn", target) : target, {
+  const res = await fetch(new URL("/turn", config.AGENT_SERVICE_URL), {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...(useCode
-      ? { "X-Agent-Service-Token": signAgentServiceToken(cuenta.tenantId) } : {}) },
+    headers: { "Content-Type": "application/json", "X-Agent-Service-Token": signAgentServiceToken(cuenta.tenantId) },
     body: JSON.stringify({
       tenant_id: cuenta.tenantId,
       canal: cuenta.canal,
@@ -102,21 +97,31 @@ async function despertarAgente(
       zernio_account_id: cuenta.zernioAccountId,
       provider_conversation_id: providerConversationId,
       turn_id: turnId,
-      ...(hiloCrm ? { conversation_id: hiloCrm } : {}),
+      conversation_id: hiloCrm,
       data: payloads
     }),
-    signal: AbortSignal.timeout(useCode ? 45_000 : 10_000)
+    signal: AbortSignal.timeout(45_000)
   });
+  // También en un error: los tokens de ese intento ya se gastaron.
+  await registrarConsumoIA(cuenta.tenantId, "respuesta", await res.json().catch(() => null));
   if (!res.ok) {
-    if (useCode && res.status === 422) throw new PermanentError("Turno no soportado por agent-ia (422)");
-    throw new Error(`${useCode ? "agent-ia" : "n8n"} respondió ${res.status} al trigger de WhatsApp`);
+    if (res.status === 422) throw new PermanentError("Turno no soportado por agent-ia (422)");
+    throw new Error(`agent-ia respondió ${res.status} al turno`);
   }
+}
+
+/** Pasa el chat al equipo con un aviso fijo, sin usar el modelo. */
+async function pasarAlEquipo(tenantId: string, hilo: string, turno: string, motivo: "fuera_de_alcance" | "limite_mensual", content: string) {
+  const { handoff } = await derivar(tenantId, hilo, { motivo, operationKey: "handoff:" + turno });
+  if (handoff) await dispatchAgentMessage({ tenantId, conversationId: hilo, handoffId: handoff.id, operationKey: "adjunto:" + turno, content, avisoLimite: motivo === "limite_mensual" });
 }
 
 type ResultadoEvento = { ok: true } | { ok: false; permanente: boolean; error: string };
 
-function payloadDe(e: PendingEvent) {
-  return e.payload as ZernioEventPayload;
+function payloadDe(e: PendingEvent): ZernioEventPayload {
+  const p = e.payload as ZernioEventPayload, boton = p.metadata?.buttonPayload;
+  // Al tocar un botón de una plantilla, Meta manda el texto del botón como dato.
+  return boton && p.message && !p.message.text ? { ...p, message: { ...p.message, text: boton } } : p;
 }
 
 function accountIdDe(p: ZernioEventPayload): string | undefined {
@@ -148,8 +153,8 @@ function contenidoSalienteDe(p: ZernioEventPayload) {
 
 function tipoSalienteDe(p: ZernioEventPayload): "texto" | "audio" | "imagen" | "documento" {
   const type = p.message?.attachments?.[0]?.type;
-  if (type === "image") return "imagen";
-  if (type === "audio") return "audio";
+  if (type === "image" || type === "sticker") return "imagen";
+  if (type === "audio" || type === "voice") return "audio";
   if (type) return "documento";
   return "texto";
 }
@@ -211,7 +216,7 @@ async function registrarIntervencionHumana(
     const providerMessageId =
       payload.message?.platformMessageId ?? payload.message?.id ?? payload.id ?? event.zernioEventId;
     const attachment = payload.message?.attachments?.[0];
-    await webhookRepo.insertExternalMessage(tx, {
+    const externo = await webhookRepo.insertExternalMessage(tx, {
       tenantId: cuenta.tenantId,
       conversationId: conversation.id,
       contenido: contenidoSalienteDe(payload),
@@ -229,6 +234,7 @@ async function registrarIntervencionHumana(
     await webhookRepo.markConversationHuman(tx, conversation.id);
     await webhookRepo.closePendingHandoff(tx, conversation.id, tomadoAt);
     const toma = await webhookRepo.markLeadTakenFromBusinessApp(tx, conversation.leadId, tomadoAt);
+    if (externo.count) await contactoConfirmado(tx, cuenta.tenantId, conversation.leadId, event.id, undefined, event.recibidoAt);
     if (toma.count > 0) {
       const lead = await webhookRepo.findLeadForEvent(tx, conversation.leadId);
       if (lead) await emitEvent(tx, "lead.updated", leadEventPayload(lead));
@@ -237,7 +243,7 @@ async function registrarIntervencionHumana(
 }
 
 /** Persiste una entrada independientemente de la ventana de ráfagas y del servicio de IA. */
-async function ingresarEvento(event: PendingEvent, tenants: ReadonlySet<string>): Promise<{hiloCrm?:string;duplicado?:boolean;sinRespuesta?:boolean}> {
+async function ingresarEvento(event: PendingEvent): Promise<{hiloCrm?:string;duplicado?:boolean;sinRespuesta?:boolean}> {
   const p = payloadDe(event);
   if(p.test===true) return {sinRespuesta:true};
   const account = accountIdDe(p);
@@ -245,7 +251,11 @@ async function ingresarEvento(event: PendingEvent, tenants: ReadonlySet<string>)
   const providerId = p.message?.platformMessageId ?? p.message?.id;
 
   if (![account, thread, providerId].every(v => typeof v === "string") || !account || !thread || !providerId) return {};
-  const cuenta = await runWithContext(WORKER_CTX, tx => channels.findTenantByZernioAccountId(tx, account));
+  const cuenta = await runWithContext(WORKER_CTX, async tx => {
+    // Si escriben a una cuenta que figuraba caída, es que volvió.
+    if (await channels.canalRevisado(tx, account, true)) console.info("[zernio-events] Volvió una cuenta que figuraba desconectada.");
+    return channels.findTenantByZernioAccountId(tx, account);
+  });
   if (!cuenta || (p.account?.platform && cuenta.canal !== p.account.platform)) return {};
   const canal = cuenta.canal;
   if (canal !== "whatsapp" && canal !== "instagram" && canal !== "web") return {};
@@ -259,7 +269,6 @@ async function ingresarEvento(event: PendingEvent, tenants: ReadonlySet<string>)
     if (anterior) return { hiloCrm: anterior.conversationId,
       duplicado: (anterior.meta as { ingreso_evento?: string } | null)?.ingreso_evento !== event.id };
     const existente = await webhookRepo.findProviderConversation(tx, cuenta.id, thread);
-    if (!tenants.has(tenantId) && (!existente || existente.estado === "bot")) return {};
     const contact = p.message?.sender?.id ?? p.conversation?.participantId;
     if ((typeof contact !== "string" || !contact.trim()) && !existente) throw new PermanentError("Falta la identidad del contacto.");
     const body = typeof p.message?.text === "string" ? p.message.text : p.message?.text?.body;
@@ -274,21 +283,23 @@ async function ingresarEvento(event: PendingEvent, tenants: ReadonlySet<string>)
     const origen=p.message?.sentAt ?? p.message?.createdAt ?? p.message?.timestamp;
     const proveedor=typeof origen==="number" ? (origen<1e12?origen*1000:origen) : typeof origen==="string"?Date.parse(origen):NaN;
     const recibidoAt=new Date(Math.min(event.recibidoAt.getTime(),Number.isFinite(proveedor)?proveedor:event.recibidoAt.getTime()));
+    const citado = p.metadata?.quotedMessageId ?? p.metadata?.quotedMessage?.platformMessageId;
+    const anuncio = anuncioDe(p.metadata?.referral);
     await registrarMensajesEnTx(tx, tenantId, id, [{ rol: "lead", contenido, tipo,
       providerMessageId: providerId, mediaUrl: typeof p.message?.attachments?.[0]?.url === "string" ? p.message.attachments[0].url : undefined,
-      meta: { ingreso_evento: event.id, ...(typeof p.metadata?.quotedMessageId==="string" && {cita_proveedor_id:p.metadata.quotedMessageId}), adjuntos: p.message?.attachments ?? [] } }],recibidoAt);
+      meta: { ingreso_evento: event.id, ...(typeof citado === "string" && { cita_proveedor_id: citado }), ...(anuncio && { anuncio }), adjuntos: p.message?.attachments ?? [] } }],recibidoAt);
     return { hiloCrm: id, sinRespuesta:p.metadata?.standby===true };
   });
 }
 
-export async function ingresarPendientes(tenants: ReadonlySet<string>) {
+export async function ingresarPendientes() {
   const eventos = await runWithContext(WORKER_CTX, tx => tx.channelWebhookEvent.findMany({
     where: { evento: "message.received", estado: "pendiente", ingresoAt: null },
     orderBy: [{ recibidoAt: "asc" }, { id: "asc" }], take: BATCH
   }));
   for (const evento of eventos) {
     try {
-      const ingreso = await ingresarEvento(evento, tenants);
+      const ingreso = await ingresarEvento(evento);
       await runWithContext(WORKER_CTX, tx => tx.channelWebhookEvent.updateMany({ where: { id: evento.id, ingresoAt: null },
         data: { ingresoAt: new Date(), hiloCrm: ingreso.hiloCrm,
           ...((ingreso.duplicado || ingreso.sinRespuesta) && { estado: "procesado", procesadoAt: new Date() }) } }));
@@ -298,6 +309,48 @@ export async function ingresarPendientes(tenants: ReadonlySet<string>) {
         data: { ingresoAt: new Date(), estado: "error", errorDetalle: err.message } }));
     }
   }
+}
+
+type MensajeConArchivos = { id: bigint; contenido: string; leido: boolean; archivos: (Archivo | null)[] };
+
+/** Copia privada de cada adjunto de la ráfaga, por evento. */
+async function guardarAdjuntosDelGrupo(tenantId: string, hilo: string, grupo: PendingEvent[]) {
+  const porEvento = new Map<string, MensajeConArchivos>();
+  await Promise.all(grupo.map(async evento => {
+    const mensaje = payloadDe(evento).message;
+    if (!mensaje?.attachments?.length) return;
+    const guardado = await runWithContext({ rol: "worker", tenantId }, tx => tx.conversationMessage.findFirst({
+      where: { tenantId, conversationId: hilo, rol: "lead", providerMessageId: mensaje.platformMessageId ?? mensaje.id },
+      select: { id: true, contenido: true, meta: true } }));
+    if (guardado) porEvento.set(evento.id, { id: guardado.id, contenido: guardado.contenido,
+      leido: (guardado.meta as { adjunto_leido?: boolean } | null)?.adjunto_leido === true,
+      archivos: await guardarAdjuntos(tenantId, hilo, guardado.id, mensaje.attachments) });
+  }));
+  return porEvento;
+}
+
+/**
+ * Pasa los adjuntos a texto y lo guarda en el mensaje: la ficha cita ese texto y
+ * el equipo lo lee en el chat. `null` si alguno ni siquiera se pudo bajar. Un
+ * reintento reutiliza lo ya leído.
+ */
+async function leerAdjuntosDelTurno(tenantId: string, grupo: PendingEvent[], archivos: Map<string, MensajeConArchivos>) {
+  const leidos = await Promise.all(grupo.map(async evento => {
+    const payload = payloadDe(evento);
+    if (!payload.message?.attachments?.length) return payload;
+    const mensaje = archivos.get(evento.id);
+    if (!mensaje || mensaje.archivos.some(a => !a)) return null;
+    let texto = mensaje.contenido;
+    if (!mensaje.leido) {
+      const cuerpo = payload.message.text;
+      const epigrafe = (typeof cuerpo === "string" ? cuerpo : cuerpo?.body)?.trim();
+      const partes = await Promise.all(mensaje.archivos.map(a => leerArchivo(tenantId, a!)));
+      texto = [epigrafe, ...partes].filter(Boolean).join("\n").slice(0, 10_000);
+      await runWithContext({ rol: "worker", tenantId }, tx => tx.$queryRaw`SELECT martina_guardar_lectura(${mensaje.id}, ${texto}) AS guardado`);
+    }
+    return { ...payload, message: { ...payload.message, text: texto, attachments: [] } };
+  }));
+  return leidos.some(leido => !leido) ? null : leidos;
 }
 
 async function registrarAcuse(cuenta: { id: string; tenantId: string }, event: PendingEvent) {
@@ -322,10 +375,16 @@ async function registrarAcuse(cuenta: { id: string; tenantId: string }, event: P
  * por un `PermanentError`, tampoco — cualquier otro throw se trata como
  * transitorio (servicio caído momentáneamente, timeout de red).
  */
-async function procesarGrupo(grupo: PendingEvent[], codeTenantIds: ReadonlySet<string>): Promise<ResultadoEvento> {
+async function procesarGrupo(grupo: PendingEvent[]): Promise<ResultadoEvento> {
   const primero = grupo[0]!;
   const accountId = accountIdDe(payloadDe(primero));
   if (!accountId) return { ok: false, permanente: true, error: "evento sin account.id" };
+  if (primero.evento === "account.connected" || primero.evento === "account.disconnected") {
+    // Si la desconectaron desde el panel ya figura así, y no cambia nada.
+    const motivo = payloadDe(primero).account?.reason;
+    await runWithContext(WORKER_CTX, (tx) => channels.canalRevisado(tx, accountId, primero.evento === "account.connected", typeof motivo === "string" ? motivo.slice(0, 300) : null));
+    return { ok: true };
+  }
 
   const cuenta = await runWithContext(WORKER_CTX, (tx) =>
     channels.findTenantByZernioAccountId(tx, accountId)
@@ -345,7 +404,11 @@ async function procesarGrupo(grupo: PendingEvent[], codeTenantIds: ReadonlySet<s
   if(payloadDe(primero).test===true || payloadDe(primero).metadata?.standby===true) return {ok:true};
   const plataforma = payloadDe(primero).account?.platform;
   if (plataforma && plataforma !== cuenta.canal) return { ok:false, permanente:true, error:"Plataforma distinta de la cuenta" };
-  if (primero.evento === "message.received" && cuenta.canal !== "whatsapp" && !codeTenantIds.has(cuenta.tenantId)) return { ok: true };
+  if (primero.evento.startsWith("whatsapp.template.")) {
+    // El aviso dice qué cambió; el estado se toma siempre de la lista de Meta.
+    await sincronizarPlantillas(cuenta.tenantId, cuenta);
+    return { ok: true };
+  }
   if (primero.evento === "message.received") {
     const providerConversationId = conversationIdDe(payloadDe(primero));
     if (!providerConversationId) {
@@ -358,29 +421,33 @@ async function procesarGrupo(grupo: PendingEvent[], codeTenantIds: ReadonlySet<s
         .update(`${cuenta.id}:${providerConversationId}:${primero.zernioEventId}`)
         .digest("hex");
       const hilo = primero.hiloCrm;
-      if (hilo) {
-        const chat = await runWithContext({ rol: "agent", tenantId: cuenta.tenantId }, tx =>
-          tx.conversation.findUnique({ where: { id: hilo }, select: { estado: true, tenant: { select: { agentEnabled: true } } } }));
-        if (!chat || !chat.tenant.agentEnabled || (chat.estado !== "bot" && !(primero.turnoCrm && chat.estado === "esperando_humano"))) return { ok: true };
-      }
-      if (codeTenantIds.has(cuenta.tenantId) && !hilo)
-        throw new PermanentError("No se pudo identificar la entrada de WhatsApp.");
+      if (!hilo) throw new PermanentError("No se pudo identificar la entrada.");
+      // Se guardan siempre, también cuando el chat lo atiende una persona.
+      const archivos = grupo.some(e => payloadDe(e).message?.attachments?.length)
+        ? await guardarAdjuntosDelGrupo(cuenta.tenantId, hilo, grupo) : null;
+      const chat = await runWithContext({ rol: "agent", tenantId: cuenta.tenantId }, tx =>
+        tx.conversation.findUnique({ where: { id: hilo }, select: { estado: true, tenant: { select: { agentEnabled: true } } } }));
+      if (!chat || !chat.tenant.agentEnabled || (chat.estado !== "bot" && !(primero.turnoCrm && chat.estado === "esperando_humano"))) return { ok: true };
       const turno = primero.turnoCrm ?? turnId;
-      if (hilo) {
-        const ids = grupo.map(e => payloadDe(e).message?.platformMessageId ?? payloadDe(e).message?.id).filter((v): v is string => !!v);
-        await runWithContext({ rol: "worker", tenantId: cuenta.tenantId }, async tx => {
-          await tx.channelWebhookEvent.updateMany({ where: { id: { in: grupo.map(e => e.id) } }, data: { turnoCrm: turno } });
-          await tx.conversationMessage.updateMany({ where: { conversationId: hilo, rol: "lead", providerMessageId: { in: ids }, turnoCrm: null }, data: { turnoCrm: turno } });
-        });
+      const ids = grupo.map(e => payloadDe(e).message?.platformMessageId ?? payloadDe(e).message?.id).filter((v): v is string => !!v);
+      await runWithContext({ rol: "worker", tenantId: cuenta.tenantId }, async tx => {
+        await tx.channelWebhookEvent.updateMany({ where: { id: { in: grupo.map(e => e.id) } }, data: { turnoCrm: turno } });
+        await tx.conversationMessage.updateMany({ where: { conversationId: hilo, rol: "lead", providerMessageId: { in: ids }, turnoCrm: null }, data: { turnoCrm: turno } });
+      });
+      if (chat.estado === "bot" && !primero.turnoCrm && await cupoRestante(cuenta.tenantId, "mensajes_ia") <= 0) {
+        await pasarAlEquipo(cuenta.tenantId, hilo, turno, "limite_mensual", "¡Gracias por escribirnos! Una persona del equipo te va a responder por acá.");
+        return { ok: true };
       }
-      if (hilo && codeTenantIds.has(cuenta.tenantId) && grupo.some(e=>payloadDe(e).message?.attachments?.length)) {
-        const derivacion=await derivar(cuenta.tenantId,hilo,{motivo:"fuera_de_alcance",operationKey:"handoff:"+turno});
-        if(derivacion.handoff) await dispatchAgentMessage({tenantId:cuenta.tenantId,conversationId:hilo,handoffId:derivacion.handoff.id,
-          operationKey:"adjunto:"+turno,content:"Recibimos tu adjunto. Una persona del equipo te va a responder por acá."});
-        return {ok:true};
+      let payloads: unknown[] = grupo.map(payloadDe);
+      if (archivos) {
+        const leidos = await leerAdjuntosDelTurno(cuenta.tenantId, grupo, archivos);
+        if (!leidos) {
+          await pasarAlEquipo(cuenta.tenantId, hilo, turno, "fuera_de_alcance", "Recibimos tu adjunto. Una persona del equipo te va a responder por acá.");
+          return { ok: true };
+        }
+        payloads = leidos;
       }
-      await despertarAgente(cuenta, providerConversationId, turno, grupo.map((e) => e.payload),
-        codeTenantIds.has(cuenta.tenantId), hilo);
+      await despertarAgente(cuenta, providerConversationId, turno, payloads, hilo);
     } catch (err) {
       if (err instanceof PermanentError) {
         return { ok: false, permanente: true, error: err.message };
@@ -402,7 +469,7 @@ async function procesarGrupo(grupo: PendingEvent[], codeTenantIds: ReadonlySet<s
   }
   if (["message.delivered","message.read","message.failed"].includes(primero.evento)) await registrarAcuse(cuenta, primero);
   // Otros eventos (message.sent de cloud_api, delivered/read/failed,
-  // conversation.started, account.disconnected) se auditan sin despertar a Sofi.
+  // conversation.started) se auditan sin despertar a Martina.
 
   return { ok: true };
 }
@@ -460,8 +527,6 @@ export interface ProcessOptions {
   /** Inyectable para los tests: evita depender del reloj real para el buffer. */
   ahora?: Date;
   bufferMs?: number;
-  /** Permite probar el corte por tenant sin cambiar la configuración global. */
-  codeTenantIds?: ReadonlySet<string>;
 }
 
 /**
@@ -472,9 +537,8 @@ export interface ProcessOptions {
 export async function processChannelEventsOnce(opts: ProcessOptions = {}): Promise<number> {
   const ahora = opts.ahora ?? new Date();
   const bufferMs = opts.bufferMs ?? config.ZERNIO_BUFFER_MS;
-  const codeTenantIds = opts.codeTenantIds ?? new Set(config.AGENT_CODE_TENANT_IDS.split(",").map((id) => id.trim()).filter(Boolean));
 
-  await ingresarPendientes(codeTenantIds);
+  await ingresarPendientes();
   const pendientes: PendingEvent[] = await runWithContext(WORKER_CTX, (tx) =>
     tx.channelWebhookEvent.findMany({
       where: { estado: "pendiente", OR: [{ evento: { not: "message.received" } }, { ingresoAt: { not: null } }] },
@@ -525,7 +589,7 @@ export async function processChannelEventsOnce(opts: ProcessOptions = {}): Promi
 
     let resultado: ResultadoEvento;
     try {
-      resultado = await procesarGrupo(grupo, codeTenantIds);
+      resultado = await procesarGrupo(grupo);
     } catch (err) {
       resultado = { ok: false, permanente: false, error: (err as Error).message };
     }
@@ -556,16 +620,15 @@ let ingesta: NodeJS.Timeout | null = null;
 export function startZernioEventsWorker() {
   if (timer) return;
   let ingresando = false;
-  const tenants = new Set(config.AGENT_CODE_TENANT_IDS.split(",").map(id => id.trim()).filter(Boolean));
   ingesta = setInterval(async () => {
     if (ingresando) return;
     ingresando = true;
-    try { await ingresarPendientes(tenants); } catch { console.error("[bandeja] Falló la ingesta."); }
+    try { await latido("ingreso", ingresarPendientes); } catch { console.error("[bandeja] Falló la ingesta."); }
     finally { ingresando = false; }
   }, 500);
   ingesta.unref();
   timer = setInterval(() => {
-    processChannelEventsOnce().catch((err) => console.error("[zernio-events] worker error:", err));
+    latido("turnos", () => processChannelEventsOnce()).catch((err) => console.error("[zernio-events] worker error:", err));
   }, 5_000);
   timer.unref();
 }

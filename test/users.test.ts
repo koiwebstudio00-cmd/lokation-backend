@@ -84,35 +84,11 @@ describe.runIf(DB_AVAILABLE)("Usuarios por API", () => {
     expect(res.status).toBe(403);
   });
 
-  it("super_admin cambia la contrasena de un usuario de tenant", async () => {
+  it("super_admin no conoce ni cambia contraseñas: usa el enlace de la ficha", async () => {
     const superSession = await loginAgent(app, superAdmin.email);
-    const newPassword = "super-cambio-123";
-
-    const res = await superSession.agent
-      .post(`/v1/users/${B.agente.id}/password`)
-      .set("x-csrf-token", superSession.csrf)
-      .send({ new_password: newPassword, notify: false });
-    expect(res.status).toBe(200);
-
-    const oldLogin = await request(app)
-      .post("/v1/auth/login")
-      .send({ email: B.agente.email, password: TEST_PASSWORD });
-    expect(oldLogin.status).toBe(401);
-
-    const newLogin = await request(app)
-      .post("/v1/auth/login")
-      .send({ email: B.agente.email, password: newPassword });
-    expect(newLogin.status).toBe(200);
-  });
-
-  it("no permite cambiar la contrasena de super_admins por API", async () => {
-    const superSession = await loginAgent(app, superAdmin.email);
-
-    const res = await superSession.agent
-      .post(`/v1/users/${superAdmin.id}/password`)
-      .set("x-csrf-token", superSession.csrf)
-      .send({ new_password: "super-bloqueado-123", notify: false });
-    expect(res.status).toBe(403);
+    for (const id of [B.agente.id, superAdmin.id]) {
+      await superSession.agent.post(`/v1/users/${id}/password`).set("x-csrf-token", superSession.csrf).send({ new_password: "super-cambio-123", notify: false }).expect(403);
+    }
   });
 
   it("valida largo minimo de la nueva contrasena", async () => {

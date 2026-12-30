@@ -31,7 +31,7 @@ describe.runIf(DB_AVAILABLE)("Agente de IA", () => {
     expect(A.tenant.agentEnabled).toBe(false);
     await adminDb().tenant.updateMany({
       where: { id: { in: [A.tenant.id, B.tenant.id] } },
-      data: { agentEnabled: true }
+      data: { martinaHabilitada: true, agentEnabled: true }
     });
     adminA = await loginAgent(app, A.admin.email);
 
@@ -444,7 +444,8 @@ describe.runIf(DB_AVAILABLE)("Agente de IA", () => {
     expect(res.body.vendedor.id).toBe(A.agente.id);
 
     const lead = await adminA.agent.get(`/v1/leads/${leadId}`);
-    expect(lead.body.lead.estado).toBe("en_contacto");
+    // Derivar no es contactar: queda pendiente hasta que alguien le responda.
+    expect(lead.body.lead).toMatchObject({ estado: "nueva", etapa: "para_contactar" });
     expect(lead.body.lead.assignedTo).toBe(A.agente.id);
     const saved = await adminDb().handoff.findUniqueOrThrow({ where: { id: res.body.handoff.id } });
     expect(saved.venceAt!.getTime()).toBeGreaterThan(saved.asignadoAt.getTime());

@@ -5,11 +5,9 @@
 // ve todo, responde, cambia estados y borra. Quien publicó puede darla por
 // resuelta. Avisos y registro de actividad los escriben triggers.
 import { ApiError } from "../../lib/errors.js";
-import { sendMail } from "../../lib/mailer.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { deleteObjects, newAttachmentKey, presignUpload, publicUrl, verifyUploadedObject } from "../../lib/storage.js";
 import type { AccessClaims } from "../../lib/tokens.js";
-import { config } from "../../config.js";
 
 const MAX_ADJUNTOS = 6;
 
@@ -122,7 +120,7 @@ export async function createFeedback(
   if (!auth.tenantId) {
     throw new ApiError("FORBIDDEN", "Solo los usuarios de una inmobiliaria pueden publicar.");
   }
-  const { item, inmobiliaria } = await runWithContext(ctxOf(auth), async (tx) => {
+  return runWithContext(ctxOf(auth), async (tx) => {
     const created = await tx.feedbackItem.create({
       data: {
         tenantId: auth.tenantId!,
@@ -136,28 +134,7 @@ export async function createFeedback(
       },
       include: itemInclude(auth)
     });
-    const tenant = await tx.tenant.findUnique({ where: { id: auth.tenantId! }, select: { nombre: true } });
-    return { item: visibleItem(created), inmobiliaria: tenant?.nombre ?? "" };
-  });
-  // Fuera de la transacción: un correo lento o caído no frena la publicación.
-  if (data.tipo !== "sugerencia") await avisarPorCorreo(item, inmobiliaria);
-  return item;
-}
-
-/** Errores y problemas suelen ser urgentes: además de la campana, un correo a Koi. */
-async function avisarPorCorreo(
-  item: { id: string; tipo: FeedbackTipo; titulo: string; descripcion: string; autor: { nombre: string } },
-  inmobiliaria: string
-) {
-  if (!config.SUPPORT_EMAIL) return;
-  const tipo = item.tipo === "error" ? "Error" : "Problema";
-  await sendMail({
-    to: config.SUPPORT_EMAIL,
-    subject: `${tipo} reportado por ${inmobiliaria}: ${item.titulo}`,
-    text:
-      `${item.autor.nombre} (${inmobiliaria}) reportó un ${tipo.toLowerCase()}.\n\n` +
-      `${item.titulo}\n\n${item.descripcion}\n\n` +
-      `Verlo: ${config.SUPER_ADMIN_URL.replace(/\/$/, "")}/sugerencias/${item.id}`
+    return visibleItem(created);
   });
 }
 

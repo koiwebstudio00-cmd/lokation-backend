@@ -25,15 +25,17 @@ describe.runIf(DB_AVAILABLE)("Alquileres · asistente Nuevo alquiler", () => {
   let b: Awaited<ReturnType<typeof seedTenantWithUsers>>;
   let adminA: Session, sellerA: Session, adminB: Session;
 
-  const wizard = (extra: object = {}) => ({
-    nueva_propiedad: { titulo: "Depto 3 ambientes Centro", direccion: "San Martín 1250, 3.º B", tipo: "departamento",
+  // Cada alta usa otra dirección y otros documentos: repetirlos se rechaza.
+  let n = 0;
+  const wizard = (extra: object = {}) => (n += 1, {
+    nueva_propiedad: { titulo: "Depto 3 ambientes Centro", direccion: `San Martín 1250, ${n}.º B`, tipo: "departamento",
       ciudad: "San Miguel de Tucumán", zona: "Centro", publicar: false },
     titularidad: { effective_date: daysFrom(-1), shares: [
-      { nueva: { nombre: "Dueña Uno", dni: "20111222", email: "duena1@wizard.test" }, percentage: 60, contact: true },
+      { nueva: { nombre: "Dueña Uno", dni: String(20111221 + n), email: "duena1@wizard.test" }, percentage: 60, contact: true },
       { nueva: { nombre: "Dueño Dos" }, percentage: 40, contact: false },
     ] },
     nuevo_inquilino: { nombre: "Inquilina Nueva", email: "inquilina@wizard.test", telefono: "3815550000" },
-    nuevos_garantes: [{ nombre: "Garante Nuevo", dni: "30111222" }],
+    nuevos_garantes: [{ nombre: "Garante Nuevo", dni: String(30111221 + n) }],
     payer: "inquilino",
     start_date: today, end_date: daysFrom(730), monthly_rent: "420000.00", currency: "ARS", due_day: 10,
     deposito: "420000.00",
@@ -168,6 +170,7 @@ describe.runIf(DB_AVAILABLE)("Alquileres · asistente Nuevo alquiler", () => {
       property_id: propertyId,
       titularidad: { effective_date: today, shares: [{ nueva: { nombre: "Dueña Nueva", dni: "27333444" }, percentage: 100, contact: true }] },
       nuevo_inquilino: { nombre: "Otro Inquilino" },
+      nuevos_garantes: [],
     }).expect(201)).body.contract;
     const detail = (await adminA.get(`rental-contracts/${second.id}`).expect(200)).body.contract;
     expect(detail.owner.nombre).toBe("Dueña Nueva");

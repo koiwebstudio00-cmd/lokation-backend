@@ -86,7 +86,7 @@ describe.runIf(DB_AVAILABLE)("Alquileres · personas", () => {
     expect(rows.every((p) => p.roles.includes("inquilino"))).toBe(true);
     const ivan = rows.find((p) => p.id === renter)!;
     expect(ivan.vigentes).toBe(1);
-    expect(ivan.saldo).toEqual([{ currency: "ARS", amount: "800000.00" }]);
+    expect(ivan.saldo).toEqual([{ currency: "ARS", amount: "1200000.00" }]);
     expect(ivan.portal).toBe("sin_invitar");
     expect(rows.find((p) => p.nombre === "Pedro Sin Contrato")!.saldo).toEqual([]);
 
@@ -94,7 +94,7 @@ describe.runIf(DB_AVAILABLE)("Alquileres · personas", () => {
     await adminA.post(`rental-contracts/${contract}/payments`, { charge_ids: [charges[0]], amount: "400000.00", paid_at: today,
       method: "efectivo", idempotency_key: crypto.randomUUID() }).expect(201);
     const after = (await adminA.get("rental-people?role=inquilino").expect(200)).body.data as Person[];
-    expect(after.find((p) => p.id === renter)!.saldo).toEqual([{ currency: "ARS", amount: "400000.00" }]);
+    expect(after.find((p) => p.id === renter)!.saldo).toEqual([{ currency: "ARS", amount: "800000.00" }]);
 
     const all = (await adminA.get("rental-people?role=alquiler").expect(200)).body.data as Person[];
     expect(all.map((p) => p.nombre)).toContain("Gabriela Garante");
@@ -114,7 +114,7 @@ describe.runIf(DB_AVAILABLE)("Alquileres · personas", () => {
     expect((await adminA.get(`rental-settlements?person_id=${renter}`).expect(200)).body.meta.total).toBe(0);
 
     const iv = (await adminA.get(`rental-people/${renter}/rentals`).expect(200)).body;
-    expect(iv.contracts[0]).toMatchObject({ inquilino: true, saldo: "400000.00" });
+    expect(iv.contracts[0]).toMatchObject({ inquilino: true, saldo: "800000.00" });
     const payments = (await adminA.get(`rental-payments?person_id=${renter}`).expect(200)).body;
     expect(payments.meta.total).toBe(1);
     expect((await adminA.get(`rental-payments?person_id=${owner}`).expect(200)).body.meta.total).toBe(0);

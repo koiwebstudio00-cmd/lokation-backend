@@ -13,15 +13,14 @@ if (process.env.DATABASE_URL_TEST) {
   process.env.BANDEJA_LISTEN_URL = process.env.DATABASE_URL;
 }
 process.env.NODE_ENV = "test";
+// La verificación en dos pasos obligatoria se prueba en soporte.test.ts.
+process.env.EXIGIR_2FA = "false";
 // Fijo y conocido para los tests de firma del webhook de Zernio — no depende
 // de si el .env local tiene (o no) un secret real configurado.
 process.env.ZERNIO_WEBHOOK_SECRET = "test-zernio-secret";
 process.env.ZERNIO_API_KEY = "test-zernio-api-key";
 // config.ts lee process.env una sola vez al importarse: el puerto tiene que
-// estar fijado ANTES de esa importación, así que no puede ser dinámico como
-// el receiver de test/webhooks.test.ts. zernio-channels.test.ts levanta un
-// servidor local escuchando exactamente acá.
-process.env.N8N_WHATSAPP_WEBHOOK_URL = "http://127.0.0.1:34599/n8n-hook";
+// estar fijado antes. zernio-channels.test.ts levanta ahí un agent-ia simulado.
 process.env.AGENT_SERVICE_URL = "http://127.0.0.1:34600";
 process.env.AGENT_SERVICE_SECRET = "test-agent-service-secret-32-characters-long";
 // Avisos push: claves de juguete para que el alta de dispositivos no rebote por

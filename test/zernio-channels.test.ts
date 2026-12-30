@@ -24,9 +24,9 @@ import {
   truncateAll
 } from "./helpers.js";
 
-// Puerto fijo: tiene que coincidir con N8N_WHATSAPP_WEBHOOK_URL en test/setup.ts
+// Puerto fijo: tiene que coincidir con AGENT_SERVICE_URL en test/setup.ts
 // (config.ts lo lee al importarse, antes de que este archivo pueda tocarlo).
-const N8N_MOCK_PORT = 34599;
+const PUERTO_MOTOR = 34600;
 
 const WEBHOOK_SECRET = "test-zernio-secret"; // fijado en test/setup.ts
 
@@ -121,7 +121,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: creación idempotente del profile", () => 
       if (url.pathname === "/api/v1/connect/whatsapp") {
         expect(url.searchParams.get("profileId")).toBe(existingProfileId);
         expect(url.searchParams.get("redirect_url")).toBe(
-          "http://localhost:3000/whatsapp/conectar/callback"
+          new URL("/whatsapp/conectar/callback", config.ZERNIO_REDIRECT_BASE_URL).href
         );
         return Response.json({ authUrl: "https://zernio.test/connect", state: "state" });
       }
@@ -327,15 +327,16 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
   let channelAccountId = "";
 
   // Recibe lo que el worker le reenvía a n8n (despertarAgente) en vez de un
-  // n8n real — acá solo importa que el trigger salga, no la lógica de Sofi.
-  let n8nMock: Server;
-  const n8nRequests: { headers: Record<string, string | string[] | undefined>; body: string }[] = [];
-  let n8nRespondWith = 200;
-  let n8nResponseGate: Promise<void> | null = null;
+  // agent-ia simulado: acá solo importa que el turno salga, no lo que responde.
+  let motor: Server;
+  const turnos: { headers: Record<string, string | string[] | undefined>; body: string }[] = [];
+  let estadoMotor = 200;
+  let motorEnEspera: Promise<void> | null = null;
 
   beforeAll(async () => {
     await truncateAll();
     A = await seedTenantWithUsers("zernw");
+    await adminDb().tenant.update({ where: { id: A.tenant.id }, data: { martinaHabilitada: true, agentEnabled: true } });
     const channel = await adminDb().channelAccount.create({
       data: {
         tenantId: A.tenant.id,
@@ -347,21 +348,22 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     });
     channelAccountId = channel.id;
 
-    n8nMock = createServer((req, res) => {
+    motor = createServer((req, res) => {
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", async () => {
-        n8nRequests.push({ headers: req.headers, body });
-        if (n8nResponseGate) await n8nResponseGate;
-        res.statusCode = n8nRespondWith;
-        res.end();
+        turnos.push({ headers: req.headers, body });
+        if (motorEnEspera) await motorEnEspera;
+        res.statusCode = estadoMotor;
+        res.setHeader("Content-Type", "application/json");
+        res.end("{}");
       });
     });
-    await new Promise<void>((resolve) => n8nMock.listen(N8N_MOCK_PORT, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => motor.listen(PUERTO_MOTOR, "127.0.0.1", resolve));
   });
 
   afterAll(async () => {
-    await new Promise((resolve) => n8nMock.close(resolve));
+    await new Promise((resolve) => motor.close(resolve));
   });
 
   it("rechaza sin firma", async () => {
@@ -424,13 +426,13 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     expect(count).toBe(1);
   });
 
-  it("el worker resuelve el tenant y despierta a n8n con el evento crudo + tenant_id", async () => {
+  it("el worker resuelve el tenant, guarda la consulta y manda el turno firmado a agent-ia", async () => {
     // Drena lo que hayan dejado pendiente los tests anteriores (encolaron
     // eventos pero no los procesaron) — así el conteo de abajo es exacto.
     while ((await processChannelEventsOnce(yaSeEnfrio())) > 0) {
       /* flush */
     }
-    n8nRequests.length = 0;
+    turnos.length = 0;
 
     const evento = eventoWhatsapp(ACCOUNT_ID);
     const body = JSON.stringify(evento);
@@ -446,54 +448,42 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     const pendientes = await adminDb().channelWebhookEvent.count({ where: { estado: "pendiente" } });
     expect(pendientes).toBe(0);
 
-    expect(n8nRequests).toHaveLength(1);
-    const recibido = JSON.parse(n8nRequests[0]!.body);
+    expect(turnos).toHaveLength(1);
+    const recibido = JSON.parse(turnos[0]!.body);
     expect(recibido.tenant_id).toBe(A.tenant.id);
     expect(recibido.canal).toBe("whatsapp");
     expect(recibido.channel_account_id).toBe(channelAccountId);
     expect(recibido.zernio_account_id).toBe(ACCOUNT_ID);
     expect(recibido.provider_conversation_id).toBe(evento.message.conversationId);
     expect(recibido.turn_id).toMatch(/^[0-9a-f]{64}$/);
-    // Mismo formato batch que mandaba Kapso: el nodo `normalizar` de n8n lee
-    // una lista, aunque traiga un solo mensaje.
     expect(recibido.data).toHaveLength(1);
     expect(recibido.data[0].id).toBe(evento.id);
     expect(recibido.data[0].event).toBe("message.received");
     expect(recibido.data[0].message.sender.phoneNumber).toBe("+5493810000099");
 
-    // Este worker no escribe leads/conversations — eso lo sigue haciendo n8n
-    // (abrir_conversacion/registrar_entrante) para no duplicar el registro.
-    const lead = await adminDb().lead.findFirst({
-      where: { tenantId: A.tenant.id, canal: "whatsapp", canalRef: "+5493810000099" }
-    });
-    expect(lead).toBeNull();
+    expect(turnos[0]!.headers["x-agent-service-token"]).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    const chat = await adminDb().conversation.findUniqueOrThrow({ where: { id: recibido.conversation_id }, include: { messages: true } });
+    expect(chat).toMatchObject({ tenantId: A.tenant.id, estado: "bot", channelAccountId });
+    expect(chat.messages.at(-1)).toMatchObject({ rol: "lead", providerMessageId: evento.message.id });
   });
 
-  it("dirige sólo un tenant habilitado al servicio nuevo con token firmado", async () => {
+  it("sin Martina la consulta entra igual para el equipo y no se usa el modelo", async () => {
     while ((await processChannelEventsOnce(yaSeEnfrio())) > 0) { /* flush */ }
-    n8nRequests.length = 0;
-    const calls: Array<{ url: string; token: string; body: Record<string, unknown> }> = [];
-    vi.stubGlobal("fetch", async (url: URL, options: RequestInit) => {
-      calls.push({ url: String(url), token: String((options.headers as Record<string, string>)["X-Agent-Service-Token"]),
-        body: JSON.parse(String(options.body)) });
-      return { ok: true, status: 200 };
-    });
-    const anterior = (await adminDb().tenant.findUniqueOrThrow({ where: { id: A.tenant.id } })).agentEnabled;
-    await adminDb().tenant.update({ where: { id: A.tenant.id }, data: { agentEnabled: true } });
+    turnos.length = 0;
+    await adminDb().tenant.update({ where: { id: A.tenant.id }, data: { martinaHabilitada: false, agentEnabled: false } });
     try {
-      const evento = eventoWhatsapp(ACCOUNT_ID, { conversationId: "conv_code_route" });
+      const evento = eventoWhatsapp(ACCOUNT_ID, { conversationId: "conv_sin_martina" });
       const body = JSON.stringify(evento);
       await request(app).post("/webhooks/zernio").set("Content-Type", "application/json")
         .set("x-zernio-signature", firmar(body)).send(body);
-      expect(await processChannelEventsOnce({ ...yaSeEnfrio(), codeTenantIds: new Set([A.tenant.id]) })).toBe(1);
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.url).toBe(`${config.AGENT_SERVICE_URL}/turn`);
-      expect(calls[0]?.body.tenant_id).toBe(A.tenant.id);
-      expect(calls[0]?.token).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
-      expect(n8nRequests).toHaveLength(0);
+      expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(1);
+      expect(turnos).toHaveLength(0);
+      const mensaje = await adminDb().conversationMessage.findFirstOrThrow({ where: { providerMessageId: evento.message.id }, include: { conversation: { include: { lead: true } } } });
+      expect(mensaje.conversation.lead.etapa).toBe("para_contactar");
+      expect(await adminDb().notification.count({ where: { userId: A.admin.id, href: "/consultas/" + mensaje.conversation.leadId } })).toBe(1);
+      expect((await adminDb().channelWebhookEvent.findUniqueOrThrow({ where: { zernioEventId: evento.id } })).estado).toBe("procesado");
     } finally {
-      vi.unstubAllGlobals();
-      await adminDb().tenant.update({ where: { id: A.tenant.id }, data: { agentEnabled: anterior } });
+      await adminDb().tenant.update({ where: { id: A.tenant.id }, data: { martinaHabilitada: true, agentEnabled: true } });
     }
   });
 
@@ -501,7 +491,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     while ((await processChannelEventsOnce(yaSeEnfrio())) > 0) {
       /* flush */
     }
-    n8nRequests.length = 0;
+    turnos.length = 0;
 
     const evento = eventoWhatsappSaliente(ACCOUNT_ID);
     const body = JSON.stringify(evento);
@@ -520,14 +510,14 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     expect(fila.evento).toBe("message.sent");
     expect(fila.estado).toBe("procesado");
     expect(fila.errorDetalle).toBeNull();
-    expect(n8nRequests).toHaveLength(0);
+    expect(turnos).toHaveLength(0);
   });
 
   it("registra la intervención humana, toma el lead y silencia el bot de forma idempotente", async () => {
     while ((await processChannelEventsOnce(yaSeEnfrio())) > 0) {
       /* flush */
     }
-    n8nRequests.length = 0;
+    turnos.length = 0;
 
     const lead = await adminDb().lead.create({
       data: {
@@ -571,7 +561,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
       .send(body);
 
     expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(1);
-    expect(n8nRequests).toHaveLength(0);
+    expect(turnos).toHaveLength(0);
 
     const [updatedConversation, updatedLead, updatedHandoff, messages] = await Promise.all([
       adminDb().conversation.findUniqueOrThrow({ where: { id: conversation.id } }),
@@ -604,13 +594,13 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
   });
 
   it("message.sent de cloud_api no toma el chat ni se entrega al agente", async () => {
-    n8nRequests.length = 0;
+    turnos.length = 0;
     const lead = await adminDb().lead.create({
       data: {
         tenantId: A.tenant.id,
         canal: "whatsapp",
         canalRef: "5493815556677",
-        nombre: "Salida de Sofi",
+        nombre: "Salida de Martina",
         mensaje: "Hola"
       }
     });
@@ -636,7 +626,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
       .send(body);
 
     expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(1);
-    expect(n8nRequests).toHaveLength(0);
+    expect(turnos).toHaveLength(0);
     expect(
       (await adminDb().conversation.findUniqueOrThrow({ where: { id: conversation.id } })).estado
     ).toBe("bot");
@@ -694,9 +684,9 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     expect(updatedLead.tomadoOrigen).toBe("panel");
   });
 
-  it("si n8n no responde 2xx, el evento se reintenta (transitorio, no permanente)", async () => {
-    const requestsBefore = n8nRequests.length;
-    n8nRespondWith = 500;
+  it("si agent-ia no responde 2xx, el evento se reintenta (transitorio, no permanente)", async () => {
+    const requestsBefore = turnos.length;
+    estadoMotor = 500;
     const evento = eventoWhatsapp(ACCOUNT_ID);
     const body = JSON.stringify(evento);
     await request(app)
@@ -712,14 +702,14 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     expect(fila?.estado).toBe("pendiente"); // no 'error': todavía tiene reintentos disponibles
     expect(fila?.intentos).toBe(1);
 
-    n8nRespondWith = 200;
+    estadoMotor = 200;
     await processChannelEventsOnce(yaSeEnfrio());
     const reintentada = await adminDb().channelWebhookEvent.findUnique({
       where: { zernioEventId: evento.id }
     });
     expect(reintentada?.estado).toBe("procesado");
     expect(reintentada?.errorDetalle).toBeNull();
-    const turns = n8nRequests.slice(requestsBefore).map((entry) => JSON.parse(entry.body).turn_id);
+    const turns = turnos.slice(requestsBefore).map((entry) => JSON.parse(entry.body).turn_id);
     expect(turns).toHaveLength(2);
     expect(turns[0]).toBe(turns[1]);
   });
@@ -748,7 +738,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     while ((await processChannelEventsOnce(yaSeEnfrio())) > 0) {
       /* drenar eventos anteriores */
     }
-    n8nRequests.length = 0;
+    turnos.length = 0;
     const evento = eventoWhatsapp(ACCOUNT_ID, { conversationId: "conv_suspended" });
     const body = JSON.stringify(evento);
     const response = await request(app)
@@ -761,7 +751,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     await adminDb().tenant.update({ where: { id: A.tenant.id }, data: { estado: "suspendido" } });
     try {
       await processChannelEventsOnce(yaSeEnfrio());
-      expect(n8nRequests).toHaveLength(0);
+      expect(turnos).toHaveLength(0);
       const stored = await adminDb().channelWebhookEvent.findUniqueOrThrow({
         where: { zernioEventId: evento.id }
       });
@@ -771,18 +761,18 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
       await adminDb().tenant.update({ where: { id: A.tenant.id }, data: { estado: "activo" } });
     }
     expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(0);
-    expect(n8nRequests).toHaveLength(0);
+    expect(turnos).toHaveLength(0);
   });
 
   // ── Buffer de ráfagas ──────────────────────────────────────────────────────
   // Zernio manda un webhook por mensaje; el worker los junta por conversación
-  // para que Sofi conteste una vez por turno y no una vez por mensaje.
+  // para que Martina conteste una vez por turno y no una vez por mensaje.
 
   async function drenar() {
     while ((await processChannelEventsOnce(yaSeEnfrio())) > 0) {
       /* flush */
     }
-    n8nRequests.length = 0;
+    turnos.length = 0;
   }
 
   async function encolar(evento: ReturnType<typeof eventoWhatsapp>) {
@@ -800,12 +790,12 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     const firstEvent = await encolar(eventoWhatsapp(ACCOUNT_ID, { conversationId: "conv_claim_parallel", text: "hola" }));
     const secondEvent = await encolar(eventoWhatsapp(ACCOUNT_ID, { conversationId: "conv_claim_parallel", text: "busco casa" }));
     let release: (() => void) | undefined;
-    n8nResponseGate = new Promise<void>((resolve) => { release = resolve; });
+    motorEnEspera = new Promise<void>((resolve) => { release = resolve; });
     try {
       const first = processChannelEventsOnce(yaSeEnfrio());
-      await vi.waitFor(() => expect(n8nRequests).toHaveLength(1));
+      await vi.waitFor(() => expect(turnos).toHaveLength(1));
       expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(0);
-      expect(n8nRequests).toHaveLength(1);
+      expect(turnos).toHaveLength(1);
       release!();
       expect(await first).toBe(2);
       const events = await adminDb().channelWebhookEvent.findMany({
@@ -815,7 +805,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
       expect(events.every((event) => event.estado === "procesado" && event.claimId === null)).toBe(true);
     } finally {
       release?.();
-      n8nResponseGate = null;
+      motorEnEspera = null;
     }
   });
 
@@ -833,7 +823,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     });
 
     expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(0);
-    expect(n8nRequests).toHaveLength(0);
+    expect(turnos).toHaveLength(0);
     const unclaimed = await adminDb().channelWebhookEvent.findMany({
       where: { estado: "pendiente", claimId: null }
     });
@@ -841,14 +831,14 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
 
     await adminDb().channelWebhookEvent.update({
       where: { zernioEventId: first.id },
-      data: { claimedAt: new Date(Date.now() - 120_000) }
+      data: { claimedAt: new Date(Date.now() - 200_000) }
     });
     expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(2);
-    expect(n8nRequests).toHaveLength(1);
-    expect(JSON.parse(n8nRequests[0]!.body).data).toHaveLength(2);
+    expect(turnos).toHaveLength(1);
+    expect(JSON.parse(turnos[0]!.body).data).toHaveLength(2);
   });
 
-  it("agrupa la ráfaga de una conversación en un solo POST a n8n", async () => {
+  it("agrupa la ráfaga de una conversación en un solo turno", async () => {
     await drenar();
 
     for (const text of ["hola", "busco depto", "en yerba buena"]) {
@@ -856,9 +846,9 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     }
 
     expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(3);
-    expect(n8nRequests).toHaveLength(1);
+    expect(turnos).toHaveLength(1);
 
-    const recibido = JSON.parse(n8nRequests[0]!.body);
+    const recibido = JSON.parse(turnos[0]!.body);
     expect(recibido.data).toHaveLength(3);
     expect(recibido.data.map((e: { message: { text: string } }) => e.message.text)).toEqual([
       "hola",
@@ -877,7 +867,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     // Con el reloj real el evento se acaba de encolar: sigue dentro de la
     // ventana de silencio, así que no sale.
     expect(await processChannelEventsOnce()).toBe(0);
-    expect(n8nRequests).toHaveLength(0);
+    expect(turnos).toHaveLength(0);
 
     const fila = await adminDb().channelWebhookEvent.findUnique({
       where: { zernioEventId: evento.id }
@@ -887,7 +877,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     expect(fila?.intentos).toBe(0);
 
     expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(1);
-    expect(n8nRequests).toHaveLength(1);
+    expect(turnos).toHaveLength(1);
   });
 
   it("un mensaje nuevo mantiene caliente a toda la ráfaga", async () => {
@@ -895,7 +885,7 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
 
     // El primero llegó hace rato (se inserta con fecha vieja, para no depender
     // del reloj de la corrida); el segundo recién entra. El grupo ENTERO tiene
-    // que esperar: partirlo mandaría el primer mensaje solo y Sofi contestaría
+    // que esperar: partirlo mandaría el primer mensaje solo y Martina contestaría
     // con contexto incompleto.
     const viejo = eventoWhatsapp(ACCOUNT_ID, { conversationId: "conv_mixta", text: "hola" });
     await adminDb().channelWebhookEvent.create({
@@ -909,12 +899,12 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     await encolar(eventoWhatsapp(ACCOUNT_ID, { conversationId: "conv_mixta", text: "che" }));
 
     expect(await processChannelEventsOnce()).toBe(0);
-    expect(n8nRequests).toHaveLength(0);
+    expect(turnos).toHaveLength(0);
 
     // Cuando se enfría, salen los dos juntos y en orden de llegada.
     expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(2);
-    expect(n8nRequests).toHaveLength(1);
-    const recibido = JSON.parse(n8nRequests[0]!.body);
+    expect(turnos).toHaveLength(1);
+    const recibido = JSON.parse(turnos[0]!.body);
     expect(recibido.data.map((e: { message: { text: string } }) => e.message.text)).toEqual([
       "hola",
       "che"
@@ -928,9 +918,9 @@ describe.runIf(DB_AVAILABLE)("Zernio: webhook entrante — firma, idempotencia y
     await encolar(eventoWhatsapp(ACCOUNT_ID, { conversationId: "conv_y", text: "soy Y" }));
 
     expect(await processChannelEventsOnce(yaSeEnfrio())).toBe(2);
-    expect(n8nRequests).toHaveLength(2);
+    expect(turnos).toHaveLength(2);
 
-    const textos = n8nRequests
+    const textos = turnos
       .map((r) => JSON.parse(r.body).data.map((e: { message: { text: string } }) => e.message.text))
       .flat()
       .sort();

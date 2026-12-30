@@ -67,12 +67,13 @@ export function minutosHabilesEntre(desde: Date, hasta: Date): number {
 }
 
 /** Instante en que se completan los minutos de atención desde la asignación. */
-export function sumarMinutosHabiles(desde: Date, minutos: number): Date {
+export function sumarMinutosHabiles(desde: Date, minutos: number,
+  horario?: { dias: number[]; desde:number; hasta:number }): Date {
   // El contador histórico se expresa en minutos completos.
   let restante = Math.max(0, Math.ceil(minutos)) * MS_POR_MINUTO;
-  const dias = diasLaborales();
-  const apertura = Math.trunc(config.LABORAL_DESDE) * MS_POR_HORA;
-  const cierre = Math.trunc(config.LABORAL_HASTA) * MS_POR_HORA;
+  const dias = horario ? new Set(horario.dias) : diasLaborales();
+  const apertura = (horario?.desde ?? config.LABORAL_DESDE * 60) * MS_POR_MINUTO;
+  const cierre = (horario?.hasta ?? config.LABORAL_HASTA * 60) * MS_POR_MINUTO;
   if (!restante || !dias.size || cierre <= apertura) return new Date(desde.getTime() + restante);
 
   const inicio = aLocal(desde);

@@ -60,13 +60,15 @@ describe.runIf(DB_AVAILABLE)("Alta y sitio público por inmobiliaria", () => {
     expect(created.body.dev_invitation_url).toContain("/aceptar-invitacion?token=");
     expect(await adminDb().invitation.count({ where: { tenantId: created.body.tenant.id } })).toBe(1);
     expect((await request(app).get("/v1/public/sites")).body.data).not.toContainEqual({ slug: "nueva-inmo" });
-    const renewed = await operator.post(`/v1/tenants/${created.body.tenant.id}/resend-invitation`)
+    const { id: invitacion } = await adminDb().invitation.findFirstOrThrow({ where: { tenantId: created.body.tenant.id } });
+    const renewed = await operator.patch(`/v1/platform/tenants/${created.body.tenant.id}/invitaciones/${invitacion}`)
       .set("x-csrf-token", login.body.csrf_token).send({});
     expect(renewed.status).toBe(200);
-    expect(renewed.body.dev_invitation_url).not.toBe(created.body.dev_invitation_url);
+    expect(renewed.body.dev_url).not.toBe(created.body.dev_invitation_url);
+    expect(await adminDb().correoSaliente.count({ where: { tenantId: created.body.tenant.id, tipo: "invitacion" } })).toBe(0);
     expect(await adminDb().invitation.count({ where: { tenantId: created.body.tenant.id } })).toBe(1);
     const oldToken = new URL(created.body.dev_invitation_url).searchParams.get("token");
-    const newToken = new URL(renewed.body.dev_invitation_url).searchParams.get("token");
+    const newToken = new URL(renewed.body.dev_url).searchParams.get("token");
     expect((await request(app).post("/v1/auth/accept-invitation").send({ token: oldToken,
       nombre: "Admin Nueva", password: TEST_PASSWORD })).status).toBe(401);
     const accepted = await request(app).post("/v1/auth/accept-invitation").send({ token: newToken,

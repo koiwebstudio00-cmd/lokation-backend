@@ -59,7 +59,8 @@ describe.runIf(DB_AVAILABLE)("Alquileres · Pagos recibidos y edición de cobros
 
     contract = (await adminA.post("rental-contracts", body(adminProperty)).expect(201)).body.contract.id;
     await adminA.post(`rental-contracts/${contract}/activate`, { note: "Firmado" }).expect(200);
-    const charge = async (days: number) => (await adminA.post(`rental-contracts/${contract}/charges`, { period: monthOf(days) }).expect(201)).body.charge.id as string;
+    // El mes actual ya salió al activar: en ese caso devuelve el existente (200).
+    const charge = async (days: number) => (await adminA.post(`rental-contracts/${contract}/charges`, { period: monthOf(days) })).body.charge.id as string;
     const [c1, c2, c3, c4] = [await charge(-100), await charge(-70), await charge(-40), await charge(-10)];
     const pay = async (s: Session, id: string, chargeIds: string[], amount: string, paidAt: string, method: string) =>
       (await s.post(`rental-contracts/${id}/payments`, { charge_ids: chargeIds, amount, paid_at: paidAt, method,

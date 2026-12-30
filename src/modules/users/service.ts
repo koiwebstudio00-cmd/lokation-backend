@@ -1,9 +1,11 @@
 import { ApiError } from "../../lib/errors.js";
-import { adminPasswordChangedEmail, sendMail } from "../../lib/mailer.js";
+import { exigirLugar } from "../../lib/limites.js";
+import { adminPasswordChangedEmail } from "../../lib/mailer.js";
 import { hashPassword, verifyPassword } from "../../lib/passwords.js";
-import { runWithContext } from "../../lib/prisma.js";
+import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { createInvitation } from "../auth/service.js";
+import { enviarCorreo } from "../avisos/correos.js";
 
 const ctxOf = (a: AccessClaims) => ({
   userId: a.userId,
@@ -31,6 +33,8 @@ export async function listUsers(auth: AccessClaims, estado?: "activo" | "inactiv
   );
 }
 
+const usuariosActivos = (tx: Tx, tenantId: string) => tx.user.count({ where: { tenantId, estado: "activo", deletedAt: null } });
+
 export async function inviteUser(
   auth: AccessClaims,
   data: { email: string; rol: "admin" | "agente" | "community" }
@@ -40,6 +44,9 @@ export async function inviteUser(
     if (!tenant) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     const existing = await tx.user.findFirst({ where: { email: data.email } });
     if (existing) throw new ApiError("CONFLICT", "Ya existe una cuenta con ese email.");
+    // Las invitaciones pendientes ocupan lugar. Reenviar una al mismo email, no.
+    await exigirLugar(tx, "usuarios", await usuariosActivos(tx, auth.tenantId!) + await tx.invitation.count({
+      where: { tenantId: auth.tenantId!, acceptedAt: null, expiresAt: { gt: new Date() }, email: { not: data.email } } }));
     return createInvitation(
       tx,
       { tenantId: auth.tenantId!, invitedBy: auth.userId, email: data.email, rol: data.rol },
@@ -65,30 +72,23 @@ export async function revokeInvitation(auth: AccessClaims, id: string) {
   });
 }
 
-export async function updateUser(
-  auth: AccessClaims,
-  id: string,
-  data: { rol?: "admin" | "agente" | "community"; estado?: "activo" | "inactivo" }
-) {
+export type CambioDeUsuario = { rol?: "admin" | "agente" | "community"; estado?: "activo" | "inactivo" };
+/** Regla común del panel y de la plataforma: siempre queda un administrador activo. */
+export async function cambiarIntegrante(tx: Tx, target: { id: string; tenantId: string | null; rol: string; estado: string }, data: CambioDeUsuario) {
+  if (target.rol === "admin" && ((data.rol && data.rol !== "admin") || data.estado === "inactivo")) {
+    const otros = await tx.user.count({ where: { tenantId: target.tenantId, rol: "admin", estado: "activo", deletedAt: null, id: { not: target.id } } });
+    if (!otros) throw new ApiError("CONFLICT", "La inmobiliaria no puede quedar sin un administrador activo.");
+  }
+  return tx.user.update({ where: { id: target.id }, data, select: SAFE_SELECT });
+}
+export async function updateUser(auth: AccessClaims, id: string, data: CambioDeUsuario) {
   return runWithContext(ctxOf(auth), async (tx) => {
     const target = await tx.user.findUnique({ where: { id }, select: SAFE_SELECT });
     if (!target) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    if (target.rol === "super_admin") {
-      throw new ApiError("FORBIDDEN", "No se puede modificar un super admin.");
+    if (data.estado === "activo" && target.estado !== "activo") {
+      await exigirLugar(tx, "usuarios", await usuariosActivos(tx, auth.tenantId!));
     }
-
-    // Protección "último admin": no dejar al tenant sin admins activos.
-    const degrada = data.rol === "agente" || data.estado === "inactivo";
-    if (target.rol === "admin" && degrada) {
-      const otrosAdmins = await tx.user.count({
-        where: { tenantId: target.tenantId, rol: "admin", estado: "activo", id: { not: id } }
-      });
-      if (otrosAdmins === 0) {
-        throw new ApiError("CONFLICT", "No podés dejar la inmobiliaria sin admins activos.");
-      }
-    }
-
-    return tx.user.update({ where: { id }, data, select: SAFE_SELECT });
+    return cambiarIntegrante(tx, target, data);
   });
 }
 
@@ -127,10 +127,7 @@ export async function adminChangePassword(
       select: { id: true, nombre: true, email: true, rol: true, tenantId: true }
     });
     if (!target) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-    if (target.rol === "super_admin") {
-      throw new ApiError("FORBIDDEN", "No se puede modificar un super admin.");
-    }
-    if (auth.rol === "admin" && target.tenantId !== auth.tenantId) {
+    if (target.tenantId !== auth.tenantId) {
       throw new ApiError("NOT_FOUND", "El recurso no existe.");
     }
 
@@ -146,7 +143,7 @@ export async function adminChangePassword(
     });
 
     if (data.notify) {
-      await sendMail(adminPasswordChangedEmail(target.email, target.nombre, data.newPassword));
+      await enviarCorreo(adminPasswordChangedEmail(target.email, target.nombre, data.newPassword), { tipo: "clave", tenantId: target.tenantId, userId: target.id });
     }
   });
 }

@@ -1,9 +1,9 @@
-import { mailConfigured } from "../../lib/mailer.js";
 import { ApiError } from "../../lib/errors.js";
 import { config } from "../../config.js";
-import { invitationEmail, resetEmail, sendMail } from "../../lib/mailer.js";
+import { invitationEmail, mailConfigured, resetEmail } from "../../lib/mailer.js";
 import { hashPassword, verifyPassword } from "../../lib/passwords.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
+import { enviarCorreo } from "../avisos/correos.js";
 import {
   addDays,
   addHours,
@@ -57,7 +57,9 @@ function toSafeUser(u: {
 export async function createSession(
   tx: Tx,
   user: Parameters<typeof toSafeUser>[0],
-  userAgent?: string
+  userAgent?: string,
+  /** La sesión que se renueva. Sin esto, empieza otra. */
+  previa?: { sesionId: string; iniciadaAt: Date }
 ): Promise<Session> {
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
   const currentUser = await tx.user.findUniqueOrThrow({ where: { id: user.id }, select: { authVersion: true, estado: true, deletedAt: true } });
@@ -74,8 +76,9 @@ export async function createSession(
     throw new ApiError("FORBIDDEN", "La cuenta de la inmobiliaria está suspendida.");
   }
   const refresh = randomToken();
-  await tx.refreshToken.create({
+  const { sesionId } = await tx.refreshToken.create({
     data: {
+      ...previa,
       userId: user.id,
       tokenHash: sha256(refresh),
       expiresAt: addDays(REFRESH_TTL_DAYS),
@@ -87,7 +90,8 @@ export async function createSession(
     userAuthVersion: currentUser.authVersion,
     tenantId: user.tenantId ?? undefined,
     authVersion: tenant?.authVersion,
-    rol: user.rol as AccessClaims["rol"]
+    rol: user.rol as AccessClaims["rol"],
+    sesion: sesionId
   });
   return { user: toSafeUser(user), access, refresh, csrf: randomToken() };
 }
@@ -141,7 +145,7 @@ export async function refresh(refreshToken: string, userAgent?: string): Promise
       where: { id: stored.id, revokedAt: null }, data: { revokedAt: new Date() }
     });
     if (!rotated.count) throw new ApiError("UNAUTHORIZED", "Sesión expirada o inválida.");
-    return createSession(tx, stored.user, userAgent);
+    return createSession(tx, stored.user, userAgent, { sesionId: stored.sesionId, iniciadaAt: stored.iniciadaAt });
   });
 }
 
@@ -161,16 +165,21 @@ export async function logout(refreshToken: string | undefined, all: boolean, use
   });
 }
 
-export async function forgotPassword(email: string) {
-  await runWithContext(AUTH_CTX, async (tx) => {
+/** Sin correo configurado, en desarrollo devuelve el enlace para entregarlo a mano. */
+export async function crearEnlaceDeClave(email: string) {
+  return runWithContext(AUTH_CTX, async (tx) => {
     const user = await tx.user.findFirst({ where: { email, estado: "activo" } });
-    if (!user) return; // misma respuesta exista o no
+    if (!user) return { enviado: false };
     const token = randomToken();
     await tx.passwordReset.create({
       data: { userId: user.id, tokenHash: sha256(token), expiresAt: addHours(RESET_TTL_HOURS) }
     });
-    await sendMail(resetEmail(user.email, token));
+    return { enviado: await enviarCorreo(resetEmail(user.email, token), { tipo: "clave", tenantId: user.tenantId, userId: user.id }),
+      devUrl: config.NODE_ENV !== "production" && !mailConfigured() ? `${config.FRONT_URL}/actualizar-clave?token=${token}` : undefined };
   });
+}
+export async function forgotPassword(email: string) {
+  await crearEnlaceDeClave(email); // misma respuesta exista o no
 }
 
 export async function resetPassword(token: string, password: string) {
@@ -223,6 +232,14 @@ export async function acceptInvitation(
   });
 }
 
+/** El correo identifica a la persona en toda la plataforma. */
+export async function exigirCorreoLibre(tx: Tx, email: string, invitacion?: string) {
+  if (await tx.user.findUnique({ where: { email }, select: { id: true } })) throw new ApiError("CONFLICT", "Ese email ya tiene una cuenta en Cubiko.");
+  if (await tx.invitation.findFirst({ where: { email, acceptedAt: null, expiresAt: { gt: new Date() }, id: { not: invitacion } }, select: { id: true } })) {
+    throw new ApiError("CONFLICT", "Ese email ya tiene una invitación pendiente.");
+  }
+}
+
 /** Crea una invitación + email. Reutilizado por tenants (alta) y users (equipo). */
 export async function createInvitation(
   tx: Tx,
@@ -245,29 +262,30 @@ export async function createInvitation(
       expiresAt: addDays(INVITATION_TTL_DAYS)
     }
   });
-  const delivered = await sendMail(invitationEmail(data.email, token, tenantNombre));
+  // El enlace local sustituye al envío. Registrar un supuesto rechazo desde
+  // otra conexión fallaría porque la cuenta recién creada aún no es visible.
+  if (config.NODE_ENV !== "production" && !mailConfigured()) {
+    return { ...inv, devInvitationUrl: `${config.FRONT_URL}/aceptar-invitacion?token=${token}` };
+  }
+  const delivered = await enviarCorreo(invitationEmail(data.email, token, tenantNombre), { tipo: "invitacion", tenantId: data.tenantId }, tx);
   if (mailConfigured() && !delivered) {
     throw new ApiError("INTERNAL", "No pudimos enviar la invitación. Probá de nuevo.");
   }
-  return {
-    ...inv,
-    // En desarrollo sin SMTP, el operador necesita entregar el enlace de alta.
-    devInvitationUrl: config.NODE_ENV !== "production" && !mailConfigured()
-      ? `${config.FRONT_URL}/aceptar-invitacion?token=${token}`
-      : undefined
-  };
+  return { ...inv, devInvitationUrl: undefined };
 }
 
-export async function me(ctx: AccessClaims): Promise<SafeUser> {
+export async function me(ctx: AccessClaims): Promise<SafeUser & { funciones: string[]; nivel?: string; falta2fa?: boolean; soporte?: boolean }> {
   return runWithContext(
     { userId: ctx.userId, tenantId: ctx.tenantId, rol: ctx.rol },
     async (tx) => {
       const user = await tx.user.findUnique({
         where: { id: ctx.userId },
-        include: { tenant: { select: { id: true, nombre: true, slug: true } } }
+        include: { tenant: { select: { id: true, nombre: true, slug: true, funcionesActivas: true } } }
       });
       if (!user) throw new ApiError("UNAUTHORIZED", "Sesión inválida.");
-      return toSafeUser(user);
+      const { funcionesActivas = [], ...tenant } = user.tenant ?? {};
+      return { ...toSafeUser({ ...user, tenant: user.tenant && tenant as SafeUser["tenant"] }), funciones: funcionesActivas,
+        ...(ctx.rol === "super_admin" && { nivel: ctx.nivel, falta2fa: ctx.falta2fa }), ...(ctx.soporte && { soporte: true }) };
     }
   );
 }

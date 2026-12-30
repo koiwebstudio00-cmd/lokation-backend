@@ -50,8 +50,9 @@ services:
       LOCAL_STORAGE_URL: ${LOCAL_STORAGE_URL:-https://api-lokation.koistudio.com.ar/media}
       RESEND_API_KEY: ${RESEND_API_KEY:?Configurar RESEND_API_KEY}
       EMAIL_FROM: ${EMAIL_FROM:?Configurar EMAIL_FROM}
+      RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
+      BACKUP_WEBHOOK_SECRET: ${BACKUP_WEBHOOK_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      HANDOFF_WORKER_TENANT_IDS: ${HANDOFF_WORKER_TENANT_IDS:-}
       HANDOFF_TIMEOUT_MIN: ${HANDOFF_TIMEOUT_MIN:-60}
       LABORAL_DESDE: ${LABORAL_DESDE:-9}
       LABORAL_HASTA: ${LABORAL_HASTA:-19}
@@ -61,6 +62,19 @@ services:
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:no-reply@localhost}
+      # Martina: servicio agent-ia con su propio dominio HTTPS y el mismo secreto.
+      AGENT_SERVICE_URL: ${AGENT_SERVICE_URL:-}
+      AGENT_SERVICE_SECRET: ${AGENT_SERVICE_SECRET:-}
+      # WhatsApp. Sin el secreto del webhook no entran mensajes.
+      ZERNIO_API_KEY: ${ZERNIO_API_KEY:-}
+      ZERNIO_WEBHOOK_SECRET: ${ZERNIO_WEBHOOK_SECRET:-}
+      ZERNIO_REDIRECT_BASE_URL: ${ZERNIO_REDIRECT_BASE_URL:-}
+      # Borradores de títulos y descripciones de propiedades.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_PROPERTY_MODEL: ${OPENAI_PROPERTY_MODEL:-}
+      # Página web de cada inmobiliaria.
+      WEB_PUBLICA_URL: ${WEB_PUBLICA_URL:-}
+      SITIO_PUBLICO_URL: ${SITIO_PUBLICO_URL:-}
     volumes:
       - media_data:/app/storage
     depends_on:

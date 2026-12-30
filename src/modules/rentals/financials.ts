@@ -1,4 +1,5 @@
-import { commissionProposal, currentPeriod, termsOrder } from "./terms.js";
+import { aplicarAjuste, period } from "./adjustments.js";
+import { commissionProposal, termsOrder } from "./terms.js";
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -14,7 +15,6 @@ rentalFinancialRoutes.use("/rental-charges", requireAuth, requireRole("admin", "
 rentalFinancialRoutes.use("/rental-settlements", requireAuth, requireRole("admin", "agente"));
 
 const uuid = z.string().uuid();
-const period = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
   const parsed = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
@@ -68,39 +68,8 @@ rentalFinancialRoutes.post("/rental-contracts/:id/adjustments", async (req, res)
   const id = uuid.parse(req.params.id);
   const body = adjustmentSchema.parse(req.body);
   const auth = req.auth!;
-  let adjustment;
-  try {
-    adjustment = await runWithRentalContext(context(auth), async (tx) => {
-      const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rental_contracts WHERE id = ${id}::uuid FOR UPDATE`;
-      if (!locked.length) throw new ApiError("NOT_FOUND", "El contrato no existe.");
-      const contract = await tx.rentalContract.findUniqueOrThrow({ where: { id } });
-      if (contract.status !== "vigente") throw new ApiError("CONFLICT", "Sólo se ajusta un contrato vigente.");
-      const effectivePeriod = new Date(`${body.effective_period}-01T00:00:00Z`);
-      if (effectivePeriod < currentPeriod()) throw new ApiError("CONFLICT", "Elegí el mes actual o uno posterior.");
-      const lastDay = new Date(Date.UTC(effectivePeriod.getUTCFullYear(), effectivePeriod.getUTCMonth() + 1, 0));
-      if (effectivePeriod > contract.endDate || lastDay < contract.startDate) {
-        throw new ApiError("VALIDATION_ERROR", "El período queda fuera del contrato.");
-      }
-      const [lastCharge, lastAdjustment] = await Promise.all([
-        tx.rentalCharge.findFirst({ where: { contractId: id, concept: "alquiler" }, orderBy: { period: "desc" }, select: { period: true } }),
-        tx.rentalAdjustment.findFirst({ where: { contractId: id }, orderBy: { effectivePeriod: "desc" }, select: { effectivePeriod: true } })
-      ]);
-      if ((lastCharge && effectivePeriod <= lastCharge.period)
-        || (lastAdjustment && effectivePeriod <= lastAdjustment.effectivePeriod)) {
-        throw new ApiError("CONFLICT", "El ajuste debe comenzar después del último cargo y ajuste registrados.");
-      }
-      return tx.rentalAdjustment.create({ data: {
-        tenantId: auth.tenantId!, contractId: id, createdById: auth.userId,
-        effectivePeriod, amount: body.amount, reason: body.reason
-      } });
-    });
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      throw new ApiError("CONFLICT", "Ya existe un ajuste para ese período.");
-    }
-    throw error;
-  }
-  res.status(201).json({ adjustment });
+  const result = await runWithRentalContext(context(auth), (tx) => aplicarAjuste(tx, auth, id, body));
+  res.status(201).json(result);
 });
 
 rentalFinancialRoutes.get("/rental-contracts/:id/settlements", async (req, res) => {

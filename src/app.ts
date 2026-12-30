@@ -21,7 +21,9 @@ import { oportunidadesRoutes } from "./modules/agent/oportunidades.routes.js";
 import { agentRoutes, conversationRoutes } from "./modules/agent/routes.js";
 import { analyticsRoutes } from "./modules/analytics/routes.js";
 import { platformRoutes } from "./modules/platform/routes.js";
+import { suscripcionRoutes } from "./modules/suscripcion/routes.js";
 import { authRoutes } from "./modules/auth/routes.js";
+import { gestionRoutes } from "./modules/crm/gestion.routes.js";
 import { crmRoutes } from "./modules/crm/routes.js";
 import { feedbackRoutes } from "./modules/feedback/routes.js";
 import { exportRoutes } from "./modules/export/routes.js";
@@ -37,6 +39,9 @@ import { rentalServiceRoutes } from "./modules/rentals/services.js";
 import { maintenanceRoutes } from "./modules/rentals/maintenance.js";
 import { rentalChargeRoutes } from "./modules/rentals/charges.js";
 import { rentalFinancialRoutes } from "./modules/rentals/financials.js";
+import { rentalAdjustmentRoutes } from "./modules/rentals/adjustments.js";
+import { rentalImportRoutes } from "./modules/rentals/imports.js";
+import { rentalMatchRoutes } from "./modules/rentals/matches.js";
 import { portfolioRoutes } from "./modules/rentals/portfolio.js";
 import { requestRoutes } from "./modules/rentals/requests.js";
 import { rentalPortalRoutes } from "./modules/rentals/portal.js";
@@ -46,10 +51,16 @@ import { rentalDocumentRoutes } from "./modules/rentals/documents.js";
 import { rentalActivityRoutes } from "./modules/rentals/activity.js";
 import { rentalSummaryRoutes } from "./modules/rentals/summary.js";
 import { rentalPaymentRoutes } from "./modules/rentals/payments.js";
+import { rentalReceiptRoutes } from "./modules/rentals/receipts.js";
+import { templateRoutes } from "./modules/integrations/templates.js";
 import { publicSiteRoutes } from "./modules/public-site/routes.js";
 import { tenantRoutes } from "./modules/tenants/routes.js";
 import { userRoutes } from "./modules/users/routes.js";
 import { webhookRoutes } from "./modules/webhooks/routes.js";
+import { avisosRoutes } from "./modules/avisos/routes.js";
+import { resendWebhookRoutes } from "./modules/avisos/webhook.js";
+import { respaldoRoutes, saludRoutes } from "./modules/salud/routes.js";
+import { soporteRoutes } from "./modules/soporte/routes.js";
 
 export function buildApp() {
   const app = express();
@@ -76,9 +87,11 @@ export function buildApp() {
   // JSON re-serializado. Fuera de /v1 a propósito (regla 12: /v1 es el
   // contrato versionado; esto es transporte de un proveedor externo).
   app.use("/webhooks/zernio", express.raw({ type: "*/*", limit: "1mb" }), zernioWebhookRoutes);
+  app.use("/webhooks/resend", express.raw({ type: "*/*", limit: "1mb" }), resendWebhookRoutes);
   app.use("/media", localStorageRouter());
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
+  app.use("/webhooks/respaldo", respaldoRoutes);
 
   const v1 = express.Router();
   v1.use(healthRoutes);
@@ -91,8 +104,12 @@ export function buildApp() {
   v1.use(rentalTermsRoutes);
   v1.use(notificationRoutes);
   v1.use(pushRoutes);
+  v1.use(avisosRoutes);
+  v1.use(saludRoutes);
+  v1.use(soporteRoutes);
   v1.use(authRoutes);
   v1.use(platformRoutes);
+  v1.use(suscripcionRoutes);
   v1.use(tenantRoutes);
   v1.use(userRoutes);
   v1.use(propertyRoutes);
@@ -103,7 +120,11 @@ export function buildApp() {
   v1.use(rentalChargeRoutes);
   // Antes de rentalDocumentRoutes, que exige Admin para todo /rental-contracts/*.
   v1.use(rentalPaymentRoutes);
+  v1.use(rentalReceiptRoutes);
   v1.use(rentalFinancialRoutes);
+  v1.use(rentalAdjustmentRoutes);
+  v1.use(rentalMatchRoutes);
+  v1.use(rentalImportRoutes);
   v1.use(rentalPortalRoutes);
   v1.use(requestRoutes);
   v1.use(rentalInquiryRoutes);
@@ -117,6 +138,7 @@ export function buildApp() {
   v1.use(chatWebRoutes);
   v1.use(simulacionesRoutes);
   v1.use(oportunidadesRoutes);
+  v1.use(gestionRoutes);
   v1.use(crmRoutes);
   v1.use(feedbackRoutes);
   v1.use(webhookRoutes);
@@ -125,6 +147,7 @@ export function buildApp() {
   v1.use(analyticsRoutes);
   v1.use(integrationRoutes);
   v1.use(channelRoutes);
+  v1.use(templateRoutes);
   v1.use(exportRoutes);
   app.use("/v1", v1);
 

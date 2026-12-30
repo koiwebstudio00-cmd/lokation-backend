@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { ApiError } from "../../lib/errors.js";
+import { exigirEspacio } from "../../lib/espacio.js";
 import {
   detectPrivateFile,
   newDocumentKey,
@@ -187,6 +188,7 @@ ficRoutes.post(
         throw notFound();
     }
     await runWithContext(auth, authorize);
+    await exigirEspacio(auth.tenantId!, (req.body as Buffer).length);
     await savePrivateFile(key, req.body);
     try {
       await runWithContext(auth, async (tx) => {

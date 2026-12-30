@@ -5,6 +5,8 @@ const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().default(3000),
   DATABASE_URL: z.string().min(1),
+  // Ningún superadministrador usa la plataforma sin verificación en dos pasos. Se apaga solo en las pruebas.
+  EXIGIR_2FA: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
   SUPER_ADMIN_URL: z.string().url().default("http://localhost:3003"),
   GOOGLE_CLIENT_ID: z.string().optional(),
   SECURITY_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
@@ -21,23 +23,26 @@ const envSchema = z.object({
   // directamente no manda la cookie de sesión y el login no funciona.
   // 'none' exige COOKIE_SECURE=true, si no el navegador la descarta.
   COOKIE_SAMESITE: z.enum(["lax", "none", "strict"]).default("lax"),
-  // Para compartir la cookie entre subdominios del dominio de Lokation.
-  // Vacío = solo el host que la emitió.
+  // Para compartir la cookie entre subdominios del dominio de Cubiko.
+  // Vacío = solo el host que la emitió. Dejarla vacía si las webs usan subdominios del
+  // mismo dominio: con valor, la sesión del panel también viajaría a esas webs.
   COOKIE_DOMAIN: z.string().optional(),
   // URL del panel: los links de los emails (invitación/reset) apuntan ahí.
   // El panel corre en 3000 y la API en 3001, así que el default NO es PORT.
   BANDEJA_LISTEN_URL: z.string().min(1).optional(),
   BANDEJA_PUBLIC_URL: z.string().url().optional(),
-  FRONT_URL: z.string().default("http://localhost:3000"),
+  FRONT_URL: z.string().default("http://localhost:3005"),
   // Resend tiene prioridad sobre SMTP. Sin proveedor, desarrollo omite envíos.
   RESEND_API_KEY: z.string().optional(),
+  // Para saber si cada correo llegó y se abrió. Sin esto queda en "enviado".
+  RESEND_WEBHOOK_SECRET: z.string().optional(),
+  // Dokploy avisa cada respaldo de la base a /webhooks/respaldo con este valor en Authorization: Bearer.
+  BACKUP_WEBHOOK_SECRET: z.string().min(16).optional().or(z.literal("").transform(() => undefined)),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().default(587),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   EMAIL_FROM: z.string().default("Plataforma <no-reply@localhost>"),
-  // Casilla de Koi que recibe los reportes de error y problemas del panel.
-  SUPPORT_EMAIL: z.string().email().optional().or(z.literal("").transform(() => undefined)),
   // Archivos en el disco persistente del VPS: imágenes públicas servidas en
   // /media y documentos privados en LOCAL_STORAGE_DIR/private.
   LOCAL_STORAGE_DIR: z.string().default("./storage"),
@@ -51,16 +56,13 @@ const envSchema = z.object({
   VAPID_PRIVATE_KEY: z.string().optional(),
   VAPID_SUBJECT: z.string().default("mailto:no-reply@localhost"),
   OPENAI_API_KEY: z.string().optional(),
-  OPENAI_PROPERTY_MODEL: z.string().default("gpt-5-mini"),
+  OPENAI_PROPERTY_MODEL: z.string().default("gpt-5.4-mini"),
   // ── Agente de IA ───────────────────────────────────────────────────────────
   // Minutos HÁBILES que espera un handoff antes de reasignarse. La toma puede
   // registrarse desde el panel o desde un message.sent originado en WhatsApp
   // Business App. El margen de 60 min contempla contactos externos que el
   // backend no puede observar (por ejemplo, una llamada telefónica).
   HANDOFF_TIMEOUT_MIN: z.coerce.number().default(60),
-  HANDOFF_WORKER_TENANT_IDS: z.string().default("")
-    .transform(value => [...new Set(value.split(",").map(id => id.trim()).filter(Boolean))])
-    .pipe(z.array(z.string().uuid())),
   // Horario de atención (hora local). Fuera de esa ventana el reloj del
   // timeout se pausa: si no, los leads de la noche rebotarían por todo el
   // equipo antes de que alguien abra el celular.
@@ -69,18 +71,19 @@ const envSchema = z.object({
   /** Días laborables, formato cron (0 = domingo). Default: lunes a viernes. */
   LABORAL_DIAS: z.string().default("1,2,3,4,5"),
   // Tucumán no tiene horario de verano: alcanza un offset fijo.
-  RENTAL_CHARGES_WORKER: z.enum(["true","false"]).default("false").transform(value => value === "true"),
   TZ_OFFSET_HORAS: z.coerce.number().default(-3),
+  // Web de las inmobiliarias. `https://*.dominio` da un subdominio a cada una; sin asterisco van en /s/<slug>.
+  // La misma dirección va en PUBLIC_SITE_URL de web-publica, el panel y superadmin.
+  WEB_PUBLICA_URL:z.string().url().default("http://localhost:3002"),
   // Fallback del link público que el agente le manda al lead, cuando el tenant
   // no tiene `config_sitio.url_publica` cargado.
   SITIO_PUBLICO_URL: z.string().default(""),
-  // Servicio en código. El allowlist activa tenants uno por uno; el secreto
-  // firma credenciales breves usadas sólo por endpoints agent:*.
+  // Servicio de Martina (agent-ia). El secreto firma credenciales breves usadas
+  // solo por endpoints agent:*. Qué inmobiliarias la tienen se elige en superadmin.
   AGENT_SERVICE_URL: z.string().url().optional(),
   AGENT_SERVICE_SECRET: z.string().optional(),
-  AGENT_CODE_TENANT_IDS: z.string().default(""),
   // ── Zernio (canales de mensajería) ──────────────────────────────────────────
-  // Una sola key para el team de Zernio de Lokation; nunca se expone al panel.
+  // Una sola key para el team de Zernio de Cubiko; nunca se expone al panel.
   ZERNIO_API_KEY: z.string().optional(),
   // Verifica X-Zernio-Signature en /webhooks/zernio. Sin ella, el endpoint
   // rechaza todo (falla cerrado: mejor no recibir mensajes que aceptarlos sin
@@ -88,23 +91,22 @@ const envSchema = z.object({
   ZERNIO_WEBHOOK_SECRET: z.string().optional(),
   // Base para armar el redirect_url del connect flow (URL del panel en cada
   // ambiente). Sin barra final.
-  ZERNIO_REDIRECT_BASE_URL: z.string().default("http://localhost:3000"),
-  // Webhook histórico de n8n para tenants fuera del piloto en código.
-  // Producción Lokation no permite configurarlo.
-  N8N_WHATSAPP_WEBHOOK_URL: z.string().optional(),
+  ZERNIO_REDIRECT_BASE_URL: z.string().default("http://localhost:3005"),
   // Ventana de agrupado de ráfagas del worker de Zernio. Zernio manda un
   // webhook por mensaje; se espera este silencio antes de despachar la
-  // conversación a n8n, para que el lead que escribe entrecortado reciba UNA
-  // respuesta y no una por mensaje. Es latencia agregada antes de que Sofi
+  // conversación a agent-ia, para que el lead que escribe entrecortado reciba UNA
+  // respuesta y no una por mensaje. Es latencia agregada antes de que Martina
   // arranque: subirlo agrupa mejor y responde más lento.
   ZERNIO_BUFFER_MS: z.coerce.number().default(8000)
 });
 
-export const config = envSchema.parse(process.env);
+// Una variable vacía es una sin configurar: docker compose las pasa así.
+export const config = envSchema.parse(Object.fromEntries(Object.entries(process.env).filter(([, valor]) => valor !== "")));
 
-if (config.AGENT_CODE_TENANT_IDS.trim()) {
-  if (!config.AGENT_SERVICE_URL || !config.AGENT_SERVICE_SECRET || config.AGENT_SERVICE_SECRET.length < 32) {
-    throw new Error("AGENT_SERVICE_URL y AGENT_SERVICE_SECRET (mínimo 32 caracteres) son obligatorios al activar tenants en código.");
+if (config.AGENT_SERVICE_URL) {
+  // Sin secreto Martina queda sin configurar y superadmin no deja habilitarla.
+  if (config.AGENT_SERVICE_SECRET && config.AGENT_SERVICE_SECRET.length < 32) {
+    throw new Error("AGENT_SERVICE_SECRET debe tener al menos 32 caracteres.");
   }
   if (config.NODE_ENV === "production" && !config.AGENT_SERVICE_URL.startsWith("https://")) {
     throw new Error("AGENT_SERVICE_URL debe usar HTTPS en producción.");
@@ -115,6 +117,7 @@ if (config.NODE_ENV === "production") {
   if ((!config.LOCAL_STORAGE_DIR.startsWith("/") || !config.LOCAL_STORAGE_URL.startsWith("https://"))) {
     throw new Error("Almacenamiento local requiere LOCAL_STORAGE_DIR absoluto y LOCAL_STORAGE_URL HTTPS en producción.");
   }
+  if (!config.EXIGIR_2FA) throw new Error("EXIGIR_2FA no se puede apagar en producción.");
   if (!config.SUPER_ADMIN_URL.startsWith("https://")) throw new Error("SUPER_ADMIN_URL debe usar HTTPS en producción.");
   if (!config.JWT_SECRET) {
     throw new Error("JWT_SECRET es obligatorio en producción (openssl rand -hex 32).");
@@ -139,9 +142,6 @@ if (config.NODE_ENV === "production") {
   }
   if (!config.FRONT_URL.startsWith("https://")) {
     throw new Error("FRONT_URL debe usar HTTPS en producción para los enlaces de acceso.");
-  }
-  if (config.N8N_WHATSAPP_WEBHOOK_URL) {
-    throw new Error("El workflow n8n heredado no puede usarse en producción de Lokation.");
   }
 }
 

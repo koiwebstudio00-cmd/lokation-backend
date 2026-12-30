@@ -99,6 +99,7 @@ function breakdown(rows: repo.BreakdownRow[]) {
 export async function leads(auth: AccessClaims, filters: AnalyticsFilters) {
   return runWithContext(context(auth), async (tx) => {
     const [
+      comercial,
       overview,
       timings,
       byChannel,
@@ -111,6 +112,7 @@ export async function leads(auth: AccessClaims, filters: AnalyticsFilters) {
       topProperties,
       previous
     ] = await Promise.all([
+      repo.comercial(tx, filters),
       repo.overviewLeads(tx, filters),
       repo.leadTimings(tx, filters),
       repo.leadsByChannel(tx, filters),
@@ -138,6 +140,7 @@ export async function leads(auth: AccessClaims, filters: AnalyticsFilters) {
     ]);
 
     return {
+      comercial,
       period: period(filters),
       summary: {
         total: overview.leadsCreated,

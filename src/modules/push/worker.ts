@@ -4,8 +4,9 @@
 // borra. Si no salió a ninguno y el error es transitorio, reintenta con espera
 // creciente; al quinto intento, o si ya no hay dispositivos, queda fallido. El
 // aviso de la campana queda igual: el push es un canal extra.
-import { config } from "../../config.js";
+import { enlaceDe } from "../avisos/enlaces.js";
 import { enviarPush, PushDispositivoMuerto } from "../../lib/push.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 
 const WORKER_CTX = { rol: "worker" as const };
@@ -13,7 +14,8 @@ const BACKOFF_MIN = [1, 2, 5, 10];
 const MAX_INTENTOS = BACKOFF_MIN.length + 1;
 const LOTE = 20;
 const RECLAMO_VENCE_MS = 5 * 60_000;
-const RETENCION_DIAS = 30;
+// Lo que abarca el historial de la plataforma.
+export const RETENCION_DIAS = 90;
 
 type Enviar = typeof enviarPush;
 
@@ -21,7 +23,6 @@ type Enviar = typeof enviarPush;
 export async function processPushOnce(opts: { now?: Date; enviar?: Enviar } = {}) {
   const now = opts.now ?? new Date();
   const enviar = opts.enviar ?? enviarPush;
-  const base = config.FRONT_URL.replace(/\/+$/, "");
 
   const candidatos = await runWithContext(WORKER_CTX, (tx) =>
     tx.pushSaliente.findMany({
@@ -49,9 +50,17 @@ export async function processPushOnce(opts: { now?: Date; enviar?: Enviar } = {}
     if (count === 0) continue;
     const mio = { id: p.id, estado: "enviando", reclamadoAt: reclamo };
 
+    // Revalidar la audiencia después del reclamo, también en cada reintento.
+    const [permiso] = await runWithContext(WORKER_CTX, tx=>tx.$queryRaw<{ok:boolean}[]>`
+      SELECT crm_push_vigente(${p.id}::uuid) AS ok`);
+    if (!permiso?.ok) {
+      await runWithContext(WORKER_CTX,tx=>tx.pushSaliente.updateMany({ where:mio,
+        data:{estado:"fallido",error:"Aviso sin vigencia"} }));
+      continue;
+    }
     const dispositivos = await runWithContext(WORKER_CTX, (tx) =>
       tx.pushSubscription.findMany({
-        where: { userId: p.userId },
+        where: { userId: p.userId, tenantId: p.tenantId },
         select: { id: true, endpoint: true, p256dh: true, auth: true }
       })
     );
@@ -64,8 +73,8 @@ export async function processPushOnce(opts: { now?: Date; enviar?: Enviar } = {}
         await enviar(d, {
           titulo: p.titulo,
           cuerpo: p.cuerpo,
-          url: `${base}${p.link ?? "/"}`,
-          tag: p.notificationId ? `aviso-${p.notificationId}` : p.tipo
+          url: enlaceDe(p.tenantId, p.link),
+          tag: p.tipo === "prueba" ? p.tipo : `aviso-${p.notificationId ?? p.id}`
         });
         ok.push(d.id);
       } catch (err) {
@@ -113,7 +122,7 @@ export async function processPushOnce(opts: { now?: Date; enviar?: Enviar } = {}
   return enviados;
 }
 
-/** Borra los enviados y fallidos de más de 30 días. */
+/** Borra los enviados y fallidos viejos. */
 export async function purgarPush(now = new Date()) {
   const corte = new Date(now.getTime() - RETENCION_DIAS * 24 * 60 * 60_000);
   return runWithContext(WORKER_CTX, (tx) =>
@@ -133,7 +142,7 @@ export function startPushWorker() {
   timer = setInterval(() => {
     if (corriendo) return;
     corriendo = true;
-    processPushOnce()
+    latido("push", () => processPushOnce())
       .catch((err) => console.error("[push] worker error:", err))
       .finally(() => {
         corriendo = false;

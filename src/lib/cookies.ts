@@ -40,6 +40,13 @@ export function setAuthCookies(
   });
 }
 
+/** Sesión de soporte: no se renueva. Termina con el permiso. */
+export function setSupportCookies(res: Response, tokens: { access: string; csrf: string }, segundos: number) {
+  clearAuthCookies(res);
+  res.cookie(ACCESS_COOKIE, tokens.access, { ...base, path: "/", maxAge: segundos * 1000 });
+  res.cookie(CSRF_COOKIE, tokens.csrf, { ...base, httpOnly: false, path: "/", maxAge: segundos * 1000 });
+}
+
 export function clearAuthCookies(res: Response) {
   // Mismo domain/sameSite que al setearlas: si no coinciden, el navegador no
   // las borra y el logout deja la sesión viva.

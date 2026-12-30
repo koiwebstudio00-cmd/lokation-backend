@@ -72,7 +72,8 @@ describe.runIf(DB_AVAILABLE)("Alquileres · Etapa 1", () => {
     const id = (await adminA.post("rental-contracts", contractBody(adminProperty)).expect(201)).body.contract.id;
     await adminA.post(`rental-contracts/${id}/activate`, { note: "Firmado en la oficina" }).expect(200);
     const period = today.slice(0, 7);
-    const charge = (await adminA.post(`rental-contracts/${id}/charges`, { period }).expect(201)).body.charge.id;
+    // Al activar ya salió el cargo del mes: pedirlo de nuevo devuelve el mismo.
+    const charge = (await adminA.post(`rental-contracts/${id}/charges`, { period }).expect(200)).body.charge.id;
     const payment = (await adminA.post(`rental-charges/${charge}/payments`, { idempotency_key: crypto.randomUUID(),
       amount: "100000.00", paid_at: today, method: "Transferencia" }).expect(201)).body.payment.id;
     await adminA.post(`rental-payments/${payment}/void`, { reason: "Transferencia rechazada" }).expect(200);
@@ -111,7 +112,7 @@ describe.runIf(DB_AVAILABLE)("Alquileres · Etapa 1", () => {
     const sellerContract = (await sellerA.post("rental-contracts", contractBody(sellerProperty)).expect(201)).body.contract.id;
     await sellerA.post(`rental-contracts/${sellerContract}/activate`, { note: "Firmado por el vendedor" }).expect(200);
     await sellerA.post(`rental-contracts/${sellerContract}/rescind`, { effective_date: today, terminated_by: "propietario", reason: "Venta del inmueble" }).expect(200);
-    expect(await adminDb().rentalCharge.count({ where: { contractId: sellerContract } })).toBe(0);
+    expect(await adminDb().rentalCharge.count({ where: { contractId: sellerContract, concept: { not: "alquiler" } } })).toBe(0);
 
     // Un contrato por comenzar se rescinde con fecha anterior a su inicio.
     const future = (await adminA.post("rental-contracts", contractBody(adminProperty, { start_date: daysFrom(2000), end_date: daysFrom(2400) })).expect(201)).body.contract.id;
@@ -228,7 +229,10 @@ describe.runIf(DB_AVAILABLE)("Alquileres · Etapa 1", () => {
     void vigente;
     const renewal = (await adminA.post("rental-contracts", contractBody(spareProperty, { start_date: daysFrom(-20), end_date: daysFrom(500) })).expect(201)).body.contract.id;
     await adminA.post(`rental-contracts/${renewal}/activate`, { note: "Para el cargo automático" }).expect(200);
-    await issueRentalCharges(today);
+    // El mes actual sale al activar; los siguientes, solos.
+    const next = new Date(`${today.slice(0, 7)}-01T00:00:00Z`);
+    next.setUTCMonth(next.getUTCMonth() + 1);
+    await issueRentalCharges(next.toISOString().slice(0, 10));
     const system = (await activity(adminA, { contract_id: renewal, action: "cargo.generado" }))[0]!;
     expect(system).toMatchObject({ actorType: "sistema", actorName: "Sistema" });
 
@@ -276,7 +280,8 @@ describe.runIf(DB_AVAILABLE)("Alquileres · Etapa 1", () => {
     expect(summary.series.filter((s: { currency: string }) => s.currency === "ARS")).toHaveLength(6);
     const seller = (await sellerA.get("rental-summary").expect(200)).body;
     expect(seller.indicators.contracts.vigentes).toBe(0);
-    expect(seller.charges).toHaveLength(0);
+    // Solo ve los cargos de sus inmuebles.
+    expect(seller.charges.every((c: { property: string }) => !["depto-libre", "depto-admin"].includes(c.property))).toBe(true);
     expect((await adminB.get("rental-summary").expect(200)).body.empty).toBe(true);
     const payments = (await adminA.get("rental-payments").expect(200)).body;
     expect(payments.data.every((p: { voidedAt: string | null }) => p.voidedAt === null)).toBe(true);

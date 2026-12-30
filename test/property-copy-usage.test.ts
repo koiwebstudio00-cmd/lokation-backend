@@ -17,8 +17,8 @@ describe.runIf(DB_AVAILABLE)("Consumo de IA para fichas por inmobiliaria", () =>
     a = await seedTenantWithUsers("copy-usage-a");
     b = await seedTenantWithUsers("copy-usage-b");
     await adminDb().propertyCopyUsage.createMany({ data: [
-      { tenantId: a.tenant.id, userId: a.agente.id, model: "gpt-5-mini", inputTokens: 100, outputTokens: 30 },
-      { tenantId: b.tenant.id, userId: b.agente.id, model: "gpt-5-mini", inputTokens: 900, outputTokens: 200 }
+      { tenantId: a.tenant.id, userId: a.agente.id, model: "gpt-5.4-mini", inputTokens: 100, outputTokens: 30 },
+      { tenantId: b.tenant.id, userId: b.agente.id, model: "gpt-5.4-mini", inputTokens: 900, outputTokens: 200 }
     ] });
     adminA = request.agent(app);
     adminB = request.agent(app);
@@ -46,7 +46,7 @@ describe.runIf(DB_AVAILABLE)("Consumo de IA para fichas por inmobiliaria", () =>
     expect(rows).toHaveLength(1);
     await expect(runWithContext({ tenantId: a.tenant.id, userId: a.admin.id, rol: "admin" },
       (tx) => tx.propertyCopyUsage.create({ data: {
-        tenantId: b.tenant.id, userId: a.admin.id, model: "gpt-5-mini"
+        tenantId: b.tenant.id, userId: a.admin.id, model: "gpt-5.4-mini"
       } }))).rejects.toThrow();
   });
 });

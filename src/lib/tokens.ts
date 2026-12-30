@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { jwtSecret } from "../config.js";
+import type { Nivel } from "./niveles.js";
 import type { Rol } from "./prisma.js";
 
 export const ACCESS_TTL = "15m";
@@ -14,12 +15,19 @@ export interface AccessClaims {
   authVersion?: number;
   userAuthVersion?: number;
   rol: Exclude<Rol, "public" | "auth" | "portal">;
+  /** Une todas las renovaciones desde que la persona entró. */
+  sesion?: string;
+  /** Soporte mirando el panel de una inmobiliaria: el acceso que le dieron y quién es. */
+  soporte?: { acceso: string; operador: string };
+  /** No viajan en el token: los completa `requireAuth` en cada pedido. */
+  nivel?: Nivel;
+  falta2fa?: boolean;
 }
 
-export async function signAccessToken(claims: AccessClaims): Promise<string> {
-  return jwt.sign({ user_auth_version: claims.userAuthVersion ?? 0, tenant_id: claims.tenantId ?? null, auth_version: claims.authVersion ?? null, rol: claims.rol }, jwtSecret, {
+export async function signAccessToken(claims: AccessClaims, segundos?: number): Promise<string> {
+  return jwt.sign({ user_auth_version: claims.userAuthVersion ?? 0, tenant_id: claims.tenantId ?? null, auth_version: claims.authVersion ?? null, rol: claims.rol, sesion: claims.sesion, soporte: claims.soporte }, jwtSecret, {
     subject: claims.userId,
-    expiresIn: ACCESS_TTL,
+    expiresIn: segundos ?? ACCESS_TTL,
     algorithm: "HS256"
   });
 }
@@ -31,7 +39,9 @@ export async function verifyAccessToken(token: string): Promise<AccessClaims> {
     userAuthVersion: (payload.user_auth_version as number) ?? 0,
     tenantId: (payload.tenant_id as string | null) ?? undefined,
     authVersion: (payload.auth_version as number | null) ?? undefined,
-    rol: payload.rol as AccessClaims["rol"]
+    rol: payload.rol as AccessClaims["rol"],
+    sesion: payload.sesion as string | undefined,
+    soporte: payload.soporte as AccessClaims["soporte"]
   };
 }
 

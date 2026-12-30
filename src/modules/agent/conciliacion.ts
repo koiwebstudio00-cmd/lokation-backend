@@ -1,3 +1,4 @@
+import { contactoConfirmado } from "../crm/movimientos.js";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { zernioFetch } from "../../lib/zernio.js";
@@ -93,6 +94,8 @@ export async function conciliarEnvio(o: Opciones, leer = mensajesRecientes) {
         data: { estadoEnvio: "aceptado", aceptadoAt: fecha, providerMessageId: remoto.id },
       });
       if (!count) throw new ApiError("CONFLICT", "El intento cambió durante la revisión.");
+      const autor = await tx.conversationMessage.findUniqueOrThrow({ where: { id: mensaje }, select: { autorPanelId: true } });
+      if (autor.autorPanelId) await contactoConfirmado(tx, o.tenant, c.lead, String(mensaje), autor.autorPanelId, fecha);
     } else {
       const { count } = await tx.outboundMessageAttempt.updateMany({
         where: {
@@ -104,18 +107,24 @@ export async function conciliarEnvio(o: Opciones, leer = mensajesRecientes) {
         data: { status: "sent", providerMessageId: remoto.id, resolvedAt: new Date() },
       });
       if (!count) throw new ApiError("CONFLICT", "El intento cambió durante la revisión.");
+      const reserva = await tx.martinaReserva.findFirst({
+        where: { tenantId: o.tenant, conversationId: o.chat, intentoId: local.id },
+        select: { paso: true, plantillaId: true }
+      });
       const oid = local.clave?.startsWith("novedad:") ? local.clave.slice(8) : undefined;
       const m = await tx.conversationMessage.create({
         data: {
           tenantId: o.tenant,
           conversationId: o.chat,
           rol: "agente_ia",
-          tipo: "texto",
+          tipo: reserva?.plantillaId ? "plantilla" : "texto",
           contenido: local.texto,
           providerMessageId: remoto.id,
           createdAt: fecha,
           estadoEnvio:"aceptado", aceptadoAt:fecha,
-          meta: { outbound_attempt_id: local.id, conciliado: true, ...(oid && { oportunidad_id: oid }) },
+          meta: { outbound_attempt_id: local.id, conciliado: true,
+            ...(reserva?.paso && { automatic_followup: true, followup_step: reserva.paso }),
+            ...(reserva?.plantillaId && { plantilla_id: reserva.plantillaId }), ...(oid && { oportunidad_id: oid }) },
         },
       });
       mensaje = m.id;

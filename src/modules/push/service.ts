@@ -17,7 +17,7 @@ const DISPOSITIVO_SELECT = { id: true, etiqueta: true, createdAt: true, ultimoUs
 
 const AVISO_PRUEBA = {
   titulo: "Avisos activados",
-  cuerpo: "Así te van a llegar los avisos del panel en este dispositivo."
+  cuerpo: "Así te van a llegar los avisos de Cubiko en este dispositivo."
 } as const;
 
 /** Estado para la sección de avisos del perfil. */
@@ -58,7 +58,7 @@ export async function registrarDispositivo(
     const dispositivo = await tx.pushSubscription.upsert({
       where: { endpoint: d.endpoint },
       create: {
-        tenantId: auth.tenantId!,
+        tenantId: auth.tenantId,
         userId: auth.userId,
         endpoint: d.endpoint,
         p256dh: d.p256dh,
@@ -100,7 +100,7 @@ export async function enviarPrueba(auth: AccessClaims) {
       throw new ApiError("VALIDATION_ERROR", "No tenés dispositivos con avisos activos.");
     }
     const envio = await tx.pushSaliente.create({
-      data: { tenantId: auth.tenantId!, userId: auth.userId, tipo: "prueba", ...AVISO_PRUEBA, link: "/perfil" },
+      data: { tenantId: auth.tenantId, userId: auth.userId, tipo: "prueba", ...AVISO_PRUEBA, link: auth.tenantId ? "/cuenta?seccion=perfil" : "/notificaciones?seccion=avisos" },
       select: { id: true }
     });
     return { envio_id: envio.id };

@@ -1,3 +1,4 @@
+import {redact} from "../public-site/privacy.js";
 import { Prisma } from "@prisma/client";
 import type { Tx } from "../../lib/prisma.js";
 import type { Estado, Mascotas, Amoblado } from "../../lib/property-opciones.js";
@@ -9,6 +10,7 @@ import { normalizeSearchText, resolvePropertyType, searchTerms, zoneAlternatives
 // el de export más el slug para armar el link — sin `notas` y sin `user_id`.
 // Tiene test anti-fuga, igual que los endpoints de export (regla 9).
 export const AGENT_PROPERTY_SELECT = {
+  webLocation:true,webRef:true,webRequirements:true,tenant:{select:{webPrivacy:true,sitePublished:true,configSitio:true}},
   id: true,
   slug: true,
   titulo: true,
@@ -43,6 +45,22 @@ export const AGENT_PROPERTY_SELECT = {
   expensas: true,
   mascotas: true,
   amoblado: true,
+  // Formulario único: los mismos campos públicos que ve la web. Lo interno
+  // (detalle de la garantía, llaves, visitas) está en otra tabla y no se lee acá.
+  puntoReferencia: true,
+  indiceOtro: true,
+  garantia: true,
+  deposito: true,
+  depositoDetalle: true,
+  aceptaNinos: true,
+  disponibilidad: true,
+  disponibleDesde: true,
+  cochera: true,
+  cocheraCubierta: true,
+  ambientesLista: true,
+  comodidades: true,
+  servicios: true,
+  medidasLote: true,
   lat: true,
   lng: true
 } satisfies Prisma.PropertySelect;
@@ -67,7 +85,8 @@ export interface AgentPropertyFilters {
   dormitorios?: number;
   dormitoriosMax?: number;
   ambientesExactos?: number;
-  sort?: "recent" | "price-asc" | "price-desc";
+  /** Sin `sort`, ordena por relevancia (ver `relevancia`). */
+  sort?: "relevance" | "recent" | "price-asc" | "price-desc";
   page: number;
   limit: number;
 }
@@ -77,9 +96,25 @@ function normalizedSql(expression: Prisma.Sql) {
 }
 
 const TENANT_FILTER = Prisma.sql`p.tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`;
-const IDENTITY_TEXT = normalizedSql(Prisma.sql`concat_ws(' ', p.direccion, p.titulo)`);
-const SEARCH_TEXT = normalizedSql(Prisma.sql`concat_ws(' ', p.titulo, p.descripcion, p.direccion, p.zona, p.ciudad, p.tipo,
+const privacy=Prisma.sql`coalesce(p.web_location,(SELECT web_privacy FROM tenants WHERE id=p.tenant_id),'oculta')`;
+const saleable=Prisma.sql`NOT p.administration_only AND (p.estado='disponible' OR NOT EXISTS
+ (SELECT FROM tenants t WHERE t.id=p.tenant_id AND t.site_published AND coalesce(t.config_sitio->>'website_mode','managed')<>'custom'))`;
+// Lo que Martina puede ofrecer, y lo que solo nombra ("esa ya se reservó").
+// Una pausada o en borrador no existe para ella.
+export const OFRECIBLES = ["disponible", "privado"] as const;
+const SOLO_MENCION = ["reservado", "vendida", "alquilada", "proximamente"] as const;
+const CON_FOTOS = Prisma.sql`exists (select 1 from property_images i where i.property_id = p.id)`;
+const DIRECCION = normalizedSql(Prisma.sql`case when ${privacy}='exacta' then p.direccion else '' end`);
+const IDENTITY_TEXT = normalizedSql(Prisma.sql`case when ${privacy}='exacta' then concat_ws(' ', p.direccion, p.titulo) else '' end`);
+const SEARCH_TEXT = normalizedSql(Prisma.sql`concat_ws(' ',case when ${privacy}='exacta' then concat_ws(' ',p.titulo,p.descripcion,p.direccion,p.punto_referencia) end,
+  case when ${privacy}<>'oculta' then concat_ws(' ',p.zona,p.ciudad) end,p.tipo,
   case when p.operacion::text = 'ambos' then 'venta alquiler' else p.operacion::text end)`);
+
+function safeRow<T extends {tenant:{webPrivacy:string;sitePublished:boolean;configSitio:unknown};webRef:string;webLocation:string|null;tipo:string;slug:string;webRequirements:string|null;requisitos:string|null}>(row:T){
+  const {tenant,...p}=row;
+  if(tenant.sitePublished && (tenant.configSitio as {website_mode?:string}|null)?.website_mode!=="custom")p.requisitos=p.webRequirements;
+  return redact(p,tenant.webPrivacy);
+}
 
 function termMatch(expression: Prisma.Sql, term: string) {
   // Numeric boundaries prevent address 660 from matching 6600.
@@ -91,7 +126,9 @@ function termMatch(expression: Prisma.Sql, term: string) {
 function zoneMatch(zone: string) {
   const normalized = normalizeSearchText(zone);
   const storedZone = normalizedSql(Prisma.sql`p.zona`);
-  const literalMatch = Prisma.sql`${storedZone} like ${`%${normalized}%`}`;
+  // Un barrio con nombre propio suele cargarse como punto de referencia.
+  const literalMatch = Prisma.sql`(${storedZone} like ${`%${normalized}%`}
+    OR (${privacy}='exacta' AND ${normalizedSql(Prisma.sql`p.punto_referencia`)} like ${`%${normalized}%`}))`;
   if (!NORTH_ZONE_ALIASES.includes(normalized)) return literalMatch;
   return Prisma.sql`case when ${normalizedSql(Prisma.sql`p.ciudad`)} = ${NORTH_ZONE_CITY}
     then ${storedZone} in (${Prisma.join(NORTH_ZONE_ALIASES)})
@@ -103,28 +140,58 @@ async function publicRows(tx: Tx, ids: string[]) {
     where: { id: { in: ids } },
     select: { ...AGENT_PROPERTY_SELECT, images: { where: { esPortada: true }, select: { url: true }, take: 1 } }
   });
-  return ids.flatMap((id) => rows.filter((row) => row.id === id));
+  return ids.flatMap((id) => rows.filter((row) => row.id === id).map(safeRow));
+}
+
+/** Precio y moneda de la operación consultada: `ambos` guarda los dos. */
+function precioSql(operacion?: "venta" | "alquiler") {
+  return operacion === "alquiler" ? {
+    price: Prisma.sql`case when p.operacion::text = 'ambos' then p.precio_alquiler else p.precio end`,
+    currency: Prisma.sql`case when p.operacion::text = 'ambos' then p.moneda_alquiler else p.moneda end`
+  } : { price: Prisma.sql`p.precio`, currency: Prisma.sql`p.moneda` };
+}
+
+function noDescartada(conversationId: string) {
+  return Prisma.sql`(
+    SELECT r.tipo FROM lead_propiedad_reacciones r WHERE r.tenant_id = p.tenant_id
+      AND r.conversacion_id = ${conversationId}::uuid AND r.propiedad_id = p.id
+      AND r.tipo IN ('descarte','reconsideracion')
+    ORDER BY r.mensaje_id DESC LIMIT 1
+  ) IS DISTINCT FROM 'descarte'`;
+}
+const slugPublico = Prisma.sql`case when ${privacy}='exacta' then p.slug else 'ref-'||p.web_ref end`;
+
+/**
+ * Orden por defecto. No deja entrar nada que no cumpla los filtros: decide qué
+ * sale primero. Destacada, con fotos, dormitorios justos, precio cerca del
+ * presupuesto (quien dice "hasta 90 mil" busca algo cerca de eso) y reciente.
+ */
+function relevancia(f: AgentPropertyFilters, price: Prisma.Sql) {
+  const partes = [
+    Prisma.sql`(case when p.destacada then 3 else 0 end)`,
+    Prisma.sql`(case when ${CON_FOTOS} then 2 else 0 end)`,
+    Prisma.sql`(case when p.created_at > now() - interval '60 days' then 1 else 0 end)`
+  ];
+  if (f.dormitorios !== undefined && f.dormitoriosMax === undefined)
+    partes.push(Prisma.sql`(case when p.dormitorios = ${f.dormitorios} then 2 else 0 end)`);
+  const objetivo = f.precioMax === undefined ? 0 : f.precioMin === undefined ? f.precioMax * 0.85 : (f.precioMin + f.precioMax) / 2;
+  if (objetivo > 0)
+    partes.push(Prisma.sql`coalesce(2 * greatest(0, 1 - abs(${price} - ${objetivo}) / ${objetivo}), 0)`);
+  return Prisma.join(partes, " + ");
 }
 
 export async function searchProperties(tx: Tx, f: AgentPropertyFilters) {
-  const price = f.operacion === "alquiler"
-    ? Prisma.sql`case when p.operacion::text = 'ambos' then p.precio_alquiler else p.precio end`
-    : Prisma.sql`p.precio`;
-  const currency = f.operacion === "alquiler"
-    ? Prisma.sql`case when p.operacion::text = 'ambos' then p.moneda_alquiler else p.moneda end`
-    : Prisma.sql`p.moneda`;
-  const clauses = [TENANT_FILTER, Prisma.sql`p.estado::text in (${Prisma.join(f.estado ? [f.estado] : ["disponible", "privado"])})`];
-  if (f.conversationId) clauses.push(Prisma.sql`(
-    SELECT r.tipo FROM lead_propiedad_reacciones r WHERE r.tenant_id = p.tenant_id
-      AND r.conversacion_id = ${f.conversationId}::uuid AND r.propiedad_id = p.id
-      AND r.tipo IN ('descarte','reconsideracion')
-    ORDER BY r.mensaje_id DESC LIMIT 1
-  ) IS DISTINCT FROM 'descarte'`);
+  const { price, currency } = precioSql(f.operacion);
+  const clauses = [TENANT_FILTER,saleable, Prisma.sql`p.estado::text in (${Prisma.join(f.estado ? [f.estado] : ["disponible", "privado"])})`];
+  if (f.conversationId) clauses.push(noDescartada(f.conversationId));
   if (f.operacion) clauses.push(Prisma.sql`p.operacion::text in (${f.operacion}, 'ambos')`);
   const type = resolvePropertyType(f.tipo);
-  if (type) clauses.push(Prisma.sql`p.tipo::text = ${type}`);
+  // Un monoambiente se carga como departamento sin dormitorios; el tipo viejo sigue en fichas anteriores.
+  if (type === "monoambiente") clauses.push(Prisma.sql`(p.tipo::text = 'monoambiente' OR (p.tipo::text = 'departamento' AND p.dormitorios = 0))`);
+  else if (type) clauses.push(Prisma.sql`p.tipo::text = ${type}`);
   if (f.ciudad) clauses.push(Prisma.sql`${normalizedSql(Prisma.sql`p.ciudad`)} like ${`%${normalizeSearchText(f.ciudad)}%`}`);
   const zones = zoneAlternatives(f.zona, f.zonas);
+  if(zones.length||f.ciudad)clauses.push(Prisma.sql`${privacy}<>'oculta'`);
   if (zones.length) clauses.push(Prisma.sql`(${Prisma.join(zones.map(zoneMatch), " OR ")})`);
   if (f.moneda) clauses.push(Prisma.sql`${currency}::text = ${f.moneda}`);
   if (f.precioMin !== undefined) clauses.push(Prisma.sql`${price} >= ${f.precioMin}`);
@@ -136,59 +203,152 @@ export async function searchProperties(tx: Tx, f: AgentPropertyFilters) {
   if (f.mascotas) clauses.push(Prisma.sql`p.mascotas::text = ${f.mascotas}`);
   if (f.amoblado) clauses.push(Prisma.sql`p.amoblado::text = ${f.amoblado}`);
   if (f.excluirIds?.length) clauses.push(Prisma.sql`p.id::text not in (${Prisma.join(f.excluirIds)})`);
-  if (f.excluirSlugs?.length) clauses.push(Prisma.sql`(p.slug is null or p.slug not in (${Prisma.join(f.excluirSlugs)}))`);
+  if (f.excluirSlugs?.length) clauses.push(Prisma.sql`${slugPublico} not in (${Prisma.join(f.excluirSlugs)})`);
   for (const term of searchTerms(f.q ?? "")) clauses.push(termMatch(SEARCH_TEXT, term));
   const where = Prisma.join(clauses, " AND ");
   // Without a currency filter, group by currency rather than comparing ARS with USD.
   const order = f.sort === "price-asc" ? Prisma.sql`${currency} asc, ${price} asc nulls last, p.id asc`
     : f.sort === "price-desc" ? Prisma.sql`${currency} asc, ${price} desc nulls last, p.id asc`
-    : Prisma.sql`p.destacada desc, p.created_at desc, p.id asc`;
+    : f.sort === "recent" ? Prisma.sql`p.destacada desc, p.created_at desc, p.id asc`
+    : Prisma.sql`${relevancia(f, price)} desc, p.created_at desc, p.id asc`;
   const [count] = await tx.$queryRaw<{ total: bigint }[]>`select count(*) as total from properties p where ${where}`;
   const ids = await tx.$queryRaw<{ id: string }[]>`select p.id from properties p where ${where} order by ${order} limit ${f.limit} offset ${(f.page - 1) * f.limit}`;
   return { data: await publicRows(tx, ids.map((row) => row.id)), total: Number(count!.total) };
 }
 
-export async function identifyCandidates(tx: Tx, terms: string[]) {
+// ── Propiedades similares (tool buscar_similares) ────────────────────────────
+/** Tipos que se pueden ofrecer como alternativa de otro. */
+export const TIPOS_COMPATIBLES: Record<string, string[]> = {
+  monoambiente: ["monoambiente", "departamento"],
+  departamento: ["departamento", "duplex", "monoambiente"],
+  duplex: ["duplex", "departamento", "casa"],
+  casa: ["casa", "duplex", "quinta"],
+  quinta: ["quinta", "casa"]
+};
+/** Banda de precio alrededor del de la propiedad de referencia. */
+export const BANDA_SIMILAR = { min: 0.7, max: 1.3 };
+
+export interface SimilarFilters {
+  operacion: "venta" | "alquiler";
+  tipo: string;
+  precio: number | null;
+  moneda: string | null;
+  dormitorios: number | null;
+  zona: string | null;
+  ciudad: string | null;
+  exceptoId: string;
+  /** Tope de la persona: reemplaza el techo de la banda. */
+  tope?: { max: number; moneda: string | null };
+  mascotas?: Mascotas;
+  conversationId?: string;
+  excluirSlugs?: string[];
+  limit: number;
+}
+
+export async function searchSimilar(tx: Tx, f: SimilarFilters) {
+  const { price, currency } = precioSql(f.operacion);
+  const clauses = [TENANT_FILTER, saleable, Prisma.sql`p.estado::text in (${Prisma.join([...OFRECIBLES])})`,
+    Prisma.sql`p.id <> ${f.exceptoId}::uuid`,
+    Prisma.sql`p.operacion::text in (${f.operacion}, 'ambos')`,
+    Prisma.sql`p.tipo::text in (${Prisma.join(TIPOS_COMPATIBLES[f.tipo] ?? [f.tipo])})`];
+  if (f.conversationId) clauses.push(noDescartada(f.conversationId));
+  const moneda = f.tope?.moneda ?? f.moneda;
+  // Un tope en otra moneda no se convierte: se busca en esa moneda y sin piso.
+  const base = f.precio && f.moneda === moneda ? f.precio : null;
+  const techo = f.tope?.max ?? (base ? base * BANDA_SIMILAR.max : null);
+  if (moneda && techo) {
+    clauses.push(Prisma.sql`${currency}::text = ${moneda}`, Prisma.sql`${price} <= ${techo}`);
+    if (base) clauses.push(Prisma.sql`${price} >= ${Math.min(base * BANDA_SIMILAR.min, techo)}`);
+  }
+  if (f.dormitorios !== null)
+    clauses.push(Prisma.sql`p.dormitorios between ${Math.max(0, f.dormitorios - 1)} and ${f.dormitorios + 1}`);
+  if (f.mascotas) clauses.push(Prisma.sql`p.mascotas::text = ${f.mascotas}`);
+  if (f.excluirSlugs?.length) clauses.push(Prisma.sql`${slugPublico} not in (${Prisma.join(f.excluirSlugs)})`);
+  const where = Prisma.join(clauses, " AND ");
+  // La zona y la ciudad solo pesan si la inmobiliaria las muestra.
+  const igual = (columna: Prisma.Sql, valor: string | null) => valor
+    ? Prisma.sql`(${privacy}<>'oculta' and ${normalizedSql(columna)} = ${normalizeSearchText(valor)})` : Prisma.sql`false`;
+  const parecido = Prisma.join([
+    Prisma.sql`(case when ${igual(Prisma.sql`p.zona`, f.zona)} then 3 else 0 end)`,
+    Prisma.sql`(case when ${igual(Prisma.sql`p.ciudad`, f.ciudad)} then 1 else 0 end)`,
+    Prisma.sql`(case when p.tipo::text = ${f.tipo} then 2 else 0 end)`,
+    f.dormitorios !== null ? Prisma.sql`(case when p.dormitorios = ${f.dormitorios} then 2 else 0 end)` : Prisma.sql`0`,
+    base ? Prisma.sql`coalesce(2 * greatest(0, 1 - abs(${price} - ${base}) / ${base * 0.3}), 0)` : Prisma.sql`0`,
+    Prisma.sql`(case when p.destacada then 1 else 0 end)`,
+    Prisma.sql`(case when ${CON_FOTOS} then 1 else 0 end)`
+  ], " + ");
+  const [count] = await tx.$queryRaw<{ total: bigint }[]>`select count(*) as total from properties p where ${where}`;
+  const ids = await tx.$queryRaw<{ id: string }[]>`select p.id from properties p where ${where} order by ${parecido} desc, p.created_at desc, p.id asc limit ${f.limit}`;
+  return { data: await publicRows(tx, ids.map((row) => row.id)), total: Number(count!.total) };
+}
+
+/** `soloDireccion`: un título o una descripción no reemplazan a la calle con su altura. */
+export async function identifyCandidates(tx: Tx, terms: string[], soloDireccion = false) {
   if (!terms.length) return { data: [], total: 0 };
-  const where = Prisma.join([TENANT_FILTER, ...terms.map((term) => termMatch(IDENTITY_TEXT, term))], " AND ");
+  const where = Prisma.join([TENANT_FILTER, Prisma.sql`NOT p.administration_only`,
+    Prisma.sql`((p.estado::text in (${Prisma.join([...OFRECIBLES])}) AND ${saleable}) OR p.estado::text in (${Prisma.join([...SOLO_MENCION])}))`,
+    ...terms.map((term) => termMatch(soloDireccion ? DIRECCION : IDENTITY_TEXT, term))], " AND ");
   const [count] = await tx.$queryRaw<{ total: bigint }[]>`select count(*) as total from properties p where ${where}`;
   const ids = await tx.$queryRaw<{ id: string }[]>`select p.id from properties p where ${where} order by p.id limit 5`;
   return { data: await publicRows(tx, ids.map((row) => row.id)), total: Number(count!.total) };
 }
 
 export async function propertyCatalog(tx: Tx) {
-  return tx.property.findMany({
-    where: { estado: { in: ["disponible", "privado"] } },
-    select: { ciudad: true, zona: true }, distinct: ["ciudad", "zona"],
-    orderBy: [{ ciudad: "asc" }, { zona: "asc" }]
-  });
+  return tx.$queryRaw<{ciudad:string|null;zona:string|null}[]>`SELECT DISTINCT ciudad,zona FROM properties p
+    WHERE ${TENANT_FILTER} AND ${saleable} AND p.estado IN ('disponible','privado') AND ${privacy}<>'oculta' ORDER BY ciudad,zona`;
 }
 
 const PROPERTY_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * Trae UNA propiedad por id o slug (tool ver_propiedad). Mismo SELECT que la
- * búsqueda — sin `notas` ni `user_id` — más la portada. NO filtra por estado a
- * propósito: el agente tiene que poder decir "esa ya se reservó" en vez de
- * negar algo que ofreció. RLS `prop_select` ya la acota al tenant del contexto
- * 'agent'.
- */
-export function findPropertyByIdOrSlug(tx: Tx, idOrSlug: string) {
+async function filaPorIdOSlug(tx: Tx, idOrSlug: string) {
   const where: Prisma.PropertyWhereUniqueInput = PROPERTY_UUID_RE.test(idOrSlug)
     ? { id: idOrSlug }
-    : { slug: idOrSlug };
-  return tx.property.findUnique({
-    where,
+    : idOrSlug.startsWith("ref-")&&PROPERTY_UUID_RE.test(idOrSlug.slice(4))?{webRef:idOrSlug.slice(4)}:{ slug: idOrSlug };
+  const row=await tx.property.findUnique({
+    where:{...where,administrationOnly:false},
     select: {
       ...AGENT_PROPERTY_SELECT,
       images: { where: { esPortada: true }, select: { url: true }, take: 1 }
     }
   });
+  if(!row)return null;
+  const publica=safeRow(row);
+  return where.id||publica.slug===idOrSlug?{row,publica}:null;
 }
 
+/**
+ * Trae UNA propiedad por id o slug (tool ver_propiedad). Mismo SELECT que la
+ * búsqueda — sin `notas` ni `user_id` — más la portada. En el sitio gestionado
+ * solo existe la disponible. RLS `prop_select` ya la acota al tenant del
+ * contexto 'agent'.
+ */
+export async function findPropertyByIdOrSlug(tx: Tx, idOrSlug: string) {
+  const fila = await filaPorIdOSlug(tx, idOrSlug);
+  if (!fila) return null;
+  const { row, publica } = fila;
+  if (row.tenant.sitePublished && (row.tenant.configSitio as {website_mode?:string}|null)?.website_mode!=="custom" && row.estado!=="disponible") return null;
+  return publica;
+}
+
+/**
+ * La propiedad que alguien nombra, aunque ya no se ofrezca. `ficha` conserva los
+ * datos para buscar parecidas y no sale del servicio; de una reservada, vendida
+ * o alquilada solo se cuenta el estado.
+ */
+export async function findReferencia(tx: Tx, idOrSlug: string) {
+  const ofrecible = await findPropertyByIdOrSlug(tx, idOrSlug);
+  if (ofrecible && esOfrecible(ofrecible.estado)) return { ficha: ofrecible, publica: ofrecible, ofrecible: true as const };
+  const fila = await filaPorIdOSlug(tx, idOrSlug);
+  if (!fila || !(SOLO_MENCION as readonly string[]).includes(fila.row.estado)) return null;
+  const { zona, ciudad } = fila.publica;
+  return { ficha: { ...fila.row, zona, ciudad }, publica: fila.publica, ofrecible: false as const };
+}
+
+export const esOfrecible = (estado: string) => (OFRECIBLES as readonly string[]).includes(estado);
+
 export function findTenantSitio(tx: Tx, tenantId: string) {
-  return tx.tenant.findUnique({ where: { id: tenantId }, select: { configSitio: true } });
+  return tx.tenant.findUnique({ where: { id: tenantId }, select: { configSitio: true,sitePublished:true,slug:true,webPrivacy:true } });
 }
 
 export function findTenantFollowupSettings(tx: Tx, tenantId: string) {
@@ -199,7 +359,9 @@ export function findTenantFollowupSettings(tx: Tx, tenantId: string) {
       agentEnabled: true,
       followupEnabled: true,
       followupFirstMessage: true,
-      followupSecondMessage: true
+      followupSecondMessage: true,
+      followupTemplateId: true,
+      followupTemplateDays: true
     }
   });
 }
@@ -350,7 +512,7 @@ export function aJson(v: unknown): Prisma.InputJsonValue | undefined {
 export async function ultimosMensajes(tx: Tx, conversationId: string, k: number) {
   const filas = await tx.conversationMessage.findMany({
     where: { conversationId },
-    select: MESSAGE_SELECT,
+    select: { ...MESSAGE_SELECT, providerMessageId: true, meta: true },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: k
   });
@@ -415,13 +577,25 @@ export function setVendedorActivo(tx: Tx, tenantId: string, userId: string, acti
  * garantiza equidad; el random() del desempate hace que el vendedor no pueda
  * predecir su turno. `for update skip locked` evita que dos derivaciones
  * simultáneas caigan sobre el mismo.
+ *
+ * Sin vendedores activos en la inmobiliaria, le toca al administrador.
  */
 export async function elegirVendedor(
   tx: Tx,
   tenantId: string,
   excluir: string[] = []
 ): Promise<string | null> {
-  return assignment.chooseSeller(tx, tenantId, excluir);
+  return (await assignment.chooseSeller(tx, tenantId, excluir)) ?? assignment.chooseAdmin(tx, tenantId, excluir);
+}
+
+/** Responsable actual de la consulta, si sigue activo y recibe consultas. */
+export async function responsableDisponible(tx: Tx, tenantId: string, leadId: string) {
+  const [fila] = await tx.$queryRaw<{ id: string }[]>`
+    select u.id from leads l join users u on u.id = l.assigned_to and u.tenant_id = l.tenant_id
+      left join vendedores_agente va on va.user_id = u.id and va.tenant_id = u.tenant_id
+    where l.id = ${leadId}::uuid and l.tenant_id = ${tenantId}::uuid and u.estado = 'activo' and u.deleted_at is null
+      and (u.rol = 'admin' or (u.rol = 'agente' and va.activo))`;
+  return fila?.id ?? null;
 }
 
 export const hayVendedorElegible = assignment.hasEligibleSeller;
@@ -507,7 +681,7 @@ export function handoffPendienteDe(tx: Tx, conversationId: string) {
   return tx.handoff.findFirst({
     where: { conversationId, resultado: "pendiente" },
     orderBy: { asignadoAt: "desc" },
-    select: { id: true, vendedorId: true }
+    select: { id: true, vendedorId: true, motivo: true }
   });
 }
 

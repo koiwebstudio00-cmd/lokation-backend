@@ -1,3 +1,4 @@
+import { reservarTurno } from "./outbound.repo.js";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { Router, type RequestHandler } from "express";
@@ -14,8 +15,12 @@ import jwt from "jsonwebtoken";
 import { ACCESS_COOKIE } from "../../lib/cookies.js";
 import { emitirTicket } from "../bandeja/realtime.js";
 import { aceptarRespuesta } from "./respuestas-vendedor.js";
+import { plantillasDelChat } from "../integrations/templates.js";
 import { fichaSchema, otraBusquedaSchema, registrarOtraBusqueda, registrarFicha } from "./ficha.js";
+import { pedidoDelTurno, pedidoSchema, registrarPedido } from "./pedidos-alquiler.js";
 import { zoneAlternatives } from "./property-search.js";
+import { sealTransfer } from "../../lib/file-transfer-tickets.js";
+import { privateFilePath } from "../../lib/rental-documents-storage.js";
 
 // ── Lo que consume n8n con X-Api-Key ─────────────────────────────────────────
 export const agentRoutes = Router();
@@ -76,7 +81,7 @@ const searchSchema = z.preprocess(dropEmpty, z.object({
   dormitorios_min: z.coerce.number().int().min(0).optional(),
   dormitorios_max: z.coerce.number().int().min(0).optional(),
   ambientes_exactos: z.coerce.number().int().min(0).optional(),
-  sort: z.enum(["recent", "price-asc", "price-desc"]).optional(),
+  sort: z.enum(["relevance", "recent", "price-asc", "price-desc"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
   // Tope bajo a propósito: al modelo hay que darle un puñado de opciones
   // buenas, no un catálogo. Más resultados = más tokens y peor respuesta.
@@ -129,8 +134,9 @@ agentRoutes.get(
 );
 
 agentRoutes.get("/agent/properties/identify", requireApiKey("agent:read"), agentLimiter, async (req, res) => {
-  const { referencia } = z.object({ referencia: z.string().trim().min(1).max(500) }).parse(req.query);
-  res.json(await agent.identificarPropiedad(tenantOf(req), referencia));
+  const { referencia, direccion_estricta } = z.object({ referencia: z.string().trim().min(1).max(500),
+    direccion_estricta: z.enum(["true", "false"]).optional() }).parse(req.query);
+  res.json(await agent.identificarPropiedad(tenantOf(req), referencia, direccion_estricta === "true"));
 });
 
 agentRoutes.get("/agent/properties/catalog", requireApiKey("agent:read"), agentLimiter, async (req, res) => {
@@ -149,6 +155,23 @@ agentRoutes.get(
     res.json(await agent.verPropiedad(tenantOf(req), idOrSlug));
   }
 );
+
+// Tool buscar_similares: parecidas a una propiedad que la persona consultó.
+const similaresSchema = z.preprocess(dropEmpty, z.object({
+  conversacion_id: z.string().uuid().optional(),
+  operacion: z.enum(["venta", "alquiler"]).optional(),
+  precio_max: z.coerce.number().min(0).optional(),
+  moneda: z.enum(["ARS", "USD"]).optional(),
+  mascotas: z.enum(MASCOTAS).optional(),
+  excluir_slugs: queryList(z.string().min(1).max(200).regex(/^[a-z0-9-]+$/), 50),
+  limit: z.coerce.number().int().min(1).max(10).default(5)
+}));
+agentRoutes.get("/agent/properties/:idOrSlug/similares", requireApiKey("agent:read"), agentLimiter, async (req, res) => {
+  const idOrSlug = z.string().trim().min(1).max(200).parse(req.params.idOrSlug);
+  const f = similaresSchema.parse(req.query);
+  res.json(await agent.buscarSimilares(tenantOf(req), idOrSlug, { operacion: f.operacion, precioMax: f.precio_max, moneda: f.moneda,
+    mascotas: f.mascotas, conversationId: f.conversacion_id, excluirSlugs: f.excluir_slugs, limit: f.limit }));
+});
 
 agentRoutes.get(
   "/agent/vendedores",
@@ -286,6 +309,10 @@ agentRoutes.post(
       content: body.contenido,
       handoffId: body.handoff_id
     });
+    if ("sinCupo" in result && result.sinCupo && !body.handoff_id) {
+      const turno = /^reply:([a-f0-9]{64}):[0-2]$/.exec(body.operation_key)?.[1];
+      await agent.derivar(tenantOf(req), id, { motivo: "limite_mensual", operationKey: "handoff:" + (turno ?? id) });
+    }
     res.status(result.status === "cancelled" ? 409 : 200).json(result);
   }
 );
@@ -293,18 +320,29 @@ agentRoutes.post(
 agentRoutes.put("/agent/conversations/:id/turnos/:turno", requireApiKey("agent:write"), agentLimiter, async(req,res)=>{
   const tenantId=tenantOf(req), id=idParam().parse(req.params.id), turno=z.string().regex(/^[0-9a-f]{64}$/).parse(req.params.turno);
   const {textos,version}=z.object({version:z.number().int().positive().optional(),textos:z.array(z.string().trim().min(1).max(10000)).min(1).max(3).optional()}).strict().parse(req.body);
-  const resultado=await runWithContext({rol:"agent",tenantId},async tx=>{
-    if(textos){
-      const [permitido]=await tx.$queryRaw<{id:string}[]>`SELECT c.id FROM conversations c WHERE c.id=${id}::uuid AND c.tenant_id=${tenantId}::uuid AND c.estado='bot'
-        AND EXISTS(SELECT FROM conversation_messages m WHERE m.conversation_id=c.id AND m.rol='lead' AND (m.turno_crm=${turno} OR m.meta->>'turn_id'=${turno})) FOR SHARE`;
-      if(!permitido) throw new ApiError("CONFLICT","El turno ya no está a cargo de Martina.");
-      await tx.$executeRaw`INSERT INTO martina_turnos(tenant_id,conversation_id,turno,textos,config_version) VALUES
-        (${tenantId}::uuid,${id}::uuid,${turno},${JSON.stringify(textos)}::jsonb,${version??null}) ON CONFLICT DO NOTHING`;
+  const resultado = await runWithContext({ rol: "agent", tenantId }, async tx => {
+    if (textos) {
+      const [permitido] = await tx.$queryRaw<{id:string}[]>`SELECT c.id FROM conversations c
+        WHERE c.id=${id}::uuid AND c.tenant_id=${tenantId}::uuid AND c.estado='bot'
+        AND EXISTS(SELECT FROM conversation_messages m WHERE m.conversation_id=c.id AND m.rol='lead'
+          AND (m.turno_crm=${turno} OR m.meta->>'turn_id'=${turno})) FOR UPDATE`;
+      if (!permitido) throw new ApiError("CONFLICT","El turno ya no está a cargo de Martina.");
     }
-    const [fila]=await tx.$queryRaw<{textos:string[]}[]>`SELECT textos FROM martina_turnos WHERE tenant_id=${tenantId}::uuid AND conversation_id=${id}::uuid AND turno=${turno}`;
-    return fila?.textos??null;
+    const [fila] = await tx.$queryRaw<{textos:string[]}[]>`SELECT textos FROM martina_turnos
+      WHERE tenant_id=${tenantId}::uuid AND conversation_id=${id}::uuid AND turno=${turno}`;
+    if (fila) return { textos: fila.textos, pedido_confirmado: await pedidoDelTurno(tx, id, turno) };
+    if (!textos) return { textos: null };
+    const finales = await reservarTurno(tx,id,turno,textos);
+    if (finales) await tx.$executeRaw`INSERT INTO martina_turnos(tenant_id,conversation_id,turno,textos,config_version) VALUES
+      (${tenantId}::uuid,${id}::uuid,${turno},${JSON.stringify(finales)}::jsonb,${version??null})`;
+    return { textos: finales };
   });
-  res.json({textos:resultado});
+  if (textos && !resultado.textos) {
+    await agent.derivar(tenantId,id,{ motivo: "limite_mensual", operationKey: "handoff:" + turno });
+    res.json({ textos: [], sin_cupo: true });
+    return;
+  }
+  res.json(resultado);
 });
 agentRoutes.post("/agent/conversations/:id/busqueda",requireApiKey("agent:write"),agentLimiter,async(req,res)=>{
   res.json(await registrarOtraBusqueda(tenantOf(req),idParam().parse(req.params.id),otraBusquedaSchema.parse(req.body)));
@@ -312,6 +350,11 @@ agentRoutes.post("/agent/conversations/:id/busqueda",requireApiKey("agent:write"
 
 agentRoutes.post("/agent/conversations/:id/ficha", requireApiKey("agent:write"), agentLimiter, async (req, res) => {
   res.json(await registrarFicha(tenantOf(req), idParam().parse(req.params.id), fichaSchema.parse(req.body)));
+});
+
+// Pedido de un inquilino o propietario: tarea del equipo y solicitud de Alquileres.
+agentRoutes.post("/agent/conversations/:id/pedido-alquiler", requireApiKey("agent:write"), agentLimiter, async (req, res) => {
+  res.json(await registrarPedido(tenantOf(req), idParam().parse(req.params.id), pedidoSchema.parse(req.body)));
 });
 
 agentRoutes.put(
@@ -390,6 +433,27 @@ conversationRoutes.post("/conversations/realtime-ticket", async (req, res) => {
   res.set("Cache-Control", "no-store").json(await emitirTicket(req.auth!, sesion.exp! * 1000));
 });
 
+// Archivos que llegaron por el chat. Los ve quien puede ver el mensaje. El
+// navegador los baja directo de la API con una autorización de cinco minutos.
+conversationRoutes.get("/conversations/archivos/:id/:operacion", async (req, res) => {
+  const id = idParam().parse(req.params.id);
+  const archivo = await agent.archivoDelChat(req.auth!, id);
+  if (req.params.operacion === "ticket") {
+    res.set("Cache-Control", "no-store").json(sealTransfer({ operation: "download", portal: false,
+      credential: req.cookies[ACCESS_COOKIE], path: `/conversations/archivos/${id}/contenido` }));
+    return;
+  }
+  if (req.params.operacion !== "contenido") throw new ApiError("NOT_FOUND", "El recurso no existe.");
+  // Solo se abre en el navegador lo que no puede ejecutar nada; el resto se descarga.
+  const visible = /^(?:image|audio|video)\//.test(archivo.mime) || archivo.mime === "application/pdf";
+  res.sendFile(privateFilePath(archivo.storage_key), { headers: {
+    "Content-Type": archivo.mime, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": `${visible ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(archivo.name)}`
+  } }, (error) => {
+    if (error && !res.headersSent) res.status(404).json({ error: { code: "NOT_FOUND", message: "El archivo ya no está disponible." } });
+  });
+});
+
 conversationRoutes.get("/conversations", async (req, res) => {
   const f = z
     .object({
@@ -419,6 +483,15 @@ conversationRoutes.get("/conversations/:id/messages", async (req, res) => {
 
 conversationRoutes.post("/conversations/:id/messages", async (req, res) => {
   const body = z.object({ contenido: z.string().trim().min(1).max(4096), operacion_id: idParam(), asignacion_id: idParam().nullable() }).strict().parse(req.body);
+  res.status(202).json(await aceptarRespuesta(req.auth!, idParam().parse(req.params.id), body));
+});
+
+conversationRoutes.get("/conversations/:id/templates", async (req, res) => {
+  res.json({ data: await plantillasDelChat(req.auth!, idParam().parse(req.params.id)) });
+});
+
+conversationRoutes.post("/conversations/:id/templates", async (req, res) => {
+  const body = z.object({ plantilla_id: idParam(), valores: z.record(z.string().max(40), z.string().trim().max(300)).default({}), operacion_id: idParam(), asignacion_id: idParam().nullable() }).strict().parse(req.body);
   res.status(202).json(await aceptarRespuesta(req.auth!, idParam().parse(req.params.id), body));
 });
 

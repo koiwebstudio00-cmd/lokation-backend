@@ -76,8 +76,13 @@ export function findPendingHandoff(tx: Tx, conversationId: string) {
   return tx.handoff.findFirst({
     where: { conversationId, resultado: "pendiente" },
     orderBy: { asignadoAt: "desc" },
-    select: { id: true }
+    select: { id: true, vendedorId: true }
   });
+}
+
+/** El administrador tomó el chat que esperaba a otra persona: ese pase no cuenta como toma suya. */
+export function rejectHandoff(tx: Tx, id: string) {
+  return tx.handoff.updateMany({ where: { id, resultado: "pendiente" }, data: { resultado: "rechazado" } });
 }
 
 export function closeHandoffAsTaken(tx: Tx, id: string, tomadoAt: Date) {

@@ -157,6 +157,10 @@ const editableFields = {
   sup_total: z.coerce.number().nonnegative().nullable().optional(),
   notas: z.string().nullable().optional(),
   requisitos: z.string().nullable().optional(),
+  webLocation:z.enum(["exacta","aproximada","oculta"]).nullable().optional(),
+  webBranch:z.string().regex(/^[a-z0-9-]{1,48}$/).nullable().optional(),
+  webCenter:z.string().regex(/^-?\d{1,2}(\.\d{1,6})?,-?\d{1,3}(\.\d{1,6})?$/).refine(v=>Math.abs(Number(v.split(",")[0]))<=90 && Math.abs(Number(v.split(",")[1]))<=180).nullable().optional(),
+  webRequirements:z.string().trim().max(800).nullable().optional(),
   link_maps: z.string().url("Debe ser un link válido.").nullable().optional(),
   // Responsable: solo el admin puede cargar o pasar la propiedad a otro admin o
   // vendedor activo de su tenant (lo validan el service y la base).
@@ -280,6 +284,10 @@ propertyRoutes.post("/properties", async (req, res) => {
     { userId, datosInternos }
   );
   res.status(201).json({ property });
+});
+
+propertyRoutes.get("/properties/quota", async (req, res) => {
+  res.json(await props.propertyQuota(req.auth!));
 });
 
 propertyRoutes.get("/properties/locations", async (req, res) => {

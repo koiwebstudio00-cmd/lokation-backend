@@ -1,9 +1,10 @@
+import { esChatDeAlquiler } from "./pedidos-alquiler.js";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { zernioFetch } from "../../lib/zernio.js";
 import { validarNovedad } from "./busquedas.js";
 import * as outbound from "./outbound.repo.js";
-import { propiedadesEnMensaje } from "./propiedades-compartidas.js";
+import { managedLinksValid, propiedadesEnMensaje } from "./propiedades-compartidas.js";
 
 const FOLLOWUP_DELAY_MS = 2 * 60 * 60 * 1000;
 
@@ -20,6 +21,7 @@ export interface DispatchInput {
   content: string;
   handoffId?: string;
   oportunidadId?: string;
+  avisoLimite?: boolean;
 }
 
 type SendMessage = (input: {
@@ -49,7 +51,7 @@ export function providerMessageId(result: SendResult) {
 async function target(tx: Tx, input: DispatchInput) {
   const [tenant, conversation] = await Promise.all([
     tx.tenant.findUnique({ where: { id: input.tenantId },
-      select: { estado: true, agentEnabled: true, followupEnabled: true } }),
+      select: { slug:true,sitePublished:true,estado: true, agentEnabled: true, followupEnabled: true } }),
     tx.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId },
       select: { id: true, leadId: true, canal: true, estado: true, channelAccountId: true, providerConversationId: true } })
   ]);
@@ -71,6 +73,7 @@ async function target(tx: Tx, input: DispatchInput) {
   });
   if (!channel) return null;
   return {
+    siteSlug:tenant.slug,sitePublished:tenant.sitePublished,
     canal: conversation.canal,
     accountId: channel.zernioAccountId,
     leadId: conversation.leadId,
@@ -94,19 +97,28 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
     const existing = await tx.outboundMessageAttempt.findUnique({
       where: { tenantId_operationKey: { tenantId: input.tenantId, operationKey: input.operationKey } }
     });
-    if (existing) return { attempt: existing, created: false };
-    if (!await target(tx, input)) return null;
-    return outbound.prepareAttempt(tx, {
+    if (!existing && !await target(tx, input)) return null;
+    // La plantilla de una novedad puede diferir de la oferta de texto. El
+    // intento debe conservar lo que verá el destinatario para conciliarlo.
+    const novedad = input.oportunidadId ? await validarNovedad(tx, input.tenantId, input.conversationId, input.oportunidadId, input.content) : {};
+    if (!novedad) return null;
+    const content = novedad.texto ?? input.content;
+    const preparado = existing ? { attempt: existing, created: false } : await outbound.prepareAttempt(tx, {
       tenantId: input.tenantId,
       conversationId: input.conversationId,
       operationKey: input.operationKey,
-      content: input.content,
+      content,
       handoffId: input.handoffId
-    });
+    }, { clase: input.avisoLimite ? "aviso" : input.oportunidadId ? "seguimiento" : "mensaje", plantillaId: novedad.id });
+    return { ...preparado, content, plantillaId: novedad.id };
+  }).catch((error: unknown) => {
+    if (error instanceof outbound.SinCupo) return "agotado" as const;
+    throw error;
   });
+  if (prepared === "agotado") return { status: "cancelled" as const, sinCupo: true };
   if (!prepared) return { status: "cancelled" as const };
   const { attempt, created } = prepared;
-  if (attempt.conversationId !== input.conversationId || attempt.content !== input.content ||
+  if (attempt.conversationId !== input.conversationId || attempt.content !== prepared.content ||
     attempt.handoffId !== (input.handoffId ?? null)) {
     throw new ApiError("CONFLICT", "La clave de envío ya fue usada con otro mensaje.");
   }
@@ -124,12 +136,13 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
       await tx.$queryRaw`select id from conversations where id = ${input.conversationId}::uuid for update`;
       const current = await target(tx, input);
       const novedad = input.oportunidadId ? await validarNovedad(tx, input.tenantId, input.conversationId, input.oportunidadId, input.content) : {};
-      if (!current || !novedad) {
+      if (!current || !novedad || novedad.id !== prepared.plantillaId || (novedad.texto ?? input.content) !== attempt.content ||
+          !managedLinksValid(input.content,current.sitePublished?propiedades:[],current.siteSlug)) {
         await outbound.markCancelled(tx, attempt.id);
         return { status: "cancelled" as const };
       }
       const result = current.canal === "web" ? { id: "web:"+attempt.id } : await send({
-        ...novedad, accountId: current.accountId,
+        template: novedad.template, accountId: current.accountId,
         providerConversationId: current.providerConversationId,
         content: attempt.content,
         idempotencyKey: attempt.id
@@ -140,17 +153,18 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
         tenantId: input.tenantId,
         conversationId: input.conversationId,
         rol: "agente_ia",
-        tipo: "texto",
-        contenido: attempt.content,
+        tipo: novedad.template ? "plantilla" : "texto",
+        contenido: novedad.texto ?? attempt.content,
         providerMessageId: messageId,
         estadoEnvio: "aceptado", aceptadoAt:new Date(),
-        meta: { outbound_attempt_id: attempt.id, ...(input.oportunidadId && { oportunidad_id: input.oportunidadId }), ...(input.handoffId ? { handoff_id: input.handoffId } : {}) }
+        meta: { outbound_attempt_id: attempt.id, ...(input.oportunidadId && { oportunidad_id: input.oportunidadId }), ...(novedad.id && { plantilla_id: novedad.id }), ...(input.handoffId ? { handoff_id: input.handoffId } : {}) }
       } });
       if (propiedades.length) await tx.leadPropiedadCompartida.createMany({ data: propiedades.map(p => ({
         tenantId: input.tenantId, leadId: current.leadId, mensajeId: mensaje.id,
         propiedadId: p.id, slug: p.slug, titulo: p.titulo, orden: p.orden
       })) });
-      if (!input.handoffId && current.canal === "whatsapp" && current.followupEnabled) {
+      if (!input.handoffId && current.canal === "whatsapp" && current.followupEnabled &&
+          !await esChatDeAlquiler(tx, input.conversationId)) {
         await tx.conversation.update({ where: { id: input.conversationId }, data: {
           followupStep: 1,
           followupDueAt: new Date(Date.now() + FOLLOWUP_DELAY_MS),
@@ -160,7 +174,7 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
       return { status: "sent" as const, providerMessageId: messageId };
     }, { maxWait: 5000, timeout: 30000 });
   } catch (error) {
-    await runWithContext(ctx, (tx) => outbound.markUncertain(tx, attempt.id));
+    await runWithContext(ctx, (tx) => outbound.resolverFallo(tx, attempt.id, error));
     throw error;
   }
 }

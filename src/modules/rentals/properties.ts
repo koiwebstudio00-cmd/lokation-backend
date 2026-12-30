@@ -9,6 +9,7 @@ import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { TIPOS_FILTRO, tipoDeAlta } from "../../lib/property-opciones.js";
 import { ApiError } from "../../lib/errors.js";
+import { reservarCupo } from "../properties/cupo.js";
 
 export const managedPropertyRoutes = Router();
 managedPropertyRoutes.use("/rental-properties", requireAuth, requireRole("admin", "agente"));
@@ -36,10 +37,13 @@ managedPropertyRoutes.post("/rental-properties", async (req, res) => {
     // `monoambiente` (pantallas viejas) se guarda como departamento.
     tipo: z.enum(TIPOS_FILTRO).transform(tipoDeAlta), publicar: z.boolean().default(false) }).strict().parse(req.body);
   const auth = req.auth!;
-  const property = await runWithContext(auth, tx => tx.property.create({ data: { ...body,
-    tenantId: auth.tenantId!, userId: auth.userId, slug: `administracion-${randomUUID()}`,
-    managed: true, administrationOnly: !publicar, estado: publicar ? "pausado" : "privado", operacion: "alquiler", precio: 0, moneda: "ARS"
-  }, select }));
+  const property = await runWithContext(auth, async tx => {
+    await reservarCupo(tx, auth.tenantId!);
+    return tx.property.create({ data: { ...body,
+      tenantId: auth.tenantId!, userId: auth.userId, slug: `administracion-${randomUUID()}`,
+      managed: true, administrationOnly: !publicar, estado: publicar ? "pausado" : "privado", operacion: "alquiler", precio: 0, moneda: "ARS"
+    }, select });
+  });
   res.status(201).json({ property });
 });
 // Lo que necesita el asistente de nuevo alquiler al elegir una propiedad existente:

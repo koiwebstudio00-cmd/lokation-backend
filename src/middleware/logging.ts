@@ -16,15 +16,19 @@ export function shouldSkipLog(originalUrl: string): boolean {
 
 /**
  * Log de una línea por request recibida.
- * - dev: formato "dev" de morgan (corto y coloreado, cómodo en la terminal).
- * - producción: formato "combined" (Apache), parseable por agregadores de logs.
+ * Nunca incluir parámetros de búsqueda, cursores ni la página de origen.
  * - test: sin salida, para no ensuciar la corrida de vitest.
  *
  * No loguea headers ni body: el X-Api-Key de export, las cookies de sesión y
  * los tokens de invitación/reset viajan fuera de la línea de log (regla 7).
  */
 export function requestLogger() {
-  const format = config.NODE_ENV === "production" ? "combined" : "dev";
+  // Registrar la plantilla de Express, nunca valores de parámetros o tokens.
+  morgan.token("ruta-segura", req => {
+    const ruta = (req as Request).route?.path;
+    return typeof ruta === "string" ? ruta : "[ruta]";
+  });
+  const format = ":method :ruta-segura :status :response-time ms";
 
   return morgan<Request, Response>(format, {
     skip: (req) => config.NODE_ENV === "test" || shouldSkipLog(req.originalUrl)

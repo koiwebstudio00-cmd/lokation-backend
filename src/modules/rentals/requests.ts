@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
+import { exigirEspacio } from "../../lib/espacio.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { requirePortal } from "./portal.js";
 import { runWithRentalContext } from "./management-context.js";
@@ -16,7 +17,7 @@ import {
   readRentalPdf,
   savePrivateFile,
 } from "../../lib/rental-documents-storage.js";
-import { sendMail } from "../../lib/mailer.js";
+import { enviarCorreo } from "../avisos/correos.js";
 
 export const requestRoutes = express.Router();
 const uuid = z.string().uuid();
@@ -98,13 +99,13 @@ async function append(
   >`SELECT request_notice_address(${id}::uuid) AS email`;
   return notice?.email;
 }
-async function notify(email: string | null | undefined, item: Item) {
+async function notify(email: string | null | undefined, item: Item, tenantId?: string) {
   if (email)
-    await sendMail({
+    await enviarCorreo({
       to: email,
       subject: `Solicitud ${item.code} · ${item.title}`,
       text: "Se actualizó tu solicitud de alquiler.",
-    });
+    }, { tipo: "portal", tenantId });
 }
 // Plan 2 §3.4: la conversación es con el inquilino. Si la cargó el equipo sin
 // indicar quién la pidió, se muestra el inquilino del contrato.
@@ -240,7 +241,7 @@ requestRoutes.post(prefix[0]!, async (req, res) => {
     const email = await append(tx, ctx, item!.id, { ...input, internal: true }, { section: "pedido" });
     return { item: item!, email };
   });
-  await notify(result.email, result.item);
+  await notify(result.email, result.item, ctx.tenantId);
   res
     .status(201)
     .json({ item: { id: result.item.id, number: result.item.number, code: result.item.code } });
@@ -260,7 +261,8 @@ requestRoutes.get(paths("/:id"), async (req, res) => {
     const messages =
       await tx.$queryRaw`SELECT m.id,m.kind,m.body,m.internal,m.created_at,
    ${ctx.rol === "portal" ? Prisma.sql`jsonb_build_object('section',m.event->>'section')` : Prisma.sql`m.event`} AS entry,
-   CASE WHEN m.author_account_id IS NOT NULL THEN ${requester} ELSE coalesce((SELECT nombre FROM users WHERE id=m.author_user_id),'Equipo') END AS author,
+   CASE WHEN m.author_account_id IS NOT NULL THEN ${requester} WHEN m.event->>'origen'='martina' THEN 'Martina'
+     ELSE coalesce((SELECT nombre FROM users WHERE id=m.author_user_id),'Equipo') END AS author,
    CASE WHEN m.author_account_id IS NOT NULL THEN (SELECT CASE WHEN a.person_id=c.tenant_person_id THEN 'Inquilino' ELSE 'Propietario' END FROM rental_portal_accesses a JOIN rental_contracts c ON c.id=r.contract_id WHERE a.tenant_id=r.tenant_id AND a.account_id=m.author_account_id AND a.person_id IN(c.tenant_person_id,c.owner_person_id) LIMIT 1) END AS role,
    coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'nombre',a.original_name,'mime',a.mime,'size',a.size) ORDER BY a.created_at)
      FROM rental_request_attachments a WHERE a.message_id=m.id),'[]') AS attachments
@@ -311,7 +313,7 @@ requestRoutes.post("/rental-requests/:id/messages", async (req, res) => {
       throw new ApiError("CONFLICT", "La solicitud está cerrada.");
     return { item, email: await append(tx, ctx, id, input) };
   });
-  await notify(result.email, result.item);
+  await notify(result.email, result.item, ctx.tenantId);
   res.sendStatus(204);
 });
 const amountFields = z.object({
@@ -372,7 +374,7 @@ requestRoutes.post("/rental-requests/:id/entries", async (req, res) => {
     const internal = entry.section !== "avance" || !entry.shared;
     return { item, email: await append(tx, ctx, id, {...input, internal}, {...entry, operation_id: operationId}) };
   });
-  await notify(result.email, result.item);
+  await notify(result.email, result.item, ctx.tenantId);
   res.sendStatus(204);
 });
 const patch = z
@@ -475,6 +477,8 @@ requestRoutes.post(
       type = detectRequestFile(data, typeof req.query.tipo === "string" ? req.query.tipo : undefined),
       file = randomUUID();
     const key = `${ctx.tenantId}/solicitudes/${ctx.userId}/${file}.${type.extension}`;
+    // Al inquilino o propietario que escribe por el portal no se lo corta por el plan de su inmobiliaria.
+    if (ctx.rol !== "portal") await exigirEspacio(ctx.tenantId, data.length);
     await savePrivateFile(key, data);
     try {
       await runWithRentalContext(

@@ -3,11 +3,11 @@ import { z } from "zod";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import * as push from "./service.js";
 
-// Avisos push al celular (PWA). Solo admin y vendedores: son los que reciben
-// avisos en la campana. Todo es de la persona de la sesión.
+// Avisos push al celular (PWA). Solo admin, vendedores y superadministradores: son
+// los que reciben avisos. Todo es de la persona de la sesión.
 export const pushRoutes = Router();
 
-pushRoutes.use("/push", requireAuth, requireRole("admin", "agente"));
+pushRoutes.use("/push", requireAuth, requireRole("admin", "agente", "super_admin"));
 
 // Clave pública VAPID, preferencia y dispositivos registrados.
 pushRoutes.get("/push", async (req, res) => {

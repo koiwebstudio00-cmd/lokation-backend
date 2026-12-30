@@ -247,5 +247,10 @@ export async function getExportSite(tenantId: string) {
     })
   );
   if (!site) throw new ApiError("NOT_FOUND", "El recurso no existe.");
-  return site;
+  const raw = site.configSitio;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...site, configSitio: null };
+  const fields = ["descripcion","lema","ciudad","direccion","telefono","email","imagen_portada_url",
+    "color_primario","website_mode","url_publica"];
+  return { ...site, configSitio: Object.fromEntries(fields.filter(key => typeof raw[key] === "string")
+    .map(key => [key, raw[key]])) };
 }

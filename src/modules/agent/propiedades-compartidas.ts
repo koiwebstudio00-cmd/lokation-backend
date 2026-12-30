@@ -1,10 +1,15 @@
+import {esWebDeCubiko,webDe} from "../public-site/direccion.js";
+import {byPublicSlug,redact} from "../public-site/privacy.js";
 import { Prisma } from "@prisma/client";
 import { config } from "../../config.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { findTenantSitio } from "./repo.js";
 
-export function baseSitio(tenant: { configSitio: unknown } | null): string {
+export function baseSitio(tenant: { configSitio: unknown;sitePublished?:boolean;slug?:string } | null): string {
   const sitio = (tenant?.configSitio as { url_publica?: string } | null)?.url_publica;
+  const mode=(tenant?.configSitio as {website_mode?:string}|null)?.website_mode;
+  if(tenant?.slug && mode!=="custom" && (mode==="managed" || (tenant.sitePublished&&!sitio)))
+    return tenant.sitePublished?webDe(tenant.slug):"";
   return (sitio ?? config.SITIO_PUBLICO_URL).replace(/\/+$/, "");
 }
 
@@ -17,20 +22,38 @@ export function slugDelEnlace(enlace: string, sitio: URL) {
   return /^[a-z0-9-]+$/.test(slug) ? slug : null;
 }
 
+// Evita publicar un enlace de otra inmobiliaria o de una ficha retirada entre la búsqueda y el envío.
+export function managedLinksValid(content:string,verified:{slug:string}[],siteSlug:string){
+  for(const link of content.match(/https?:\/\/[^\s<>"'()[\]]+/gi)??[]){
+    if(!URL.canParse(link))continue;
+    const url=new URL(link);
+    if(!esWebDeCubiko(url)||!url.pathname.includes("/propiedades/"))continue;
+    const slug=slugDelEnlace(link,new URL(webDe(siteSlug)));
+    if(!slug||!verified.some(p=>p.slug===slug))return false;
+  }
+  return true;
+}
+
 /** Reconoce los enlaces que efectivamente aparecen en el texto saliente. */
 export async function propiedadesEnMensaje(tenantId: string, content: string) {
   const enlaces = content.match(/https?:\/\/[^\s<>"'()[\]]+/gi) ?? [];
   if (!enlaces.length) return [];
   return runWithContext({ rol: "agent", tenantId }, async tx => {
-    const base = baseSitio(await findTenantSitio(tx, tenantId));
+    const tenant=await findTenantSitio(tx,tenantId);
+    if(!tenant)return [];
+    const base = baseSitio(tenant);
     if (!URL.canParse(base)) return [];
     const sitio = new URL(base);
     const slugs = new Set(enlaces.map(enlace => slugDelEnlace(enlace, sitio)).filter(slug => slug !== null));
     if (!slugs.size) return [];
     const propiedades = await tx.property.findMany({
-      where: { tenantId, slug: { in: [...slugs] } }, select: { id: true, slug: true, titulo: true }
+      where:{tenantId,administrationOnly:false,...(tenant.sitePublished&&(tenant.configSitio as {website_mode?:string}|null)?.website_mode!=="custom"?{estado:"disponible" as const}:{}),OR:[...slugs].map(s=>byPublicSlug(s,tenant.webPrivacy))},
+      select:{id:true,slug:true,titulo:true,tipo:true,webRef:true,webLocation:true}
     });
-    const porSlug = new Map(propiedades.map(p => [p.slug, p]));
+    const porSlug = new Map(propiedades.map(row => {
+      const {slug,titulo,id}=redact(row,tenant.webPrivacy);
+      return [slug,{slug,titulo,id}];
+    }));
     // Si el mensaje contiene un enlace de catálogo sin identificar, desconocemos
     // la numeración comercial completa. El título sigue sirviendo de referencia.
     return [...slugs].flatMap((slug, i) => {

@@ -53,8 +53,26 @@ export async function chooseSeller(
   return rows[0]?.user_id ?? null;
 }
 
+/**
+ * Una inmobiliaria sin vendedores activos la atiende su administrador. Si hay
+ * vendedores y ninguno está disponible, la derivación espera: no pasa al admin.
+ */
+export async function chooseAdmin(tx: Tx, tenantId: string, exclude: string[] = []): Promise<string | null> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    select u.id from users u
+    where u.tenant_id = ${tenantId}::uuid and u.rol = 'admin' and u.estado = 'activo' and u.deleted_at is null
+      and u.id <> all(${exclude}::uuid[])
+      and not exists (select from users v where v.tenant_id = u.tenant_id and v.rol = 'agente'
+        and v.estado = 'activo' and v.deleted_at is null)
+    order by (select max(h.asignado_at) from handoffs h where h.vendedor_id = u.id) asc nulls first, u.created_at, u.id
+    limit 1
+  `;
+  return rows[0]?.id ?? null;
+}
+
+/** El administrador que atiende sin vendedores no participa del reparto: no tiene fila. */
 export function markAssigned(tx: Tx, userId: string) {
-  return tx.vendedorAgente.update({
+  return tx.vendedorAgente.updateMany({
     where: { userId },
     data: { ultimoAsignadoAt: new Date(), leadsAsignadosCount: { increment: 1 } }
   });

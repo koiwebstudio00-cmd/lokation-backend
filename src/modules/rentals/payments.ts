@@ -3,7 +3,9 @@ import { searchFilter } from "./search.js";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { csv } from "../../lib/csv.js";
 import { ApiError } from "../../lib/errors.js";
+import { exigirEspacio } from "../../lib/espacio.js";
 import type { Tx } from "../../lib/prisma.js";
 import { deleteRentalPdf, detectPrivateFile, readRentalPdf, savePrivateFile } from "../../lib/rental-documents-storage.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -20,6 +22,7 @@ import { runWithRentalContext } from "./management-context.js";
  *   factura por pago al propietario.
  * - B-7: listado de pagos recibidos y de pagos a propietarios.
  * - B-10: medio de pago de una lista cerrada.
+ * - Cada cobro emite su recibo en PDF (receipts.ts).
  */
 export const rentalPaymentRoutes = Router();
 rentalPaymentRoutes.use(
@@ -122,6 +125,7 @@ export async function recordBatch(tx: Tx, auth: AccessClaims, contractId: string
       method: input.method, reference: input.reference || null, note: input.note || null,
     } });
   }
+  await tx.$queryRaw`SELECT rental_receipt_issue(${batch.id}::uuid)`;
   return { batch, created: true };
 }
 
@@ -240,6 +244,7 @@ async function attach(req: express.Request, owner: { batchId?: string; settlemen
     if (!found) throw new ApiError("NOT_FOUND", owner.batchId ? "El cobro no existe." : "El pago al propietario no existe.");
   });
   const key = `${auth.tenantId}/comprobantes/${parent}/${randomUUID()}.${file.extension}`;
+  await exigirEspacio(auth.tenantId!, req.body.length);
   await savePrivateFile(key, req.body);
   let replaced: string[] = [];
   try {
@@ -313,6 +318,7 @@ type BatchRow = {
   created_by: string | null; voided_by: string | null;
   periods: { charge_id: string; period: string; concept: string; amount: string }[] | null;
   attachment: { id: string; name: string; mime: string; size: number } | null;
+  receipt: number | null;
 };
 
 const batchSelect = Prisma.sql`SELECT b.id, b.paid_at, b.amount::text, b.currency::text, b.method, b.reference, b.note, b.voided_at, b.void_reason,
@@ -322,7 +328,8 @@ const batchSelect = Prisma.sql`SELECT b.id, b.paid_at, b.amount::text, b.currenc
     (SELECT json_agg(json_build_object('charge_id', ch.id, 'period', ch.period, 'concept', ch.concept, 'amount', pm.amount::text) ORDER BY ch.period, ch.id)
       FROM rental_payments pm JOIN rental_charges ch ON ch.id = pm.charge_id WHERE pm.batch_id = b.id) AS periods,
     (SELECT json_build_object('id', a.id, 'name', a.name, 'mime', a.mime, 'size', a.size) FROM rental_payment_attachments a
-      WHERE a.batch_id = b.id ORDER BY a.created_at DESC LIMIT 1) AS attachment
+      WHERE a.batch_id = b.id ORDER BY a.created_at DESC LIMIT 1) AS attachment,
+    (SELECT r.number FROM rental_receipts r WHERE r.batch_id = b.id) AS receipt
   FROM rental_payment_batches b JOIN rental_contracts c ON c.id = b.contract_id JOIN properties p ON p.id = c.property_id
   LEFT JOIN rental_people t ON t.id = c.tenant_person_id LEFT JOIN rental_people py ON py.id = b.payer_person_id
   LEFT JOIN rental_people ow ON ow.id = c.owner_person_id
@@ -333,7 +340,7 @@ function batchJson(r: BatchRow) {
     voidedAt: r.voided_at, voidReason: r.void_reason, createdAt: r.created_at, contractId: r.contract_id, property: r.property,
     tenant: r.tenant, owner: r.owner, payer: r.payer_is_tenant ? null : r.payer,
     payerPersonId: r.payer_is_tenant ? null : r.payer_person_id, createdBy: r.created_by, voidedBy: r.voided_by,
-    periods: r.periods ?? [], attachment: r.attachment };
+    periods: r.periods ?? [], attachment: r.attachment, receipt: r.receipt };
 }
 
 rentalPaymentRoutes.get("/rental-payments", async (req, res) => {
@@ -368,15 +375,14 @@ rentalPaymentRoutes.get("/rental-payments", async (req, res) => {
     return { rows, total: count!.n, totals, byMethod };
   });
   if (q.formato === "csv") {
-    const cell = (v: string) => (/[";\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v);
     const d = (v: Date | string) => new Date(v).toISOString().slice(0, 10).split("-").reverse().join("/");
     const amount = (v: string) => new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(v));
     const header = ["Fecha", "Inquilino", "Pagó", "Propiedad", "Períodos", "Medio", "Moneda", "Importe", "Comprobante", "Estado", "Registró"];
     const lines = result.rows.map((r) => [d(r.paid_at), r.tenant ?? "", r.payer_is_tenant ? "" : (r.payer ?? ""), r.property,
       (r.periods ?? []).map((p) => d(p.period).slice(3)).join(", "), methodLabels[r.method as PaymentMethod] ?? r.method, r.currency, amount(r.amount),
-      r.attachment ? "Sí" : "No", r.voided_at ? "Revertido" : "Registrado", r.created_by ?? ""].map((v) => cell(String(v))).join(";"));
+      r.attachment ? "Sí" : "No", r.voided_at ? "Revertido" : "Registrado", r.created_by]);
     res.set("Content-Type", "text/csv; charset=utf-8").set("Content-Disposition", 'attachment; filename="pagos-recibidos.csv"')
-      .send("﻿" + [header.join(";"), ...lines].join("\r\n"));
+      .send(csv(header, lines));
     return;
   }
   res.json({ data: result.rows.map(batchJson), totals: result.totals, byMethod: result.byMethod,
@@ -474,17 +480,15 @@ rentalPaymentRoutes.get("/rental-received", async (req, res) => {
     return { rows, total: count!.n, totals };
   });
   if (q.formato === "csv") {
-    const cell = (v: string) => (/[";\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v);
     const d = (v: Date | string) => new Date(v).toISOString().slice(0, 10).split("-").reverse().join("/");
     const amount = (v: string) => new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(v));
     const labels: Record<string, string> = { cobrado: "Cobrado", parcial: "Parcial", pendiente: "Pendiente", vencido: "Vencido", revertido: "Revertido" };
     const header = ["Fecha", "Inquilino", "Pagó", "Propietario", "Propiedad", "Períodos", "Medio", "Moneda", "Importe", "Comprobante", "Estado"];
     const lines = result.rows.map((r) => [d(r.date), r.tenant ?? "", r.payer ?? "", r.owner ?? "", r.property,
       (r.periods ?? []).map((p) => d(p.period).slice(3)).join(", "), r.method ? (methodLabels[r.method as PaymentMethod] ?? r.method) : "",
-      r.currency, amount(r.amount), r.kind === "cobro" ? (r.attachment ? "Sí" : "No") : "", labels[r.status] ?? r.status]
-      .map((v) => cell(String(v))).join(";"));
+      r.currency, amount(r.amount), r.kind === "cobro" ? (r.attachment ? "Sí" : "No") : "", labels[r.status] ?? r.status]);
     res.set("Content-Type", "text/csv; charset=utf-8").set("Content-Disposition", 'attachment; filename="pagos-recibidos.csv"')
-      .send("\uFEFF" + [header.join(";"), ...lines].join("\r\n"));
+      .send(csv(header, lines));
     return;
   }
   res.json({

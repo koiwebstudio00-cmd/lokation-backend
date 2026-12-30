@@ -1,6 +1,7 @@
 // Worker de entregas (outbox): toma deliveries pendientes y hace el POST con
 // firma HMAC. Reintentos con backoff exponencial. Ver webhooks.md §3-4.
 import { createHmac, randomUUID } from "node:crypto";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 
 const WORKER_CTX = { rol: "worker" as const };
@@ -134,7 +135,7 @@ let timer: NodeJS.Timeout | null = null;
 export function startWebhookWorker() {
   if (timer) return;
   timer = setInterval(() => {
-    processDeliveriesOnce().catch((err) => console.error("[webhooks] worker error:", err));
+    latido("webhooks", processDeliveriesOnce).catch((err) => console.error("[webhooks] worker error:", err));
   }, 15_000);
   timer.unref();
 }

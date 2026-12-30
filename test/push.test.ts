@@ -78,10 +78,11 @@ describe.runIf(DB_AVAILABLE)("Push al celular", () => {
   });
 
   // PostgreSQL encola con microsegundos. El reloj del worker usa milisegundos.
-  // Tomamos el siguiente tick del mismo reloj después de confirmar los avisos.
+  // Avanzar un tick desde la última alta del lote, sin depender del reloj de pared.
   async function tickDespuesDeEncolar() {
     const [row] = await adminDb().$queryRaw<{ tick: Date }[]>`
-      SELECT date_trunc('milliseconds', clock_timestamp()) + interval '1 millisecond' AS tick
+      SELECT date_trunc('milliseconds', max(created_at)) + interval '1 millisecond' AS tick
+      FROM push_salientes WHERE estado='pendiente' AND intentos=0
     `;
     return row!.tick;
   }
@@ -215,7 +216,7 @@ describe.runIf(DB_AVAILABLE)("Push al celular", () => {
     await adminA.post("push/dispositivos", sub("admin-a")).expect(201);
     await adminA.post("push/prueba").expect(200);
     const { envio_id } = (await adminA.post("push/prueba").expect(200)).body;
-    await processPushOnce({ now: await tickDespuesDeEncolar(), enviar: async () => undefined });
+    expect(await processPushOnce({ now: await tickDespuesDeEncolar(), enviar: async () => undefined })).toBe(2);
     expect((await adminA.get(`push/envios/${envio_id}`).expect(200)).body.envio.estado).toBe("enviado");
     await vendedorA.get(`push/envios/${envio_id}`).expect(404);
     await vendedorA.post("push/prueba").expect(400);
