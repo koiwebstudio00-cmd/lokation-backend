@@ -1,5 +1,6 @@
 // Se compila dentro de la imagen de producción y lo corre una persona desde el
 // servidor: npm run recuperar-superadmin -- <email>
+import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
 import { recuperarSuperadmin } from "../modules/platform/recuperar.cli.js";
 
