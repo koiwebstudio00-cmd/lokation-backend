@@ -7,6 +7,7 @@ import { setAuthCookies } from "../../lib/cookies.js";
 import { funcionesSchema } from "../../lib/funciones.js";
 import { limitesSchema } from "../../lib/limites.js";
 import * as clientes from "./clientes.js";
+import * as estadisticas from "./estadisticas.js";
 import { inicio } from "./inicio.js";
 import * as planes from "./planes.js";
 import * as platform from "./service.js";
@@ -27,7 +28,22 @@ platformRoutes.post("/auth/passkey/verify", limiter, async (req, res) => {
   setAuthCookies(res, session); res.json({ user: session.user, csrf_token: session.csrf });
 });
 platformRoutes.use("/platform", requireAuth, requireRole("super_admin"));
-platformRoutes.get("/platform/stats", async (req, res) => res.json(await platform.statistics(req.auth!)));
+const mes = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/, "Elegí un mes válido.");
+platformRoutes.get("/platform/estadisticas", async (req, res) => {
+  const { desde, hasta, inmobiliaria } = z.object({ desde: mes, hasta: mes, inmobiliaria: uuid.optional() }).refine((p) => p.desde <= p.hasta && +p.hasta.slice(0, 4) - +p.desde.slice(0, 4) <= 2, "Elegí un período de hasta dos años.").parse(req.query);
+  res.json(await estadisticas.estadisticas(req.auth!, desde, hasta, inmobiliaria));
+});
+platformRoutes.get("/platform/precios-ia", async (req, res) => res.json(await estadisticas.preciosIA(req.auth!)));
+platformRoutes.put("/platform/precios-ia", async (req, res) => {
+  const usd = z.number().min(0).max(100_000);
+  await estadisticas.guardarPrecioIA(req.auth!, z.object({ modelo: z.string().trim().min(1).max(120), desde: mes, entrada: usd, salida: usd, unidad: usd }).strict().parse(req.body));
+  res.json({ ok: true });
+});
+platformRoutes.delete("/platform/precios-ia", async (req, res) => {
+  const { modelo, desde } = z.object({ modelo: z.string().min(1).max(120), desde: mes }).strict().parse(req.body);
+  await estadisticas.borrarPrecioIA(req.auth!, modelo, desde);
+  res.json({ ok: true });
+});
 platformRoutes.get("/platform/tenants/:id", async (req, res) => res.json({ tenant: await platform.tenantDetail(req.auth!, uuid.parse(req.params.id)) }));
 
 const texto = (max: number) => z.string().trim().max(max).transform((v) => v || null);

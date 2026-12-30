@@ -420,6 +420,19 @@ El mes es calendario, en horario de Tucumán. Se avisa a los administradores al 
 
 `GET /platform/inicio`, solo `super_admin`: `invitaciones` de cuentas en las que no entró nadie, `sinComprobante` (cuántos pagos), `feedback` sin respuesta, `cupos` mensuales completos, `puesta` en marcha de cada inmobiliaria activa y la última `actividad`. En `puesta`, cada paso es sí o no; falta la clave de lo que su plan no incluye. Los vencimientos y los pedidos salen de `GET /tenants`.
 
+### Estadísticas de la plataforma
+
+Solo `super_admin`. Los meses son calendario, en horario de Tucumán, y se comparan con la misma cantidad de meses anteriores.
+
+| Ruta | Resultado |
+| --- | --- |
+| `GET /platform/estadisticas?desde=2026-10&hasta=2026-12` | `serie` por mes, `anterior`, `ahora` y `respuesta` (mediana en minutos). Con `inmobiliaria`, de una sola; sin ella suma `inmobiliarias`, `ahoraPorInmobiliaria` y `respuestas` para comparar. Hasta dos años |
+| `GET /platform/precios-ia` | Precios cargados y modelos usados |
+| `PUT /platform/precios-ia` | `{ modelo, desde, entrada, salida, unidad }`. USD por millón de tokens desde ese mes; `unidad` es por archivo, para los audios |
+| `DELETE /platform/precios-ia` | `{ modelo, desde }` |
+
+Cada dato es `{ tema, clave, valor }`. Los totales son la suma de las filas de cada inmobiliaria (`estadisticas()` en la base), y las consultas y chats siguen la misma regla que sus propias analíticas: no cuentan las pruebas del panel. El costo de IA (`ia_costo`, con clave `uso|modelo`) falta si el modelo no tenía precio ese mes. El ingreso esperado y las cantidades a fin de mes salen de `fotos_mensuales`, desde diciembre de 2026.
+
 ### Gestión de clientes
 
 Todas exigen `super_admin`. Cada cambio queda en `platform_audit` con su `detalle`: `cambios: [{ campo, antes, despues }]` o datos sueltos.
@@ -464,7 +477,7 @@ El estado, el vencimiento y el precio salen de una sola función de la base, `cu
 
 Cada pago guarda su `origen` (`manual` o `automatico`) y un `externo_id` único, para la pasarela.
 
-`consumo_mensual` suma mensajes, seguimientos y los tokens que informa `agent-ia` en `uso` (respuestas, lectura de adjuntos y pruebas). `GET /platform/tenants/:id` agrega `metricas`: uso del plan, actividad del mes y doce meses de consumo. Son solo totales, sin nombres, teléfonos ni mensajes.
+`consumo_mensual` suma mensajes, seguimientos y los tokens que informa `agent-ia` en `uso` (respuestas, lectura de adjuntos y pruebas). `GET /platform/tenants/:id` agrega `metricas`: uso del plan, consultas del mes, contratos vigentes y último ingreso. Son solo totales, sin nombres, teléfonos ni mensajes.
 
 `tenants.martina_habilitada` se cambia únicamente desde la plataforma. Deshabilitarla corta las credenciales de `agent-ia` para esa inmobiliaria y cancela los seguimientos. Las consultas siguen entrando.
 

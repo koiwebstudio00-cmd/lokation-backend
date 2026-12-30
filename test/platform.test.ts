@@ -21,12 +21,12 @@ describe.runIf(DB_AVAILABLE)("Plataforma: permisos, operadores y seguridad", () 
   it("restringe rutas y tablas de seguridad a operadores/auth; dos tenants aislados", async () => {
     for (const tenant of [a, b]) {
       const user = await login(tenant.admin.email);
-      for (const path of ["stats", "operators", "security", `tenants/${a.tenant.id}`]) expect((await user.agent.get(`/v1/platform/${path}`)).status).toBe(403);
+      for (const path of ["estadisticas?desde=2026-12&hasta=2026-12", "precios-ia", "operators", "security", `tenants/${a.tenant.id}`]) expect((await user.agent.get(`/v1/platform/${path}`)).status).toBe(403);
       expect((await user.agent.post("/v1/platform/operators").set("x-csrf-token", user.csrf).send({ nombre: "Intruso", email: "intruso@test.test", password })).status).toBe(403);
       const data = await runWithContext({ rol: "admin", tenantId: tenant.tenant.id, userId: tenant.admin.id }, async tx => ({ security: await tx.userSecurity.findMany(), keys: await tx.passkey.findMany(), audit: await tx.platformAudit.findMany() }));
       expect(data).toEqual({ security: [], keys: [], audit: [] });
     }
-    expect((await request(app).get("/v1/platform/stats")).status).toBe(401);
+    expect((await request(app).get("/v1/platform/operators")).status).toBe(401);
     expect((await session.agent.post("/v1/platform/operators").send({ nombre: "Sin csrf", email: "csrf@test.test", password })).status).toBe(403);
   });
   it("crea, edita, suspende y elimina operadores revocando sesiones sin exponer credenciales", async () => {
@@ -35,17 +35,16 @@ describe.runIf(DB_AVAILABLE)("Plataforma: permisos, operadores y seguridad", () 
     const id = created.body.user.id; const operator = await login("operador@test.test", password);
     expect(operator.res.status).toBe(200);
     expect((await session.agent.patch(`/v1/platform/operators/${id}`).set("x-csrf-token", session.csrf).send({ nombre: "Operador editado", estado: "inactivo" })).status).toBe(200);
-    expect((await operator.agent.get("/v1/platform/stats")).status).toBe(401);
+    expect((await operator.agent.get("/v1/platform/operators")).status).toBe(401);
     await session.agent.patch(`/v1/platform/operators/${id}`).set("x-csrf-token", session.csrf).send({ estado: "activo" });
-    expect((await operator.agent.get("/v1/platform/stats")).status).toBe(401);
+    expect((await operator.agent.get("/v1/platform/operators")).status).toBe(401);
     expect((await session.agent.delete(`/v1/platform/operators/${id}`).set("x-csrf-token", session.csrf)).status).toBe(200);
     expect((await login("operador@test.test", password)).res.status).toBe(401);
     expect((await session.agent.get("/v1/platform/operators")).body.data).not.toContainEqual(expect.objectContaining({ id }));
     expect((await session.agent.delete(`/v1/platform/operators/${owner.id}`).set("x-csrf-token", session.csrf)).status).toBe(409);
     expect((await session.agent.patch(`/v1/platform/operators/${a.admin.id}`).set("x-csrf-token", session.csrf).send({ estado: "inactivo" })).status).toBe(404);
   });
-  it("sirve estadísticas y detalles reales sin mensajes privados", async () => {
-    const stats = await session.agent.get("/v1/platform/stats"); expect(stats.status).toBe(200); expect(stats.body.totals.tenants).toBe(2); expect(stats.body.totals.users).toBe(4);
+  it("el detalle de una inmobiliaria no trae credenciales", async () => {
     const detail = await session.agent.get(`/v1/platform/tenants/${a.tenant.id}`); expect(detail.status).toBe(200); expect(detail.body.tenant.users).toHaveLength(2);
     expect(JSON.stringify(detail.body)).not.toMatch(/passwordHash|tokenHash|recoveryHashes/);
   });
@@ -57,7 +56,7 @@ describe.runIf(DB_AVAILABLE)("Plataforma: permisos, operadores y seguridad", () 
     const enabled = await session.agent.post("/v1/platform/security/2fa/enable").set("x-csrf-token", session.csrf).send({ code: totp.generate() }); expect(enabled.status).toBe(200); expect(enabled.body.recoveryCodes).toHaveLength(10);
     const hidden = await runWithContext({ rol: "admin", tenantId: a.tenant.id, userId: a.admin.id }, tx => tx.userSecurity.findMany());
     expect(hidden).toEqual([]);
-    expect((await session.agent.get("/v1/platform/stats")).status).toBe(401);
+    expect((await session.agent.get("/v1/platform/operators")).status).toBe(401);
     expect((await login(owner.email)).res.status).toBe(401);
     expect((await login(owner.email, TEST_PASSWORD, totp.generate())).res.status).toBe(401);
     const [first, second] = await Promise.all([login(owner.email, TEST_PASSWORD, enabled.body.recoveryCodes[0]), login(owner.email, TEST_PASSWORD, enabled.body.recoveryCodes[0])]);

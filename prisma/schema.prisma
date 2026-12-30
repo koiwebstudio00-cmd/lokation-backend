@@ -645,6 +645,18 @@ model AjustesPlataforma {
   @@map("ajustes_plataforma")
 }
 
+/// En USD por millón de tokens, desde el primer día de ese mes. `unidad`, por archivo sin tokens.
+model PrecioIA {
+  modelo  String
+  desde   DateTime @db.Date
+  entrada Decimal  @default(0) @db.Decimal(12, 4)
+  salida  Decimal  @default(0) @db.Decimal(12, 4)
+  unidad  Decimal  @default(0) @db.Decimal(12, 6)
+
+  @@id([modelo, desde])
+  @@map("precios_ia")
+}
+
 /// Cómo terminó cada mes cada inmobiliaria. La escribe `guardar_fotos()`.
 model FotoMensual {
   tenantId    String   @map("tenant_id") @db.Uuid

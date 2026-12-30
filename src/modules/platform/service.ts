@@ -4,7 +4,7 @@ import { espacioUsadoMb } from "../../lib/espacio.js";
 import { hashPassword } from "../../lib/passwords.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { suscripcionDe } from "../suscripcion/service.js";
-import { clienteSelect, conNombres } from "./clientes.js";
+import { clienteSelect } from "./clientes.js";
 import { audit, cambios, revoke } from "./security.js";
 const safe = { id: true, nombre: true, email: true, estado: true, createdAt: true } as const;
 export async function listOperators(auth: AccessClaims) {
@@ -58,24 +58,5 @@ export async function tenantDetail(auth: AccessClaims, id: string) {
     ]);
     return { ...tenant, users: tenant.users.map((u) => { const s = sesiones.find((x) => x.id === u.id); return { ...u, ultimo_ingreso: s?.ultimo ?? null, sesiones: s?.abiertas ?? 0 }; }),
       metricas: { ...metricas, uso: { ...metricas.uso, espacio_mb } }, suscripcion: await suscripcionDe(tx, tenant) };
-  });
-}
-export async function statistics(auth: AccessClaims) {
-  return runWithContext(auth, async (tx) => {
-    const [tenants, users, properties, leads, conversations, propertyStates, leadStates, activity, growth, consumo] = await Promise.all([
-      tx.tenant.findMany({ select: { id: true, nombre: true, slug: true, estado: true, sitePublished: true, createdAt: true,
-        _count: { select: { users: true, properties: true, leads: true, conversations: true } } }, orderBy: { createdAt: "desc" } }),
-      tx.user.count({ where: { rol: { not: "super_admin" }, deletedAt: null } }),
-      tx.property.count(), tx.lead.count(), tx.conversation.count(),
-      tx.property.groupBy({ by: ["estado"], _count: true }), tx.lead.groupBy({ by: ["estado"], _count: true }),
-      tx.platformAudit.findMany({ orderBy: { createdAt: "desc" }, take: 20 }),
-      tx.$queryRaw<{ month: string; tenants: number }[]>`SELECT to_char(date_trunc('month', created_at AT TIME ZONE 'America/Argentina/Tucuman'), 'YYYY-MM') AS month, count(*)::int AS tenants FROM tenants WHERE created_at >= date_trunc('month', now()) - interval '11 months' GROUP BY 1 ORDER BY 1`,
-      tx.$queryRaw<{ id: string; mensajes: number; tokens: number }[]>`SELECT tenant_id AS id, coalesce(sum(cantidad) FILTER (WHERE concepto='mensaje'),0)::int AS mensajes,
-        sum(tokens_entrada+tokens_salida)::float8 AS tokens FROM consumo_mensual WHERE mes=mes_de(now()) GROUP BY 1`
-    ]);
-    return { totals: { tenants: tenants.length, active: tenants.filter(t => t.estado === "activo").length,
-      published: tenants.filter(t => t.estado === "activo" && t.sitePublished).length, users, properties, leads, conversations,
-      mensajes_mes: consumo.reduce((s, c) => s + c.mensajes, 0), tokens_mes: consumo.reduce((s, c) => s + c.tokens, 0) },
-      tenants: tenants.map(t => ({ ...t, mensajes_mes: consumo.find(c => c.id === t.id)?.mensajes ?? 0 })), propertyStates, leadStates, activity: await conNombres(tx, activity), growth, generatedAt: new Date().toISOString() };
   });
 }

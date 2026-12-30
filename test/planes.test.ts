@@ -185,16 +185,13 @@ describe.runIf(DB_AVAILABLE)("Planes, límites y consumo", () => {
       for (const invalido of [null, {}, { uso: "x" }, { uso: [{ modelo: "", entrada: -1, salida: 0 }] }]) await registrarConsumoIA(a.tenant.id, "prueba", invalido);
       const { body } = await plataforma.get("/platform/tenants/" + a.tenant.id).expect(200);
       expect(body.tenant.metricas.uso).toEqual({ propiedades: 0, usuarios: 2, canales: 1, mensajes_ia: 3, seguimientos: 0, contratos_ia: 0, espacio_mb: 0 });
-      const mes = body.tenant.metricas.meses[0].mes;
-      expect(body.tenant.metricas.meses).toEqual([
-        { mes, concepto: "mensaje", modelo: "", cantidad: 3, tokens_entrada: 0, tokens_salida: 0 },
-        { mes, concepto: "prueba", modelo: "gpt-prueba", cantidad: 1, tokens_entrada: 10, tokens_salida: 5 },
-        { mes, concepto: "respuesta", modelo: "gpt-prueba", cantidad: 1, tokens_entrada: 1200, tokens_salida: 80 }
-      ]);
+      const mes = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 7), datos = async (id: string) => Object.fromEntries((await plataforma.get(`/platform/estadisticas?desde=${mes}&hasta=${mes}&inmobiliaria=${id}`).expect(200)).body.serie
+        .filter((f: { tema: string }) => /^(mensajes|ia_)/.test(f.tema)).map((f: { tema: string; clave: string; valor: number }) => [f.tema + " " + f.clave, f.valor]));
+      expect(await datos(a.tenant.id)).toEqual({ "mensajes ": 3, "ia_cantidad prueba|gpt-prueba": 1, "ia_entrada prueba|gpt-prueba": 10, "ia_salida prueba|gpt-prueba": 5, "ia_cantidad respuesta|gpt-prueba": 1, "ia_entrada respuesta|gpt-prueba": 1200, "ia_salida respuesta|gpt-prueba": 80 });
+      expect(await datos(b.tenant.id)).toEqual({ "mensajes ": 7 });
       expect(JSON.stringify(body)).not.toMatch(/privado/);
       const lista = (await plataforma.get("/tenants").expect(200)).body.data as { slug: string; mensajes_mes: number }[];
       expect(Object.fromEntries(lista.map(t => [t.slug, t.mensajes_mes]))).toEqual({ "plan-a": 3, "plan-b": 7 });
-      expect((await plataforma.get("/platform/stats").expect(200)).body.totals).toMatchObject({ mensajes_mes: 10, tokens_mes: 1295 });
       const ctx = { rol: "admin" as const, tenantId: a.tenant.id, userId: a.admin.id };
       expect(await runWithContext(ctx, tx => tx.consumoMensual.count({ where: { tenantId: b.tenant.id } }))).toBe(0);
       expect(await runWithContext(ctx, tx => tx.$queryRaw`SELECT plataforma_metricas(${b.tenant.id}::uuid) AS m`)).toEqual([{ m: null }]);
