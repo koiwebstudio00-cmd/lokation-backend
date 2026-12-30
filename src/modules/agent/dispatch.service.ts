@@ -21,6 +21,7 @@ export interface DispatchInput {
   content: string;
   handoffId?: string;
   oportunidadId?: string;
+  avisoLimite?: boolean;
 }
 
 type SendMessage = (input: {
@@ -96,19 +97,28 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
     const existing = await tx.outboundMessageAttempt.findUnique({
       where: { tenantId_operationKey: { tenantId: input.tenantId, operationKey: input.operationKey } }
     });
-    if (existing) return { attempt: existing, created: false };
-    if (!await target(tx, input)) return null;
-    return outbound.prepareAttempt(tx, {
+    if (!existing && !await target(tx, input)) return null;
+    // La plantilla de una novedad puede diferir de la oferta de texto. El
+    // intento debe conservar lo que verá el destinatario para conciliarlo.
+    const novedad = input.oportunidadId ? await validarNovedad(tx, input.tenantId, input.conversationId, input.oportunidadId, input.content) : {};
+    if (!novedad) return null;
+    const content = novedad.texto ?? input.content;
+    const preparado = existing ? { attempt: existing, created: false } : await outbound.prepareAttempt(tx, {
       tenantId: input.tenantId,
       conversationId: input.conversationId,
       operationKey: input.operationKey,
-      content: input.content,
+      content,
       handoffId: input.handoffId
-    });
+    }, { clase: input.avisoLimite ? "aviso" : input.oportunidadId ? "seguimiento" : "mensaje", plantillaId: novedad.id });
+    return { ...preparado, content, plantillaId: novedad.id };
+  }).catch((error: unknown) => {
+    if (error instanceof outbound.SinCupo) return "agotado" as const;
+    throw error;
   });
+  if (prepared === "agotado") return { status: "cancelled" as const, sinCupo: true };
   if (!prepared) return { status: "cancelled" as const };
   const { attempt, created } = prepared;
-  if (attempt.conversationId !== input.conversationId || attempt.content !== input.content ||
+  if (attempt.conversationId !== input.conversationId || attempt.content !== prepared.content ||
     attempt.handoffId !== (input.handoffId ?? null)) {
     throw new ApiError("CONFLICT", "La clave de envío ya fue usada con otro mensaje.");
   }
@@ -126,7 +136,8 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
       await tx.$queryRaw`select id from conversations where id = ${input.conversationId}::uuid for update`;
       const current = await target(tx, input);
       const novedad = input.oportunidadId ? await validarNovedad(tx, input.tenantId, input.conversationId, input.oportunidadId, input.content) : {};
-      if (!current || !novedad || !managedLinksValid(input.content,current.sitePublished?propiedades:[],current.siteSlug)) {
+      if (!current || !novedad || novedad.id !== prepared.plantillaId || (novedad.texto ?? input.content) !== attempt.content ||
+          !managedLinksValid(input.content,current.sitePublished?propiedades:[],current.siteSlug)) {
         await outbound.markCancelled(tx, attempt.id);
         return { status: "cancelled" as const };
       }
@@ -163,7 +174,7 @@ export async function dispatchAgentMessage(input: DispatchInput, send: SendMessa
       return { status: "sent" as const, providerMessageId: messageId };
     }, { maxWait: 5000, timeout: 30000 });
   } catch (error) {
-    await runWithContext(ctx, (tx) => outbound.markUncertain(tx, attempt.id));
+    await runWithContext(ctx, (tx) => outbound.resolverFallo(tx, attempt.id, error));
     throw error;
   }
 }

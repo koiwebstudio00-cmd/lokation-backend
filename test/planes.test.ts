@@ -158,12 +158,25 @@ describe.runIf(DB_AVAILABLE)("Planes, límites y consumo", () => {
       expect(await cupoRestante(a.tenant.id, "mensajes_ia")).toBe(0);
       expect((await entra("dos!")).estado).toBe("esperando_humano");
       expect(turnos).toBe(1);
+      expect(await cupoRestante(a.tenant.id, "mensajes_ia")).toBe(0);
       expect(enviados).toEqual(["¡Gracias por escribirnos! Una persona del equipo te va a responder por acá."]);
       expect(await db().handoff.findFirst({ select: { motivo: true } })).toEqual({ motivo: "limite_mensual" });
       expect(await cupoRestante(b.tenant.id, "mensajes_ia")).toBe(Infinity);
       await cambiar({ limites: { mensajes_ia: 100 } }).expect(200);
       expect((await entra("tres-")).estado).toBe("bot");
       expect(turnos).toBe(2);
+    });
+
+    it("la excepción de plantillas distingue ausencia, cero y sin límite", async () => {
+      for (const tope of [0, 50, null]) {
+        await cambiar({ limites: { seguimientos: 1, seguimientos_plantilla: tope } }).expect(200);
+        expect(await cupoRestante(a.tenant.id, "seguimientos_plantilla")).toBe(tope ?? Infinity);
+        expect((await admin.get("/tenants/current/consumo").expect(200)).body.seguimientos_plantilla)
+          .toEqual({ usado: 0, limite: tope });
+      }
+      await mensajes(1, { oportunidad_id: randomUUID() });
+      expect(await cupoRestante(a.tenant.id,"seguimientos")).toBe(0);
+      expect(await cupoRestante(a.tenant.id,"seguimientos_plantilla")).toBe(Infinity);
     });
 
     it("los seguimientos tienen su propio cupo", async () => {

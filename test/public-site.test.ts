@@ -65,6 +65,7 @@ describe.runIf(DB_AVAILABLE)("Alta y sitio público por inmobiliaria", () => {
       .set("x-csrf-token", login.body.csrf_token).send({});
     expect(renewed.status).toBe(200);
     expect(renewed.body.dev_url).not.toBe(created.body.dev_invitation_url);
+    expect(await adminDb().correoSaliente.count({ where: { tenantId: created.body.tenant.id, tipo: "invitacion" } })).toBe(0);
     expect(await adminDb().invitation.count({ where: { tenantId: created.body.tenant.id } })).toBe(1);
     const oldToken = new URL(created.body.dev_invitation_url).searchParams.get("token");
     const newToken = new URL(renewed.body.dev_url).searchParams.get("token");

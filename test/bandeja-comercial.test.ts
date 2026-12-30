@@ -318,7 +318,7 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
     const cuenta=(await db().conversation.findUniqueOrThrow({where:{id:hilo}})).channelAccountId!;
     const plantilla=await db().whatsappTemplate.create({data:{tenantId,channelAccountId:cuenta,name:"propiedad_nueva",language:"es_AR",category:"MARKETING",status:"APPROVED",
       components:[{type:"BODY",text:"Entró {{1}}, que coincide con tu búsqueda. Mirala en {{2}} y contanos."}],variables:["propiedad","enlace"]}});
-    await db().tenant.update({where:{id:tenantId},data:{noveltyTemplateId:plantilla.id}});
+    await db().tenant.update({where:{id:tenantId},data:{noveltyTemplateId:plantilla.id, limites:{seguimientos:1, seguimientos_plantilla:0}}});
     await db().conversation.update({where:{id:hilo},data:{estado:"bot",vendedorId:null}});
     await evento("message.received","alta","AVISARME"); await ingresarPendientes();
     await db().conversation.update({where:{id:hilo},data:{lastLeadMessageAt:new Date(Date.now()-25*3600000)}});
@@ -331,6 +331,10 @@ describe.runIf(DB_AVAILABLE)("Bandeja privada de vendedores", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({template:{elements:[expect.objectContaining({name:"propiedad_nueva"})]}}));
     await db().channelWebhookEvent.updateMany({where:{evento:"message.received"},data:{estado:"procesado"}});
+    const intento = await db().outboundMessageAttempt.findFirstOrThrow({ where: { tenantId, providerMessageId: "template-1" } });
+    expect(intento.content).toMatch(/^Entró Nueva casa,/);
+    expect(await db().martinaReserva.findUnique({ where: { intentoId: intento.id } }))
+      .toMatchObject({ estado: "consumida", concepto: "seguimiento", plantillaId: plantilla.id, paso: null });
     await evento("message.read","template-1");
     await processChannelEventsOnce({bufferMs:0});
     expect(await db().conversationMessage.findFirst({where:{conversationId:hilo,rol:"agente_ia",providerMessageId:"template-1"}})).toMatchObject({estadoEnvio:"leido",tipo:"plantilla",contenido:expect.stringMatching(/^Entró Nueva casa, .*https:\/\/demo\.example\/propiedades\/.* y contanos\.$/)});

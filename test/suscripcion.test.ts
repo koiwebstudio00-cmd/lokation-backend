@@ -53,6 +53,21 @@ describe.runIf(DB_AVAILABLE)("Suscripción y Mi cuenta", () => {
     expect((await cuenta(null, "2027-02-09", "suspendido"))[0]).toBe("baja");
   });
 
+  it("una cuota parcial no cubre el año y la anulación vuelve al vencimiento anterior", async () => {
+    const { body: { plan } } = await plataforma.enviar("post", "/platform/plans", { nombre: "Anual", limites: {}, moneda: "USD", precioAnual: 490 }).expect(201);
+    await plataforma.enviar("patch", "/tenants/" + a.tenant.id, { plan_id: plan.id, ciclo: "anual", prueba_hasta: null }).expect(200);
+    const abonar = (desde: string, hasta: string, importe = 245) => plataforma.enviar("post", pagos(), pago({ desde, hasta, importe }));
+    await abonar("2027-01-01", "2027-12-31").expect(409);
+    await abonar("2027-01-01", "2027-06-30").expect(201);
+    await abonar("2027-01-01", "2027-06-30").expect(409);
+    expect((await admin.get("/cuenta")).body.vence).toBe("2027-06-30");
+    const { body } = await abonar("2027-07-01", "2027-12-31").expect(201);
+    expect((await admin.get("/cuenta")).body.vence).toBe("2027-12-31");
+    await plataforma.enviar("post", pagos()+"/"+body.pago.id+"/anular", { motivo: "Reverso" }).expect(200);
+    expect((await admin.get("/cuenta")).body.vence).toBe("2027-06-30");
+    await abonar("2028-01-01", "2028-12-31", 490).expect(201);
+  });
+
   it("el administrador ve su plan, el vencimiento y sus pagos; la plataforma los carga", async () => {
     const { body: { plan } } = await plataforma.enviar("post", "/platform/plans", { nombre: "Asistente", limites: { propiedades: 34, usuarios: 1 }, moneda: "USD", precioMensual: 49, precioAnual: 490 }).expect(201);
     await plataforma.enviar("patch", "/tenants/" + a.tenant.id, { plan_id: plan.id, limites: { usuarios: 2 }, prueba_hasta: dia(3) }).expect(200);
@@ -264,5 +279,108 @@ describe.runIf(DB_AVAILABLE)("Suscripción y Mi cuenta", () => {
     await guardarFotos("2026-12-31"); await guardarFotos("2027-02-01");
     expect((await db().fotoMensual.findMany({ where: { tenantId: a.tenant.id }, orderBy: { mes: "asc" } })).map((f) => [f.mes.toISOString().slice(0, 10), f.cuenta, f.propiedades, f.usuarios])).toEqual([["2026-12-01", "prueba", 1, 2], ["2027-02-01", "vencida", 1, 2]]);
     expect(await runWithContext({ rol: "admin", tenantId: a.tenant.id, userId: a.admin.id }, (tx) => tx.fotoMensual.count())).toBe(0);
+  });
+  describe("Acuerdo anual", () => {
+    const ruta = () => "/platform/tenants/" + a.tenant.id + "/acuerdos";
+    const calendario = { moneda: "USD", cuotas: [
+      { importe: 245, vencimiento: "2027-01-01" }, { importe: 245, vencimiento: "2027-07-01" }
+    ] };
+    const contratar = (datos = calendario) => plataforma.enviar("post", ruta(), datos);
+    const abono = (acuerdo_id: string, saldo_esperado = 490, importe = 245) => ({
+      acuerdo_id, saldo_esperado, importe, operacion_id: randomUUID(), fecha: dia(0), moneda: "USD", medio: "transferencia"
+    });
+    const ver = async () => (await admin.get("/cuenta").expect(200)).body;
+    beforeEach(async () => {
+      const { body: { plan } } = await plataforma.enviar("post","/platform/plans",
+        { nombre: "Anual", limites: {}, moneda: "USD", precioAnual: 490 }).expect(201);
+      await plataforma.enviar("patch", "/tenants/" + a.tenant.id, { plan_id: plan.id, ciclo: "anual", prueba_hasta: null }).expect(200);
+    });
+
+    it("imputa una vez, liquida las dos cuotas y reabre la primera sin dar cobertura a través del hueco", async () => {
+      const { body: { acuerdo: a1 } } = await contratar().expect(201);
+      expect(a1).toMatchObject({ precio: "490.00", saldo: "490.00", proximo: "2027-01-01", cubierto: null, hasta: "2027-12-31" });
+      await contratar().expect(409);
+      await plataforma.enviar("post", pagos(), pago({ desde: "2027-01-01", hasta: "2027-06-30" })).expect(409);
+      const datos = abono(a1.id);
+      const respuestas = await Promise.all([datos, datos].map(d => plataforma.enviar("post", pagos(), d)));
+      expect(respuestas.map(r => r.status).sort()).toEqual([201,409]);
+      const primero = respuestas.find(r => r.status === 201)!.body.pago;
+      const uno = await ver();
+      expect(uno).toMatchObject({ vence: "2027-06-30", acuerdo: { saldo: "245.00", proximo: "2027-07-01", cubierto: "2027-06-30" } });
+      const ficha = (await plataforma.get("/platform/tenants/" + a.tenant.id).expect(200)).body.tenant;
+      expect(ficha.suscripcion.acuerdo).toEqual(uno.acuerdo);
+      await plataforma.enviar("post", ruta()+"/"+a1.id+"/anular", { motivo: "Con pagos" }).expect(409);
+      await plataforma.enviar("post", pagos(), abono(a1.id,245)).expect(201);
+      expect(await ver()).toMatchObject({ vence: "2027-12-31", acuerdo: { saldo: "0.00", proximo: null } });
+      await plataforma.enviar("post", pagos()+"/"+primero.id+"/anular", { motivo: "Error de registro" }).expect(200);
+      expect(await ver()).toMatchObject({ vence: null, acuerdo: { saldo: "245.00", proximo: "2027-01-01", cubierto: null } });
+      await plataforma.enviar("post", pagos(), { ...datos, saldo_esperado: 245 }).expect(409);
+      await plataforma.enviar("post", pagos(), abono(a1.id,245)).expect(201);
+      expect((await ver()).vence).toBe("2027-12-31");
+      expect(await db().imputacionSuscripcion.count()).toBe(3);
+    });
+
+    it("admite centavos, anticipos y un pago que cancela varias cuotas", async () => {
+      const { body: { acuerdo: ac } } = await contratar().expect(201);
+      await plataforma.enviar("post", pagos(), abono(ac.id,490,100.15)).expect(201);
+      expect(await ver()).toMatchObject({ vence: null, acuerdo: { saldo: "389.85", cuotas: [{ saldo: "144.85" },{ saldo: "245.00" }] } });
+      await plataforma.enviar("post", pagos(), abono(ac.id,389.85,389.86)).expect(400);
+      await plataforma.enviar("post", pagos(), { ...abono(ac.id,389.85), moneda: "ARS" }).expect(400);
+      await plataforma.enviar("post", pagos(), abono(ac.id,389.85,389.85)).expect(201);
+      expect(await db().imputacionSuscripcion.count()).toBe(3);
+      expect(await ver()).toMatchObject({ vence: "2027-12-31", acuerdo: { saldo: "0.00" } });
+    });
+
+    it("valida precio, fechas y período bisiesto, mantiene el acuerdo y permite anularlo sin pagos", async () => {
+      await contratar({ ...calendario, moneda: "ARS" }).expect(409);
+      await contratar({ ...calendario, cuotas: calendario.cuotas.toReversed() }).expect(400);
+      await contratar({ ...calendario, cuotas: calendario.cuotas.map(c => ({ ...c, importe: 244 })) }).expect(400);
+      await plataforma.enviar("put",ruta().replace(/acuerdos$/,"precio"),{ precio: { importe: 400, moneda: "USD", motivo: "Descuento", hasta: null } }).expect(200);
+      const { body: { acuerdo: ac } } = await contratar({ moneda:"USD", cuotas:[
+        { importe:150.33, vencimiento:"2028-02-29" }, { importe:249.67, vencimiento:"2028-07-10" }
+      ] }).expect(201);
+      expect(ac.hasta).toBe("2029-02-28");
+      await plataforma.enviar("patch", "/tenants/"+a.tenant.id, { ciclo:"mensual" }).expect(409);
+      await plataforma.enviar("put",ruta().replace(/acuerdos$/,"precio"),{ precio:null }).expect(200);
+      expect((await ver()).acuerdo.precio).toBe("400.00");
+      await plataforma.enviar("post",ruta()+"/"+ac.id+"/anular",{ motivo:"Fechas corregidas" }).expect(200);
+      expect((await ver()).acuerdo).toBeNull();
+      await plataforma.enviar("patch", "/tenants/"+a.tenant.id, { ciclo:"mensual" }).expect(200);
+      await contratar().expect(409);
+    });
+
+    it("aísla el acuerdo por inmobiliaria, protege a soporte y valida el total también en PostgreSQL", async () => {
+      const { body: { acuerdo: ac } } = await contratar().expect(201);
+      const otro = await sesion(b.admin.email);
+      expect((await otro.get("/cuenta")).body.acuerdo).toBeNull();
+      await plataforma.enviar("post", pagos(b.tenant.id), abono(ac.id)).expect(404);
+      await admin.enviar("post",ruta(),calendario).expect(403);
+      const op = await db().user.findFirstOrThrow({ where: { rol: "super_admin" } });
+      const ayuda = await db().user.create({ data: { nombre:"Soporte", email:"ayuda@test.test", rol:"super_admin", nivel:"soporte", passwordHash:op.passwordHash } });
+      const soporte = await sesion(ayuda.email);
+      await soporte.enviar("post",ruta(),calendario).expect(403);
+      expect((await soporte.get("/platform/tenants/"+a.tenant.id).expect(200)).body.tenant.suscripcion.acuerdo).toBeNull();
+      for (const ctx of [{rol:"admin" as const,tenantId:b.tenant.id,userId:b.admin.id},{rol:"super_admin" as const,userId:ayuda.id}]) {
+        expect(await runWithContext(ctx, tx => tx.cuotaSuscripcion.count())).toBe(0);
+        expect(await runWithContext(ctx, tx => tx.$queryRaw`SELECT * FROM acuerdos_de(${a.tenant.id}::uuid)`)).toEqual([]);
+      }
+      await expect(db().acuerdoSuscripcion.create({data:{ tenantId:b.tenant.id, desde:new Date("2027-01-01"),hasta:new Date("2027-12-31"),precio:12,moneda:"USD" }})).rejects.toThrow();
+    });
+
+    it("avisa una vez por etapa, usa el saldo de la cuota e interrumpe los avisos al cobrar", async () => {
+      const { body: { acuerdo: ac } } = await contratar().expect(201);
+      await plataforma.enviar("post", pagos(), abono(ac.id,490,300)).expect(201);
+      expect(await avisarSuscripciones("2027-06-25")).toBe(0);
+      expect(await avisarSuscripciones("2027-06-26")).toBeGreaterThan(0);
+      expect(await avisarSuscripciones("2027-07-01")).toBe(0);
+      expect((await ultimoAviso(a.admin.email))?.body).toContain("USD 190");
+      expect(await avisarSuscripciones("2027-07-02")).toBeGreaterThan(0);
+      expect(await avisarSuscripciones("2027-07-03")).toBe(0);
+      await plataforma.enviar("post",ruta().replace(/acuerdos$/,"recordatorio")).expect(200);
+      expect((await ultimoAviso(a.admin.email))?.body).toMatch(/cuota 2.*01\/07\/2027.*USD 190/);
+      await plataforma.enviar("post", pagos(), abono(ac.id,190,190)).expect(201);
+      expect(await avisarSuscripciones("2027-07-04")).toBe(0);
+      expect(await db().avisoCuota.count()).toBe(2);
+    });
   });
 });

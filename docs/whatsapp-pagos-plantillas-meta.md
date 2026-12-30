@@ -1,7 +1,7 @@
 # WhatsApp: pagos de Meta, tarifas, plantillas y plan de implementación
 
 **Fecha de referencia:** 2026-08-27  
-**Estado:** la administración y el envío de plantillas están implementados en Cubiko ([api-spec](api-spec.md)). El registro de costos no; el resto es el análisis original  
+**Estado** Cubiko ya permite administrar y enviar plantillas ([api-spec](api-spec.md)). El registro de costos sigue pendiente. El resto del documento conserva el análisis original.\
 **Alcance:** Meta WhatsApp Business Platform vía Zernio, `back-lamelas`,
 `lamelas` y `lamelas-agent`
 

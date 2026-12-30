@@ -5,6 +5,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Prisma } from "@prisma/client";
 import request from "supertest";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { buildApp } from "../src/app.js";
 import { config } from "../src/config.js";
 import { ACCESS_COOKIE } from "../src/lib/cookies.js";
@@ -18,7 +20,9 @@ import { casosCRM, totalesCRM } from "../prisma/demo-inmobiliaria/crm.js";
 import { localOwner } from "../prisma/demo-inmobiliaria/local.js";
 
 const db = localOwner();
-const app = buildApp();
+// Usar un solo servidor local para todas las verificaciones de esta ejecución.
+// Evita reciclar puertos entre las consultas HTTP sucesivas de Supertest.
+const app = createServer(buildApp());
 async function session(userId: string) {
   const user = await db.user.findUniqueOrThrow({where:{id:userId},include:{tenant:true}});
   assert(user.tenant && user.estado === "activo" && !user.deletedAt);
@@ -68,6 +72,8 @@ async function fingerprint(documentos: number, fotos:number) {
 }
 
 try {
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
   const assets = await readAssets();
   const tenant = await db.tenant.findUniqueOrThrow({ where: { id: tenantId } });
   const base = tenant.createdAt;
@@ -362,6 +368,7 @@ try {
   console.log("OK · portadas, contratos, CRM, tareas, PDF, feedback y aislamiento por rol e inmobiliaria.");
   console.log("Huella de filas y archivos: " + await fingerprint(docs.length,allPhotos.length));
 } finally {
+  await app[Symbol.asyncDispose]();
   await getPrisma().$disconnect();
   await db.$disconnect();
 }

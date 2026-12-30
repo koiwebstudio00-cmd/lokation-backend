@@ -25,7 +25,7 @@ export async function notifyAdjustments(day = rentalDay()) {
   const hasta = sumarMeses(new Date(`${day.slice(0, 7)}-01T00:00:00Z`), 1);
   return runWithContext({ rol: "worker" }, async (tx) => {
     const due = await tx.$queryRaw<{ contract_id: string; period: Date; method: string; frequency: number; fixed: Prisma.Decimal | null; rent: Prisma.Decimal }[]>`
-      SELECT * FROM rental_adjustments_due(${hasta}::date)`;
+      SELECT * FROM rental_adjustments_due(${hasta.toISOString().slice(0, 10)}::date)`;
     if (!due.length) return 0;
     const indices = await leerIndices(tx);
     // Con un acuerdo manual no hay índice que esperar: se avisa cuando falta un mes.

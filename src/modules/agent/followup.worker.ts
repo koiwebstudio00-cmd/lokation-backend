@@ -1,3 +1,4 @@
+import { esChatDeAlquiler } from "./pedidos-alquiler.js";
 import { plantillaParaChat } from "../integrations/templates.js";
 import { providerMessageId, type SendResult } from "./dispatch.service.js";
 import { zernioFetch } from "../../lib/zernio.js";
@@ -66,7 +67,7 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
           agentRepo.findTenantFollowupSettings(tx, claimed.tenantId),
           agentRepo.findActiveChannelAccount(tx, claimed.channelAccountId!)
         ]);
-        const activo = settings?.estado === "activo" && settings.agentEnabled && settings.followupEnabled;
+        const activo = settings?.estado === "activo" && settings.agentEnabled && settings.followupEnabled && !await esChatDeAlquiler(tx, claimed.id);
         const insistir = (paso: number) => correspondeInsistir(tx, claimed.tenantId, claimed.leadId, claimed.id, paso);
         const plantilla = activo ? await plantillaParaChat(tx, claimed.tenantId, claimed.id, settings.followupTemplateId) : null;
         const permitido = activo && await insistir(claimed.followupStep);
@@ -116,12 +117,15 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
     // Sin cupo del mes o sin una plantilla utilizable, también se cierra.
     const vencida = claimed.lastLeadMessageAt !== null &&
       now.getTime() - claimed.lastLeadMessageAt.getTime() >= FOLLOWUP_WINDOW_MS;
-    const sinCupo = await cupoRestante(claimed.tenantId, "seguimientos") <= 0;
-    if (sinCupo || (claimed.followupStep === 4 ? !plantilla : vencida)) {
-      const espera = !sinCupo && claimed.followupStep !== 4 && plantilla;
+    const avanzarSinEnviar = async () => {
+      const espera = claimed.followupStep !== 4 && plantilla &&
+        await cupoRestante(claimed.tenantId, "seguimientos_plantilla") > 0;
       await runWithContext(WORKER_CTX, (tx) =>
         followups.moveTo(tx, claimed.id, claimed.followupClaimedAt!, espera ? 4 : 3, espera ? conPlantilla : now)
       );
+    };
+    if (claimed.followupStep === 4 ? !plantilla : vencida) {
+      await avanzarSinEnviar();
       continue;
     }
 
@@ -153,13 +157,13 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
         )
       );
       if (!stillActive) continue;
-      const prepared = await runWithContext(WORKER_CTX, (tx) =>
+      const prepared = await runWithContext({ ...WORKER_CTX, tenantId: claimed.tenantId }, (tx) =>
         outbound.prepareAttempt(tx, {
           tenantId: claimed.tenantId,
           conversationId: claimed.id,
           operationKey,
           content: message
-        })
+        }, { clase: "seguimiento", paso: claimed.followupStep, plantillaId: enviada?.id })
       );
       attemptId = prepared.attempt.id;
       if (!prepared.created) {
@@ -169,7 +173,7 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
               tenantId: claimed.tenantId,
               conversationId: claimed.id,
               claimedAt: claimed.followupClaimedAt!,
-              ...siguiente,
+              ...siguiente, attemptId: prepared.attempt.id,
               content: prepared.attempt.content,
               providerMessageId: prepared.attempt.providerMessageId
             })
@@ -200,16 +204,20 @@ export async function processFollowupsOnce(opts: FollowupProcessOptions = {}) {
           tenantId: claimed.tenantId,
           conversationId: claimed.id,
           claimedAt: claimed.followupClaimedAt!,
-          ...siguiente,
+          ...siguiente, attemptId: prepared.attempt.id,
           content: message,
           providerMessageId: providerMessageId(result)
         })
       );
     } catch (error) {
+      if (error instanceof outbound.SinCupo) {
+        await avanzarSinEnviar();
+        continue;
+      }
       console.error(`[followups] error en conversación ${claimed.id}:`, error);
       await runWithContext(WORKER_CTX, async (tx) => {
         if (attemptId && !sentConfirmed) {
-          await outbound.markUncertain(tx, attemptId);
+          await outbound.resolverFallo(tx, attemptId, error);
           await followups.cancel(tx, claimed.id, claimed.followupClaimedAt!);
         } else {
           await followups.retryLater(

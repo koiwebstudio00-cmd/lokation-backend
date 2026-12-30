@@ -95,7 +95,7 @@ try {
         path:process.env.CRM_CAPTURAS+"/"+valor+"-"+width+".png",animations:"disabled"
       });
     }
-    await admin.getByLabel("Buscar consultas").fill("ausente-"+ejecucion);
+    await admin.getByLabel("Buscar consultas").filter({visible:true}).fill("ausente-"+ejecucion);
     await admin.waitForURL(url=>url.searchParams.get("q")==="ausente-"+ejecucion);
     await admin.getByText(valor==="pipeline" ? "Sin consultas" : "No hay consultas para mostrar",
       {exact:true}).filter({visible:true}).first().waitFor();
@@ -231,26 +231,34 @@ try {
   await admin.goto(ui + "/consultas/" + otro);
   await admin.getByRole("button", { name:"Nueva tarea", exact:true }).filter({visible:true}).click();
   const form = admin.getByRole("dialog", { name:"Nueva tarea" });
-  await form.getByLabel("Tarea de la consulta").selectOption("Coordinar visita");
+  await form.getByLabel("Qué hay que hacer").selectOption("Coordinar visita");
   await form.getByLabel("Responsable").selectOption(equipo.agente.id);
-  await form.getByLabel("Vencimiento").fill("2027-04-02");
+  await form.getByLabel("Para cuándo (opcional)").fill("2027-04-02");
   if (process.env.CRM_CAPTURAS) await form.screenshot({
     path: process.env.CRM_CAPTURAS + "/nueva-tarea.png", animations:"disabled"
   });
   await form.getByRole("button",{name:"Guardar tarea"}).click();
   await form.waitFor({state:"hidden"});
-  await admin.getByRole("link",{name:"Ver tareas de la consulta"}).filter({visible:true}).click();
-  await admin.getByRole("button",{name:"Coordinar visita"}).waitFor();
+  const enlace = admin.getByRole("link", { name: /Coordinar visita/ }).filter({ visible: true });
+  await enlace.waitFor();
   if (process.env.CRM_CAPTURAS) await admin.screenshot({
     path: process.env.CRM_CAPTURAS + "/tareas-de-consulta.png", animations:"disabled"
   });
-  await admin.getByRole("button",{name:"Coordinar visita"}).click();
-  const tarea = admin.getByRole("dialog",{name:"Coordinar visita"});
-  await tarea.getByLabel("Estado").selectOption("completada");
-  await tarea.getByRole("button",{name:"Actualizar"}).click();
-  await tarea.getByText("Estado actualizado.").waitFor();
-  await admin.keyboard.press("Escape");
-  await admin.getByRole("link",{name:"Ver consulta",exact:true}).click();
+  await enlace.click();
+  await admin.waitForURL(url => /^\/tareas\/[^/]+$/.test(url.pathname));
+  const idTarea = new URL(admin.url()).pathname.split("/").at(-1);
+  const tarea = () => db.teamTask.findUniqueOrThrow({ where: { id: idTarea } });
+  assert.equal((await tarea()).assignedToId, equipo.agente.id);
+  await admin.getByRole("button", { name: "Editar", exact: true }).click();
+  const edicion = admin.getByRole("dialog", { name: "Editar tarea" });
+  await edicion.getByLabel("Responsable").selectOption(equipo.admin.id);
+  await edicion.getByRole("button", { name: "Guardar tarea" }).click();
+  await edicion.waitFor({ state: "hidden" });
+  assert.equal((await tarea()).assignedToId, equipo.admin.id);
+  await admin.getByRole("button", { name: "Completar", exact: true }).click();
+  await admin.getByRole("button", { name: "Reabrir", exact: true }).waitFor();
+  assert.equal((await tarea()).status, "completada");
+  await admin.locator(`a[href="/consultas/${otro}"]`).filter({ visible: true }).first().click();
   await admin.waitForURL(ui+"/consultas/"+otro);
   assert.equal((await db.lead.findUniqueOrThrow({where:{id:otro}})).etapa,"para_contactar");
   log("OK alta, navegación y finalización de tarea sin cambiar la etapa.");
@@ -287,16 +295,28 @@ try {
   log("OK vista previa, auditoría, canales de equipo y analíticas.");
 
   await admin.goto(ruta+"&etapa=visita");
+  await admin.getByRole("button",{name:"Pipeline",exact:true,pressed:true}).waitFor();
+  await admin.getByRole("button",{name:"Tabla",exact:true}).click();
+  await admin.waitForURL(url => url.searchParams.get("vista") === "tabla");
   await admin.getByRole("button",{name:"Tabla",exact:true,pressed:true}).waitFor();
-  assert.equal(await admin.getByRole("button",{name:"Pipeline",exact:true}).count(),0);
-  await admin.getByText("Demo 0",{exact:true}).first().waitFor();
+  assert.equal(new URL(admin.url()).searchParams.get("etapa"), "visita");
   await admin.goto(ui+"/consultas/"+otro);
-  await admin.getByRole("complementary",{name:"Datos del lead"}).waitFor();
-  assert.equal(await admin.getByRole("button",{name:"Nueva tarea",exact:true}).count(),0);
-  if(process.env.CRM_CAPTURAS) await admin.screenshot({
-    path:process.env.CRM_CAPTURAS+"/detalle-clasico.png",animations:"disabled"
-  });
-  log("OK reversión a tabla y detalle clásico desde un enlace al tablero.");
+  await admin.getByRole("link",{name:/Coordinar visita/}).filter({visible:true}).waitFor();
+  log("OK cambio de tablero a tabla con filtros y regreso al detalle de la consulta.");
+
+  const solo = await seedTenantWithUsers("solo-" + ejecucion);
+  await db.user.update({ where: { id: solo.agente.id }, data: { deletedAt: new Date() } });
+  const unica = await db.lead.create({ data: { tenantId: solo.tenant.id, canal: "manual",
+    nombre: "Consulta individual", mensaje: "Consulta", assignedTo: solo.admin.id } });
+  const persona = await abrir(solo.admin.email);
+  await persona.goto(ui+"/consultas/"+unica.id);
+  await persona.getByRole("button",{ name: "Nueva tarea", exact: true }).filter({visible:true}).click();
+  const unicaTarea = persona.getByRole("dialog",{ name: "Nueva tarea" });
+  assert.equal(await unicaTarea.getByLabel("Responsable").count(), 0);
+  await unicaTarea.getByRole("button",{ name:"Guardar tarea" }).click();
+  await unicaTarea.waitFor({ state:"hidden" });
+  assert.equal((await db.teamTask.findFirstOrThrow({where:{tenantId:solo.tenant.id}})).assignedToId,solo.admin.id);
+  log("OK tarea con un único administrador activo.");
   await vendedor.goto(ui+"/perfil");
   await vendedor.getByText("Avisos de consultas",{exact:true}).waitFor();
   await vendedor.getByRole("switch",{name:"Nueva consulta por email"}).click();

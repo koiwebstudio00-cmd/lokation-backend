@@ -120,6 +120,7 @@ export async function completeMessage(
     content: string;
     providerMessageId?: string | null;
     plantillaId?: string;
+    attemptId: string;
   }
 ) {
   const advanced = await tx.conversation.updateMany({
@@ -149,6 +150,7 @@ export async function completeMessage(
       aceptadoAt: new Date(),
       meta: {
         automatic_followup: true,
+        outbound_attempt_id: input.attemptId,
         followup_step: input.currentStep,
         ...(input.plantillaId && { plantilla_id: input.plantillaId })
       }

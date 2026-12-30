@@ -423,6 +423,7 @@ model SitePublication {
 }
 
 model Tenant {
+  martinaReservas MartinaReserva[]
   webPrivacy String @default("exacta") @map("web_privacy")
   siteRevisions SiteRevision[]
   sitePublication SitePublication?
@@ -477,6 +478,7 @@ model Tenant {
   cliente               Cliente?
   notasCliente          ClienteNota[]
   pagosSuscripcion      PagoSuscripcion[]
+  acuerdosSuscripcion   AcuerdoSuscripcion[]
   solicitudesDatos      SolicitudDatos[]
   notifications         Notification[]
   users                 User[]
@@ -634,8 +636,81 @@ model PagoSuscripcion {
   externoId  String?   @unique @map("externo_id")
   tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
+  acuerdoId    String? @map("acuerdo_id") @db.Uuid
+  operacionId  String? @map("operacion_id") @db.Uuid
+  acuerdo      AcuerdoSuscripcion? @relation(fields: [tenantId, acuerdoId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction, map: "pago_acuerdo_fk")
+  imputaciones ImputacionSuscripcion[]
+
+  creador  User? @relation("CreadorPagoSuscripcion", fields: [creadoPor], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  anulador User? @relation("AnuladorPagoSuscripcion", fields: [anuladoPor], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([fecha(sort: Desc), createdAt(sort: Desc)], map: "pagos_suscripcion_fecha")
+  @@unique([tenantId, operacionId])
+  @@unique([tenantId, acuerdoId, id])
   @@index([tenantId, hasta(sort: Desc)], map: "pagos_suscripcion_tenant")
   @@map("pagos_suscripcion")
+}
+
+model AcuerdoSuscripcion {
+  id         String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String @map("tenant_id") @db.Uuid
+  desde      DateTime @db.Date
+  hasta      DateTime @db.Date
+  moneda     String
+  precio     Decimal @db.Decimal(12,2)
+  creadoPor  String? @map("creado_por") @db.Uuid
+  creadoAt   DateTime @default(now()) @map("creado_at") @db.Timestamptz(6)
+  anuladoPor String? @map("anulado_por") @db.Uuid
+  anuladoAt  DateTime? @map("anulado_at") @db.Timestamptz(6)
+  motivo     String?
+  tenant     Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  creador    User? @relation("CreadorAcuerdo", fields: [creadoPor], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  anulador   User? @relation("AnuladorAcuerdo", fields: [anuladoPor], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  cuotas     CuotaSuscripcion[]
+  pagos      PagoSuscripcion[]
+
+  @@unique([tenantId,id])
+  @@index([tenantId,hasta(sort: Desc)], map: "acuerdos_periodo")
+  @@map("acuerdos_suscripcion")
+}
+
+model CuotaSuscripcion {
+  tenantId    String @map("tenant_id") @db.Uuid
+  acuerdoId   String @map("acuerdo_id") @db.Uuid
+  numero      Int
+  importe     Decimal @db.Decimal(12,2)
+  vencimiento DateTime @db.Date
+  hasta       DateTime @db.Date
+  acuerdo     AcuerdoSuscripcion @relation(fields: [tenantId,acuerdoId], references: [tenantId,id], onDelete: Cascade, onUpdate: NoAction)
+  imputaciones ImputacionSuscripcion[]
+  avisos      AvisoCuota[]
+
+  @@id([tenantId,acuerdoId,numero])
+  @@map("cuotas_suscripcion")
+}
+
+model ImputacionSuscripcion {
+  tenantId  String @map("tenant_id") @db.Uuid
+  acuerdoId String @map("acuerdo_id") @db.Uuid
+  numero    Int
+  pagoId    String @map("pago_id") @db.Uuid
+  importe   Decimal @db.Decimal(12,2)
+  cuota     CuotaSuscripcion @relation(fields: [tenantId,acuerdoId,numero], references: [tenantId,acuerdoId,numero], onDelete: Cascade, onUpdate: NoAction)
+  pago      PagoSuscripcion @relation(fields: [tenantId,acuerdoId,pagoId], references: [tenantId,acuerdoId,id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId,acuerdoId,pagoId,numero])
+  @@map("imputaciones_suscripcion")
+}
+
+model AvisoCuota {
+  tenantId  String @map("tenant_id") @db.Uuid
+  acuerdoId String @map("acuerdo_id") @db.Uuid
+  numero    Int
+  vencida   Boolean
+  cuota     CuotaSuscripcion @relation(fields: [tenantId,acuerdoId,numero], references: [tenantId,acuerdoId,numero], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId,acuerdoId,numero,vencida])
+  @@map("avisos_cuotas")
 }
 
 /// Una sola fila, de toda la plataforma.
@@ -709,6 +784,10 @@ model ConsumoMensual {
 }
 
 model User {
+  pagosSuscripcionCreados  PagoSuscripcion[] @relation("CreadorPagoSuscripcion")
+  pagosSuscripcionAnulados PagoSuscripcion[] @relation("AnuladorPagoSuscripcion")
+  acuerdosCreados  AcuerdoSuscripcion[] @relation("CreadorAcuerdo")
+  acuerdosAnulados AcuerdoSuscripcion[] @relation("AnuladorAcuerdo")
   edicionesFicha LeadFichaEdicion[]
   reasignacionesCRM LeadReasignacion[] @relation("ReasignacionActor")
   asignacionesPreviasCRM LeadReasignacion[] @relation("ReasignacionAnterior")
@@ -1645,6 +1724,7 @@ model ApiKey {
 // con la sesión del vendedor. RLS en la migración 0012.
 
 model Conversation {
+  martinaReservas MartinaReserva[]
   martinaConfigInicial Json? @map("martina_config_inicial")
   martinaVersionInicial Int? @map("martina_version_inicial")
   permisoNovedades Boolean @default(false) @map("permiso_novedades")
@@ -1823,7 +1903,31 @@ model LeadPropiedadReaccion {
 /// Intención durable de envío externo. Un resultado incierto exige revisión:
 /// Zernio sólo conserva Idempotency-Key durante 24 horas y un 5xx puede haber
 /// llegado a WhatsApp aunque no haya quedado guardado como respuesta exitosa.
+model MartinaReserva {
+  tenantId       String   @map("tenant_id") @db.Uuid
+  operationKey   String   @map("operation_key")
+  conversationId String   @map("conversation_id") @db.Uuid
+  mes            DateTime @db.Date
+  concepto       String
+  huella         Bytes
+  paso           Int?
+  plantillaId    String?  @map("plantilla_id") @db.Uuid
+  intentoId      String?  @unique @map("intento_id") @db.Uuid
+  estado         String
+  creadaAt       DateTime @default(now()) @map("creada_at") @db.Timestamptz(6)
+  resueltaAt     DateTime? @map("resuelta_at") @db.Timestamptz(6)
+
+  tenant       Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  intento      OutboundMessageAttempt? @relation(fields: [intentoId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@id([tenantId, operationKey])
+  @@index([tenantId, mes, concepto, estado], map: "martina_reservas_saldo")
+  @@map("martina_reservas")
+}
+
 model OutboundMessageAttempt {
+  reserva MartinaReserva?
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId          String    @map("tenant_id") @db.Uuid
   conversationId    String    @map("conversation_id") @db.Uuid

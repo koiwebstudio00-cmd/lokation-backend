@@ -1,6 +1,7 @@
 import express, { Router, type Response } from "express";
 import { z } from "zod";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
+import * as cuotas from "./cuotas.js";
 import * as pagos from "./pagos.js";
 import * as suscripcion from "./service.js";
 
@@ -20,13 +21,25 @@ suscripcionRoutes.post("/cuenta/pedido-plan", async (req, res) => {
 suscripcionRoutes.post("/cuenta/datos", async (req, res) => { await suscripcion.pedirDatos(req.auth!); res.status(201).json({ ok: true }); });
 
 const uuid = z.string().uuid(), fecha = z.string().date(), moneda = z.enum(["USD", "ARS"]), medio = z.enum(["transferencia", "efectivo", "tarjeta", "otro"]);
+const importe = z.number().positive().max(9_999_999_999).multipleOf(0.01);
+const calendario = z.object({ moneda, cuotas: z.array(z.object({ vencimiento: fecha, importe }).strict()).min(2).max(12) }).strict();
+suscripcionRoutes.post("/platform/tenants/:id/acuerdos", async (req, res) => {
+  res.status(201).json({ acuerdo: await cuotas.crearAcuerdo(req.auth!, uuid.parse(req.params.id), calendario.parse(req.body)) });
+});
+suscripcionRoutes.post("/platform/tenants/:id/acuerdos/:acuerdo/anular", async (req, res) => {
+  const { motivo } = z.object({ motivo: z.string().trim().min(3).max(300) }).strict().parse(req.body);
+  await cuotas.anularAcuerdo(req.auth!, uuid.parse(req.params.id), uuid.parse(req.params.acuerdo), motivo);
+  res.json({ ok: true });
+});
+const abono = z.object({ acuerdo_id: uuid, operacion_id: uuid, saldo_esperado: importe,
+  fecha, moneda, importe, medio, nota: z.string().trim().max(300).optional() }).strict();
 const pago = z.object({
-  fecha, desde: fecha, hasta: fecha, moneda, importe: z.number().positive().max(9_999_999_999).multipleOf(0.01),
+  fecha, desde: fecha, hasta: fecha, moneda, importe,
   medio, nota: z.string().trim().max(300).optional()
 }).strict().refine((p) => p.hasta >= p.desde, { message: "El período termina antes de empezar.", path: ["hasta"] });
 
 suscripcionRoutes.post("/platform/tenants/:id/pagos", async (req, res) => {
-  res.status(201).json({ pago: await pagos.registrarPago(req.auth!, uuid.parse(req.params.id), pago.parse(req.body)) });
+  res.status(201).json({ pago: await pagos.registrarPago(req.auth!, uuid.parse(req.params.id), z.union([pago, abono]).parse(req.body)) });
 });
 suscripcionRoutes.post("/platform/tenants/:id/pagos/:pago/anular", async (req, res) => {
   const { motivo } = z.object({ motivo: z.string().trim().min(3, "Contá por qué se anula.").max(300) }).strict().parse(req.body);

@@ -34,6 +34,7 @@
     "seed:community": "tsx scripts/seed-community.ts",
     "seed:clients": "tsx scripts/seed-clients.ts",
     "martina:conciliar": "tsx scripts/conciliar-martina.ts",
+    "test:subdominios:e2e": "node --import tsx scripts/prueba-subdominios.mjs",
     "test:web:e2e": "node --import tsx scripts/prueba-web.mjs",
     "test:pipeline:e2e": "node --import tsx scripts/prueba-pipeline.mjs",
     "test:bandeja:e2e": "node --import tsx scripts/prueba-bandeja.mjs"

@@ -6,6 +6,7 @@ import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { audit, cambios } from "../platform/security.js";
 import { rentalDay } from "../rentals/billing.worker.js";
+import { acuerdoDe, bloquearCuenta } from "../suscripcion/cuotas.js";
 import { resumenDeCuentas } from "../suscripcion/service.js";
 import { RESERVADOS } from "../public-site/direccion.js";
 import { snapshotLegacy, legacySite } from "../public-site/versions.js";
@@ -73,12 +74,21 @@ export async function currentTenant(auth: AccessClaims) {
 
 /** Mensajes y seguimientos de Martina de este mes. `limite: null` es sin límite. */
 export async function consumoDelMes(auth: AccessClaims) {
-  const [fila] = await runWithContext(ctxOf(auth), (tx) => tx.$queryRaw<{ mensajes: number; seguimientos: number; tope_mensajes: number | null; tope_seguimientos: number | null }[]>`
-    SELECT coalesce(sum(cantidad) FILTER (WHERE concepto='mensaje'),0)::int AS mensajes,
+  const [fila] = await runWithContext(ctxOf(auth), (tx) => tx.$queryRaw<{
+    mensajes: number; seguimientos: number; plantillas: number; separado: boolean;
+    tope_mensajes: number | null; tope_seguimientos: number | null; tope_plantillas: number | null;
+  }[]>`SELECT coalesce(sum(cantidad) FILTER (WHERE concepto='mensaje'),0)::int AS mensajes,
       coalesce(sum(cantidad) FILTER (WHERE concepto='seguimiento'),0)::int AS seguimientos,
-      limite_propio('mensajes_ia') AS tope_mensajes, limite_propio('seguimientos') AS tope_seguimientos
-    FROM consumo_mensual WHERE tenant_id=${auth.tenantId}::uuid AND mes=mes_de(now())`);
-  return { mensajes_ia: { usado: fila!.mensajes, limite: fila!.tope_mensajes }, seguimientos: { usado: fila!.seguimientos, limite: fila!.tope_seguimientos } };
+      coalesce(sum(cantidad) FILTER (WHERE concepto='seguimiento_plantilla'),0)::int AS plantillas,
+      limite_propio('mensajes_ia') AS tope_mensajes, limite_propio('seguimientos') AS tope_seguimientos,
+      clave_seguimiento_plantilla()='seguimientos_plantilla' AS separado,
+      limite_propio('seguimientos_plantilla') AS tope_plantillas
+    FROM consumo_mensual WHERE tenant_id=ctx_tenant_id() AND mes=mes_de(now())`);
+  return {
+    mensajes_ia: { usado: fila!.mensajes, limite: fila!.tope_mensajes },
+    seguimientos: { usado: fila!.seguimientos, limite: fila!.tope_seguimientos },
+    ...(fila!.separado && { seguimientos_plantilla: { usado: fila!.plantillas, limite: fila!.tope_plantillas } })
+  };
 }
 
 export async function updateCurrentTenant(
@@ -165,6 +175,12 @@ export async function updateTenantPlan(
   data: { planId?: string | null; desde?: string; limites?: Limites; funciones?: Funciones; ciclo?: string; pruebaHasta?: string | null }
 ) {
   return runWithContext(ctxOf(auth), async (tx) => {
+    if (data.ciclo !== undefined || data.pruebaHasta !== undefined) {
+      await bloquearCuenta(tx, id);
+      const acuerdo = await acuerdoDe(tx,id);
+      if (acuerdo?.proximo && (data.ciclo === "mensual" || (data.pruebaHasta && data.pruebaHasta >= acuerdo.desde)))
+        throw new ApiError("CONFLICT", "Resolvé el acuerdo anual antes de cambiar el ciclo o superponer una prueba.");
+    }
     const incluir = { plan: { select: { nombre: true } }, planSiguiente: { select: { nombre: true } } };
     const actual = await tx.tenant.findUnique({ where: { id }, include: incluir });
     if (!actual) throw new ApiError("NOT_FOUND", "La inmobiliaria no existe.");

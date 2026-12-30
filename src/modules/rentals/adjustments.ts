@@ -31,7 +31,7 @@ export async function aplicarAjuste(tx: Tx, auth: AccessClaims, id: string, body
   const contract = await tx.rentalContract.findUniqueOrThrow({ where: { id } });
   if (contract.status !== "vigente") throw new ApiError("CONFLICT", "Sólo se ajusta un contrato vigente.");
   const desde = primero(body.effective_period), hoy = rentalDay(), mes = primero(hoy.slice(0, 7));
-  const [{ next }] = await tx.$queryRaw<[{ next: Date | null }]>`SELECT rental_next_adjustment(${id}::uuid, greatest(${desde}::date, ${mes}::date)) AS next`;
+  const [{ next }] = await tx.$queryRaw<[{ next: Date | null }]>`SELECT rental_next_adjustment(${id}::uuid, greatest(${desde.toISOString().slice(0, 10)}::date, ${mes.toISOString().slice(0, 10)}::date)) AS next`;
   // Un mes pasado solo se acepta si es el ajuste que quedó sin confirmar.
   if (desde < mes && next?.getTime() !== desde.getTime()) throw new ApiError("CONFLICT", "Elegí el mes actual o uno posterior.");
   if (desde > contract.endDate || sumarMeses(desde, 1) <= contract.startDate) throw new ApiError("VALIDATION_ERROR", "El período queda fuera del contrato.");
@@ -48,7 +48,7 @@ export async function aplicarAjuste(tx: Tx, auth: AccessClaims, id: string, body
     summary: `Actualizó el alquiler desde ${etiqueta(desde)}`, reason: body.reason });
   const adjustment = await tx.rentalAdjustment.create({ data: { tenantId: auth.tenantId!, contractId: id, createdById: auth.userId,
     effectivePeriod: desde, amount: body.amount, reason: body.reason } });
-  if (emitidos.length) await tx.$queryRaw`SELECT rental_reprice(${id}::uuid, ${desde}::date)`;
+  if (emitidos.length) await tx.$queryRaw`SELECT rental_reprice(${id}::uuid, ${desde.toISOString().slice(0, 10)}::date)`;
   const [{ issued }] = await tx.$queryRaw<[{ issued: number }]>`SELECT rental_contract_charges(${id}::uuid, ${hoy}::date) AS issued`;
   return { adjustment, issued, repriced: emitidos.length };
 }
@@ -65,11 +65,11 @@ export async function ajustesPendientes(tx: Tx, contractId?: string) {
       r.adjustment_method AS method, r.frequency_months AS frequency, r.fixed_percent AS fixed,
       coalesce(a.amount, c.monthly_rent) AS rent, coalesce(a.effective_period, c.start_date) AS since
     FROM rental_contracts c JOIN properties p ON p.id = c.property_id LEFT JOIN rental_people t ON t.id = c.tenant_person_id
-    CROSS JOIN LATERAL (SELECT rental_next_adjustment(c.id, ${hasta}::date) AS period) x
-    JOIN LATERAL (SELECT * FROM rental_terms WHERE contract_id = c.id AND effective_period <= ${hasta}::date
+    CROSS JOIN LATERAL (SELECT rental_next_adjustment(c.id, ${hasta.toISOString().slice(0, 10)}::date) AS period) x
+    JOIN LATERAL (SELECT * FROM rental_terms WHERE contract_id = c.id AND effective_period <= ${hasta.toISOString().slice(0, 10)}::date
       ORDER BY effective_period DESC, created_at DESC, id DESC LIMIT 1) r ON true
     LEFT JOIN LATERAL (SELECT amount, effective_period FROM rental_adjustments WHERE contract_id = c.id ORDER BY effective_period DESC LIMIT 1) a ON true
-    WHERE c.status = 'vigente' AND c.deleted_at IS NULL AND x.period <= ${hasta}::date
+    WHERE c.status = 'vigente' AND c.deleted_at IS NULL AND x.period <= ${hasta.toISOString().slice(0, 10)}::date
       AND (${contractId ?? null}::uuid IS NULL OR c.id = ${contractId ?? null}::uuid)
     ORDER BY x.period, p.titulo, c.id LIMIT 300`;
   if (!filas.length) return [];

@@ -262,17 +262,16 @@ export async function createInvitation(
       expiresAt: addDays(INVITATION_TTL_DAYS)
     }
   });
+  // El enlace local sustituye al envío. Registrar un supuesto rechazo desde
+  // otra conexión fallaría porque la cuenta recién creada aún no es visible.
+  if (config.NODE_ENV !== "production" && !mailConfigured()) {
+    return { ...inv, devInvitationUrl: `${config.FRONT_URL}/aceptar-invitacion?token=${token}` };
+  }
   const delivered = await enviarCorreo(invitationEmail(data.email, token, tenantNombre), { tipo: "invitacion", tenantId: data.tenantId }, tx);
   if (mailConfigured() && !delivered) {
     throw new ApiError("INTERNAL", "No pudimos enviar la invitación. Probá de nuevo.");
   }
-  return {
-    ...inv,
-    // En desarrollo sin SMTP, el operador necesita entregar el enlace de alta.
-    devInvitationUrl: config.NODE_ENV !== "production" && !mailConfigured()
-      ? `${config.FRONT_URL}/aceptar-invitacion?token=${token}`
-      : undefined
-  };
+  return { ...inv, devInvitationUrl: undefined };
 }
 
 export async function me(ctx: AccessClaims): Promise<SafeUser & { funciones: string[]; nivel?: string; falta2fa?: boolean; soporte?: boolean }> {

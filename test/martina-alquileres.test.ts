@@ -66,6 +66,23 @@ describe.runIf(DB_AVAILABLE)("Martina anota pedidos de alquileres", () => {
     admin = await sesion(a.admin.email);
   });
 
+  it("distingue trabajos del mismo tipo y conserva su identidad al reintentar", async () => {
+    await contrato(admin, "Belgrano", "3815551234", "3810000002");
+    const hilo = await chat(a.tenant.id, "5493815551234", "Arreglar techo y cambiar cerradura");
+    const entrada = await db().conversationMessage.findFirstOrThrow({ where: { conversationId: hilo.id, rol: "lead" } });
+    await db().conversationMessage.update({ where: { id: entrada.id }, data: { turnoCrm: turno("a") } });
+    const anotar = (fragmento: string, titulo = fragmento) => registrarPedido(a.tenant.id, hilo.id,
+      reclamo({ tipo: "reparacion", titulo, detalle: fragmento, origen: { mensaje_id: entrada.providerMessageId!, fragmento } }));
+    await Promise.all([anotar("Arreglar techo"), anotar("cambiar cerradura"), anotar("Arreglar techo", "Otro título")]);
+    await expect(anotar("pedido inventado")).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(await db().teamTask.count()).toBe(2);
+    expect(await solicitudes()).toHaveLength(2);
+    for (let i = 0; i < 11; i++) await registrarPedido(a.tenant.id, hilo.id, reclamo({ detalle: "Otro " + i }));
+    await anotar("cambiar cerradura");
+    await anotar("Arreglar techo");
+    expect(await db().teamTask.count()).toBe(13);
+  });
+
   it("compara teléfonos argentinos escritos de distintas formas", async () => {
     const formas = ["5493815551234", "+54 9 381 555-1234", "0381 15 555-1234", "381 555 1234", "00543815551234", "543815551234"];
     for (const valor of formas) {

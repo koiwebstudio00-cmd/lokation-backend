@@ -1,4 +1,5 @@
 // Pedidos de inquilinos y propietarios que llegan por el chat de Martina.
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
@@ -9,6 +10,10 @@ type Tipo = (typeof TIPOS)[number];
 
 export const pedidoSchema = z.object({
   turn_id: z.string().regex(/^[0-9a-f]{64}$/),
+  origen: z.object({
+    mensaje_id: z.string().min(1).max(512),
+    fragmento: z.string().trim().min(1).max(10000)
+  }).strict().optional(),
   tipo: z.enum(TIPOS),
   titulo: z.string().trim().min(3).max(100),
   detalle: z.string().trim().min(3).max(2000),
@@ -51,6 +56,11 @@ export async function contextoAlquileres(tx: Tx, chat: string) {
   return { contactos, pedidos: pedidos.map(({ tipo, titulo, estado, fecha }) => ({ tipo, titulo, estado, fecha })) };
 }
 
+/** Solo el identificador del turno, nunca el historial completo, habilita un replay de confirmación. */
+export async function pedidoDelTurno(tx: Tx, chat: string, turno: string) {
+  return (await pedidosDelChat(tx, chat)).some(p => p.operacion.startsWith("pedido:v2:" + turno + ":"));
+}
+
 export async function esChatDeAlquiler(tx: Tx, chat: string) {
   const [fila] = await tx.$queryRaw<{ alquiler: boolean }[]>`SELECT martina_chat_de_alquiler(${chat}::uuid) AS alquiler`;
   return fila!.alquiler;
@@ -58,17 +68,34 @@ export async function esChatDeAlquiler(tx: Tx, chat: string) {
 
 /**
  * Anota el pedido como tarea y, si se reconoce el contrato, también como
- * solicitud de Alquileres. Un reintento del turno no lo duplica: hay a lo sumo
- * uno por tipo en cada turno.
+ * solicitud de Alquileres. La identidad es el tramo del mensaje original,
+ * independiente del título que genere el modelo o del orden de llamadas.
  */
 export async function registrarPedido(tenantId: string, chat: string, p: Pedido) {
   return runWithContext({ rol: "agent", tenantId }, async tx => {
     if (!(await followups.lock(tx, chat))) throw new ApiError("NOT_FOUND", "El recurso no existe.");
     const conv = await tx.conversation.findUniqueOrThrow({ where: { id: chat },
       select: { canal: true, canalRef: true, estado: true, tenant: { select: { agentEnabled: true } } } });
-    const clave = `pedido:${p.turn_id}:${p.tipo}`;
+    const anterior = ["pedido", p.turn_id, p.tipo].join(":");
+    // Compatibilidad con el contrato anterior, que no indicaba el origen.
+    let identidad = ["detalle", p.tipo, p.detalle.normalize("NFC").toLowerCase().replace(/\s+/g, " ")];
+    if (p.origen) {
+      const entrada = await tx.conversationMessage.findFirst({
+        where: { tenantId, conversationId: chat, rol: "lead", providerMessageId: p.origen.mensaje_id,
+          OR: [{ turnoCrm: p.turn_id }, { meta: { path: ["turn_id"], equals: p.turn_id } }] },
+        select: { contenido: true }
+      });
+      const texto = entrada?.contenido ?? "";
+      const inicio = texto.indexOf(p.origen.fragmento);
+      if (inicio < 0 || inicio !== texto.lastIndexOf(p.origen.fragmento))
+        throw new ApiError("VALIDATION_ERROR", "Identificá el pedido en un único fragmento del turno.");
+      identidad = ["origen", p.origen.mensaje_id, String(inicio), String(p.origen.fragmento.length)];
+    }
+    const clave = "pedido:v2:" + p.turn_id + ":" + createHash("sha256")
+      .update(JSON.stringify([chat, p.turn_id, ...identidad])).digest("hex");
     const registrado = { registrado: true as const, prioridad: PRIORIDAD[p.tipo] === "alta" ? "alta" : "media" };
-    if ((await pedidosDelChat(tx, chat)).some(previo => previo.operacion === clave)) return registrado;
+    if ((await pedidosDelChat(tx, chat)).some(previo => previo.operacion === anterior))
+      throw new ApiError("CONFLICT", "Este turno anterior necesita revisión del equipo.");
     if (conv.estado !== "bot" || !conv.tenant.agentEnabled)
       throw new ApiError("CONFLICT", "El agente ya no controla esta conversación.");
 
@@ -89,8 +116,11 @@ export async function registrarPedido(tenantId: string, chat: string, p: Pedido)
       telefono && `Teléfono: ${telefono}`, "", p.detalle
     ].filter(linea => linea !== null).join("\n");
     const titulo = `${ETIQUETA[p.tipo]}: ${p.titulo}`;
-    await tx.$queryRaw`SELECT martina_registrar_pedido(${chat}::uuid, ${clave}, ${contacto?.contrato_id ?? null}::uuid,
+    const [alta] = await tx.$queryRaw<{ nuevo: boolean }[]>`SELECT martina_registrar_pedido(${chat}::uuid, ${clave}, ${contacto?.contrato_id ?? null}::uuid,
       ${p.tipo}, ${PRIORIDAD[p.tipo]}, ${titulo}, ${p.detalle}, ${texto}) AS nuevo`;
+    // La función devuelve false exclusivamente ante la misma clave única, incluso
+    // si ya salió de la lista de diez. No aceptar una respuesta indeterminada.
+    if (typeof alta?.nuevo !== "boolean") throw new ApiError("CONFLICT", "No se confirmó el pedido.");
     return registrado;
   });
 }

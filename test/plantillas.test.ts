@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runWithContext } from "../src/lib/prisma.js";
+import { cupoRestante } from "../src/lib/limites.js";
 import { processFollowupsOnce } from "../src/modules/agent/followup.worker.js";
 import { despacharRespuesta } from "../src/modules/agent/respuestas-vendedor.js";
 import { compilar, completar, leer, nombrar } from "../src/modules/integrations/template-text.js";
@@ -175,6 +176,37 @@ describe.runIf(DB_AVAILABLE)("Plantillas de WhatsApp", () => {
     const consumo = await db().$queryRaw<{ cantidad: number }[]>`SELECT cantidad::int FROM consumo_mensual WHERE tenant_id=${a.tenant.id}::uuid AND concepto='seguimiento'`;
     expect(consumo[0]!.cantidad).toBe(2);
   });
+
+  it("50 textos dejan las 50 plantillas disponibles y la 51 queda bloqueada", async () => {
+    const tenantId = a.tenant.id;
+    const limites = (n: number | null) => db().tenant.update({ where: { id: tenantId },
+      data: { limites: { seguimientos: 50, seguimientos_plantilla: n } } });
+    // Esta suite comparte la cuenta con el recorrido anterior.
+    await db().consumoMensual.deleteMany({ where: { tenantId, concepto: "seguimiento" } });
+    await limites(50);
+    const origen = await chat("Sandra", [], 8);
+    await db().conversationMessage.createMany({ data: Array.from({ length: 50 }, () => ({
+      tenantId, conversationId: origen, rol: "agente_ia" as const, tipo: "texto" as const, contenido: "Hola", meta: { automatic_followup: true }
+    })) });
+    expect(await cupoRestante(tenantId,"seguimientos")).toBe(0);
+    expect(await cupoRestante(tenantId,"seguimientos_plantilla")).toBe(50);
+    const pregunta: [string,string][] = [["lead","Busco una casa"],["agente_ia","¿Hasta cuánto podés gastar?"]];
+    const primero = await chat("Clara", pregunta, 4, { followupStep: 1, followupDueAt: new Date() });
+    let i = 0;
+    const send = vi.fn(async () => ({ id: "retoma-" + ++i }));
+    await processFollowupsOnce({ send });
+    expect((await paso(primero)).followupStep).toBe(4);
+    for (let n = 0; n < 51; n++) await chat("Ana " + n, pregunta, 80, { followupStep: 4, followupDueAt: new Date() });
+    await processFollowupsOnce({ send });
+    expect(send).toHaveBeenCalledTimes(50);
+    expect(await cupoRestante(tenantId, "seguimientos_plantilla")).toBe(0);
+    expect((await adminA.get("cuenta").expect(200)).body.uso.seguimientos_plantilla).toBe(50);
+    await limites(null);
+    expect(await cupoRestante(tenantId, "seguimientos_plantilla")).toBe(Infinity);
+    await limites(0);
+    expect(await cupoRestante(tenantId, "seguimientos_plantilla")).toBeLessThanOrEqual(0);
+    await db().tenant.update({ where: { id: tenantId }, data: { limites: {} } });
+  }, 30000);
 
   it("sin nombre, sin plantilla aprobada o sin cupo no manda nada raro", async () => {
     const pregunta: [string, string][] = [["lead", "¿Tienen casas en el centro?"], ["agente_ia", "Sí. ¿Hasta cuánto podés gastar?"]];

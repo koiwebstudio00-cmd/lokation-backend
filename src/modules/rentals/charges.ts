@@ -88,7 +88,7 @@ rentalChargeRoutes.post("/rental-contracts/:id/charges", async (req, res) => {
     if (existing && input.amount && !existing.amount.equals(input.amount)) throw new ApiError("CONFLICT", "Ya existe este concepto con otro importe.");
     if (existing) return { charge: existing, created: false };
     if (!input.amount) {
-      const [{ estado }] = await tx.$queryRaw<[{ estado: string }]>`SELECT rental_contract_month(${id}::uuid, ${first}::date) AS estado`;
+      const [{ estado }] = await tx.$queryRaw<[{ estado: string }]>`SELECT rental_contract_month(${id}::uuid, ${first.toISOString().slice(0, 10)}::date) AS estado`;
       if (estado === "ajuste_pendiente") throw new ApiError("CONFLICT", "Primero confirmá el ajuste del alquiler. El mes sale con el importe nuevo.");
       if (estado === "fuera") throw new ApiError("VALIDATION_ERROR", "Ese mes ya está cubierto por el anterior.");
       return { charge: await tx.rentalCharge.findUniqueOrThrow({ where: { contractId_period_concept: { contractId: id, period: first, concept } } }), created: true };

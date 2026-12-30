@@ -1,7 +1,7 @@
 // Cobro de Cubiko a cada inmobiliaria: pagos con comprobante, precio acordado,
 // datos para transferir y recordatorios. Los carga la plataforma a mano.
 import { randomUUID } from "node:crypto";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { ApiError } from "../../lib/errors.js";
 import { paymentReminderEmail } from "../../lib/mailer.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
@@ -9,6 +9,8 @@ import { deletePrivateFile, detectPrivateFile, readPrivateFile, savePrivateFile 
 import type { AccessClaims } from "../../lib/tokens.js";
 import { enviarCorreo } from "../avisos/correos.js";
 import { audit, cambios } from "../platform/security.js";
+import { acuerdoDe, bloquearCuenta, imputar, type Abono } from "./cuotas.js";
+import { rentalDay } from "../rentals/billing.worker.js";
 import { cuentaDe, iso, type Transferencia } from "./service.js";
 
 const dia = (fecha: Date | string) => iso(fecha)!.split("-").reverse().join("/");
@@ -27,9 +29,34 @@ type Fila = Prisma.PagoSuscripcionGetPayload<object>;
 export const publico = <T extends Fila>({ comprobanteClave: _clave, comprobanteNombre, comprobanteMime: _mime, ...pago }: T) => ({ ...pago, comprobante: comprobanteNombre });
 
 export type NuevoPago = { fecha: string; desde: string; hasta: string; moneda: string; importe: number; medio: string; nota?: string };
-export async function registrarPago(auth: AccessClaims, tenantId: string, pago: NuevoPago) {
+export async function registrarPago(auth: AccessClaims, tenantId: string, pago: NuevoPago | Abono) {
   return runWithContext(auth, async (tx) => {
-    await inmobiliaria(tx, tenantId);
+    const tenant = await bloquearCuenta(tx, tenantId);
+    if ("acuerdo_id" in pago) {
+      const { creado, saldo } = await imputar(tx, auth, tenantId, pago);
+      await tx.$executeRaw`SELECT avisar_pago_cuotas(${tenantId}::uuid, ${dinero(creado.moneda,creado.importe)}, ${dinero(creado.moneda,saldo)})`;
+      return publico(creado);
+    }
+    if ((await acuerdoDe(tx, tenantId))?.proximo || await tx.acuerdoSuscripcion.count({ where: {
+      tenantId, anuladoAt: null, desde: { lte: new Date(pago.hasta) }, hasta: { gte: new Date(pago.desde) }
+    } })) throw new ApiError("CONFLICT", "Hay un acuerdo anual. Registrá el pago contra sus cuotas.");
+    if (tenant.ciclo === "anual") {
+      // El período es inclusivo. El día anterior al aniversario cierra el año.
+      const inicio = new Date(pago.desde);
+      const aniversario = new Date(Date.UTC(inicio.getUTCFullYear() + 1, inicio.getUTCMonth(), inicio.getUTCDate()));
+      const cubreAnio = new Date(pago.hasta).getTime() >= aniversario.getTime() - 86_400_000;
+      if (cubreAnio) {
+        const cuenta = await cuentaDe(tx, tenantId, pago.fecha);
+        if (cuenta.precio != null && cuenta.moneda === pago.moneda && new Prisma.Decimal(pago.importe).lt(cuenta.precio))
+          throw new ApiError("CONFLICT", "El importe no cubre el año. Cargá solo el período de la cuota o ajustá el precio acordado.");
+        if (cuenta.precio != null && cuenta.moneda !== pago.moneda && !pago.nota?.trim())
+          throw new ApiError("VALIDATION_ERROR", "Documentá en la nota la equivalencia con el precio anual acordado.");
+      }
+      // Serializar altas repetidas del mismo período. Una cuota anulada se puede volver a cargar.
+      const repetido = await tx.pagoSuscripcion.findFirst({ where: { tenantId, anuladoAt: null,
+        desde: new Date(pago.desde), hasta: new Date(pago.hasta) }, select: { id: true } });
+      if (repetido) throw new ApiError("CONFLICT", "Ya hay un pago vigente que cubre ese período.");
+    }
     const creado = await tx.pagoSuscripcion.create({ data: { ...pago, fecha: new Date(pago.fecha), desde: new Date(pago.desde), hasta: new Date(pago.hasta),
       nota: pago.nota || null, tenantId, creadoPor: auth.userId } });
     await audit(tx, auth.userId, "tenant.pago.registrado", tenantId, { importe: dinero(pago.moneda, pago.importe), desde: pago.desde, hasta: pago.hasta });
@@ -40,9 +67,10 @@ export async function registrarPago(auth: AccessClaims, tenantId: string, pago: 
 /** Deja de contar para el vencimiento. El registro y su comprobante quedan. */
 export async function anularPago(auth: AccessClaims, tenantId: string, id: string, motivo: string) {
   await runWithContext(auth, async (tx) => {
+    await bloquearCuenta(tx, tenantId);
     const [pago] = await tx.pagoSuscripcion.updateManyAndReturn({ where: { id, tenantId, anuladoAt: null }, data: { anuladoAt: new Date(), anuladoPor: auth.userId, anuladoMotivo: motivo } });
     if (!pago) throw new ApiError("NOT_FOUND", "El pago no existe o ya está anulado.");
-    await audit(tx, auth.userId, "tenant.pago.anulado", tenantId, { importe: dinero(pago.moneda, pago.importe), desde: iso(pago.desde), hasta: iso(pago.hasta), porque: motivo });
+    await audit(tx, auth.userId, "tenant.pago.anulado", tenantId, { pago: id, acuerdo: pago.acuerdoId, importe: dinero(pago.moneda, pago.importe), desde: iso(pago.desde), hasta: iso(pago.hasta), porque: motivo });
   });
 }
 
@@ -119,12 +147,16 @@ export async function guardarTransferencia(auth: AccessClaims, datos: Transferen
 export async function recordarPago(auth: AccessClaims, tenantId: string) {
   const { nombre, cuenta, transferencia, destinos } = await runWithContext(auth, async (tx) => {
     const { nombre } = await inmobiliaria(tx, tenantId), cuenta = await cuentaDe(tx, tenantId);
-    if (!cuenta.vence || !["prueba", "al_dia", "vencida"].includes(cuenta.estado)) throw new ApiError("CONFLICT", "La cuenta no tiene un vencimiento para recordar.");
+    const cuota = cuenta.acuerdo?.cuotas.find(c => Number(c.saldo) > 0);
+    const vence = cuota?.vencimiento ?? cuenta.vence;
+    if (!vence || ["baja", "suspendida"].includes(cuenta.estado)) throw new ApiError("CONFLICT", "La cuenta no tiene un vencimiento para recordar.");
     const importe = cuenta.precio != null ? ` Son ${dinero(cuenta.moneda!, cuenta.precio)}.` : "";
-    const texto = `Tu plan ${cuenta.estado === "vencida" ? "venció" : "vence"} el ${dia(cuenta.vence)}.${importe}`;
+    const texto = cuota
+      ? `La cuota ${cuota.numero} ${vence < rentalDay() ? "venció" : "vence"} el ${dia(vence)}. Quedan ${dinero(cuenta.acuerdo!.moneda, Number(cuota.saldo))} de esa cuota.`
+      : `Tu plan ${cuenta.estado === "vencida" ? "venció" : "vence"} el ${dia(vence)}.${importe}`;
     const destinos = await tx.$queryRaw<{ nombre: string; email: string }[]>`SELECT * FROM avisar_administradores(${tenantId}::uuid, 'Recordatorio de pago', ${texto}, '/cuenta')`;
     if (!destinos.length) throw new ApiError("CONFLICT", "La inmobiliaria no tiene un administrador activo para avisarle.");
-    await audit(tx, auth.userId, "tenant.pago.recordatorio", tenantId, { vence: iso(cuenta.vence) });
+    await audit(tx, auth.userId, "tenant.pago.recordatorio", tenantId, { vence });
     return { nombre, cuenta: texto, transferencia: ((await tx.ajustesPlataforma.findUnique({ where: { id: true } }))?.transferencia ?? {}) as Transferencia, destinos };
   });
   const enviados = await Promise.all(destinos.map((d) => enviarCorreo(paymentReminderEmail(d.email, d.nombre, nombre, cuenta, transferencia), { tipo: "recordatorio", tenantId })));

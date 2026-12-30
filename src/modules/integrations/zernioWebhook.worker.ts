@@ -113,7 +113,7 @@ async function despertarAgente(
 /** Pasa el chat al equipo con un aviso fijo, sin usar el modelo. */
 async function pasarAlEquipo(tenantId: string, hilo: string, turno: string, motivo: "fuera_de_alcance" | "limite_mensual", content: string) {
   const { handoff } = await derivar(tenantId, hilo, { motivo, operationKey: "handoff:" + turno });
-  if (handoff) await dispatchAgentMessage({ tenantId, conversationId: hilo, handoffId: handoff.id, operationKey: "adjunto:" + turno, content });
+  if (handoff) await dispatchAgentMessage({ tenantId, conversationId: hilo, handoffId: handoff.id, operationKey: "adjunto:" + turno, content, avisoLimite: motivo === "limite_mensual" });
 }
 
 type ResultadoEvento = { ok: true } | { ok: false; permanente: boolean; error: string };
@@ -434,7 +434,7 @@ async function procesarGrupo(grupo: PendingEvent[]): Promise<ResultadoEvento> {
         await tx.channelWebhookEvent.updateMany({ where: { id: { in: grupo.map(e => e.id) } }, data: { turnoCrm: turno } });
         await tx.conversationMessage.updateMany({ where: { conversationId: hilo, rol: "lead", providerMessageId: { in: ids }, turnoCrm: null }, data: { turnoCrm: turno } });
       });
-      if (chat.estado === "bot" && await cupoRestante(cuenta.tenantId, "mensajes_ia") <= 0) {
+      if (chat.estado === "bot" && !primero.turnoCrm && await cupoRestante(cuenta.tenantId, "mensajes_ia") <= 0) {
         await pasarAlEquipo(cuenta.tenantId, hilo, turno, "limite_mensual", "¡Gracias por escribirnos! Una persona del equipo te va a responder por acá.");
         return { ok: true };
       }

@@ -12,15 +12,17 @@ import { audit } from "../platform/security.js";
 import { rentalDay } from "../rentals/billing.worker.js";
 import type { ReceiptIssuer } from "../rentals/receipt-pdf.js";
 import { copiaDeDatos } from "./datos.js";
+import type { Acuerdo } from "./cuotas.js";
 import { publico } from "./pagos.js";
 
 export const iso = (fecha: Date | string | null) => fecha && new Date(fecha).toISOString().slice(0, 10);
 
-export type Cuenta = { estado: "baja" | "suspendida" | "sin_vencimiento" | "vencida" | "al_dia" | "prueba"; vence: string | null; moneda: string | null; precio: number | null; precio_propio: boolean };
+export type Cuenta = { acuerdo: Acuerdo | null; estado: "baja" | "suspendida" | "sin_vencimiento" | "vencida" | "al_dia" | "prueba"; vence: string | null; moneda: string | null; precio: number | null; precio_propio: boolean };
 export type Transferencia = { alias?: string; titular?: string; indicaciones?: string };
 /** Estado, vencimiento y precio. La regla está en la base, en `cuentas()`: vence cuando termina lo último que cubre la prueba o un pago. */
 export async function cuentasDe(tx: Tx, solo: string | null = null, hoy = rentalDay()) {
-  const filas = await tx.$queryRaw<(Cuenta & { tenant_id: string })[]>`SELECT tenant_id, estado, vence::text, moneda, precio::float8, precio_propio FROM cuentas(${hoy}::date, ${solo}::uuid)`;
+  const filas = await tx.$queryRaw<(Cuenta & { tenant_id: string })[]>`SELECT c.tenant_id, estado, vence::text, moneda, precio::float8, precio_propio, a.acuerdo
+    FROM cuentas(${hoy}::date, ${solo}::uuid) c LEFT JOIN acuerdos_de(${solo}::uuid) a USING (tenant_id)`;
   return new Map(filas.map(({ tenant_id, ...cuenta }) => [tenant_id, cuenta]));
 }
 export async function cuentaDe(tx: Tx, tenantId: string, hoy?: string) {
@@ -34,19 +36,20 @@ const vigentes = { anuladoAt: null };
 export async function miCuenta(auth: AccessClaims) {
   const tenantId = auth.tenantId!, espacio_mb = await espacioUsadoMb(tenantId);
   return runWithContext(auth, async (tx) => {
-    const [{ cuenta }] = await tx.$queryRaw<[{ cuenta: Pick<Cuenta, "estado" | "vence"> & { ciclo: string; limites: Limites; uso: Record<string, number>; plan: string | null; precio: { moneda: string; importe: number } | null;
-      plan_siguiente: { nombre: string; desde: string } | null; transferencia: Transferencia | null } }]>`SELECT cuenta_propia(${rentalDay()}::date) AS cuenta`;
+    const [{ cuenta, acuerdo }] = await tx.$queryRaw<[{ acuerdo: Acuerdo | null; cuenta: Pick<Cuenta, "estado" | "vence"> & { ciclo: string; limites: Limites; uso: Record<string, number>; plan: string | null; precio: { moneda: string; importe: number } | null;
+      plan_siguiente: { nombre: string; desde: string } | null; transferencia: Transferencia | null } }]>`SELECT cuenta_propia(${rentalDay()}::date) AS cuenta,
+        (SELECT acuerdo FROM acuerdos_de(${tenantId}::uuid)) AS acuerdo`;
     const [{ perfil, logo }] = await tx.$queryRaw<[{ perfil: ReceiptIssuer & { logo_url?: string | null }; logo: Uint8Array | null }]>`SELECT * FROM rental_receipt_issuer()`;
     const { logo_url, ...inmobiliaria } = perfil;
     const { createdAt } = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { createdAt: true } });
-    const ultimo = await tx.pagoSuscripcion.findFirst({ where: { tenantId, ...vigentes, desde: { lte: new Date(rentalDay()) } }, orderBy: { hasta: "desc" }, select: { desde: true } });
+    const ultimo = await tx.pagoSuscripcion.findFirst({ where: { tenantId, ...vigentes, acuerdoId: null, desde: { lte: new Date(rentalDay()) } }, orderBy: { hasta: "desc" }, select: { desde: true } });
     return {
-      ...cuenta, uso: { ...cuenta.uso, espacio_mb },
+      ...cuenta, acuerdo: auth.soporte ? null : acuerdo, uso: { ...cuenta.uso, espacio_mb },
       // Comienzo del período: el del último pago que empezó o, sin pagos, el alta.
-      desde: iso(ultimo?.desde ?? rentalDay(createdAt.getTime())),
+      desde: acuerdo?.cubierto && acuerdo.cubierto === cuenta.vence ? acuerdo.desde : iso(ultimo?.desde ?? rentalDay(createdAt.getTime())),
       inmobiliaria: { ...inmobiliaria, logo: logo ? `data:image/webp;base64,${Buffer.from(logo).toString("base64")}` : logo_url || null },
       pagos: (await tx.pagoSuscripcion.findMany({ where: { tenantId, ...vigentes }, orderBy: [{ fecha: "desc" }, { createdAt: "desc" }], take: 60,
-        select: { id: true, fecha: true, desde: true, hasta: true, moneda: true, importe: true, medio: true, comprobanteNombre: true } })).map(({ comprobanteNombre, ...p }) => ({ ...p, comprobante: comprobanteNombre })),
+        select: { id: true, acuerdoId: true, fecha: true, desde: true, hasta: true, moneda: true, importe: true, medio: true, comprobanteNombre: true } })).map(({ comprobanteNombre, ...p }) => ({ ...p, comprobante: comprobanteNombre })),
       solicitud: await tx.solicitudDatos.findFirst({ where: { tenantId }, orderBy: { createdAt: "desc" }, select: { createdAt: true, enviadaAt: true, user: { select: { nombre: true, email: true } } } })
     };
   });

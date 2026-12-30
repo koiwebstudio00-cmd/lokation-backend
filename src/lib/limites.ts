@@ -5,11 +5,11 @@ import { ApiError } from "./errors.js";
 import { runWithContext, type Tx } from "./prisma.js";
 
 const tope = z.number().int().min(0).max(1_000_000).nullable();
-export const limitesSchema = z.object({ propiedades: tope, usuarios: tope, canales: tope, mensajes_ia: tope, seguimientos: tope, contratos_ia: tope, espacio_mb: tope }).partial().strict();
+export const limitesSchema = z.object({ propiedades: tope, usuarios: tope, canales: tope, mensajes_ia: tope, seguimientos: tope, seguimientos_plantilla: tope, contratos_ia: tope, espacio_mb: tope }).partial().strict();
 export type Limites = z.infer<typeof limitesSchema>;
 
 export const NOMBRES_LIMITES: Record<keyof Limites, string> = { propiedades: "Propiedades", usuarios: "Usuarios", canales: "Canales", mensajes_ia: "Mensajes de Martina",
-  seguimientos: "Seguimientos", contratos_ia: "Lecturas de contratos", espacio_mb: "Espacio para archivos (MB)" };
+  seguimientos: "Seguimientos", seguimientos_plantilla: "Seguimientos con plantilla", contratos_ia: "Lecturas de contratos", espacio_mb: "Espacio para archivos (MB)" };
 /** Antes y después de cada límite, para la actividad. */
 export function cambiosDeLimites(antes: Limites, despues: Limites, ausente = "Sin límite") {
   const texto = (l: Limites, clave: keyof Limites) => l[clave] === undefined ? ausente : l[clave] === null ? "Sin límite" : String(l[clave]);
@@ -24,10 +24,12 @@ export async function exigirLugar(tx: Tx, clave: "usuarios" | "canales", ocupado
   throw new ApiError("LIMIT_EXCEEDED", `Tu plan incluye ${limite} ${nombre}. Para sumar otro, pedí que amplíen el límite.`);
 }
 
-/** Lo que queda este mes. Dos chats a la vez pueden pasarse por un mensaje: es un cupo, no un saldo. */
-export async function cupoRestante(tenantId: string, clave: "mensajes_ia" | "seguimientos" | "contratos_ia") {
+/** Saldo informativo. La reserva se verifica de nuevo antes del envío. */
+export async function cupoRestante(tenantId: string, clave: "mensajes_ia" | "seguimientos" | "seguimientos_plantilla" | "contratos_ia") {
   const [{ resto }] = await runWithContext({ rol: "worker", tenantId }, (tx) =>
-    tx.$queryRaw<[{ resto: number | null }]>`SELECT cupo_restante(${clave}) AS resto`);
+    tx.$queryRaw<[{ resto: number | null }]>`SELECT cupo_restante(
+      CASE WHEN ${clave}='seguimientos_plantilla' THEN clave_seguimiento_plantilla() ELSE ${clave} END
+    ) AS resto`);
   return resto ?? Infinity;
 }
 
