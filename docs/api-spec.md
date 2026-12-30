@@ -439,16 +439,26 @@ Sin correo configurado, y fuera de producción, las invitaciones y el enlace de 
 
 | Ruta | Acceso y resultado |
 | --- | --- |
-| `GET /cuenta` | Admin. `estado` (`prueba`, `al_dia`, `vencida`, `suspendida` o `sin_vencimiento`), `desde` y `vence` del período que corre, `ciclo`, `plan` con su precio, `limites`, `uso`, `inmobiliaria`, `pagos` sin los anulados y la última `solicitud` de datos. |
+| `GET /cuenta` | Admin. `estado` (`prueba`, `al_dia`, `vencida`, `suspendida` o `sin_vencimiento`), `desde` y `vence` del período que corre, `ciclo`, `plan`, `precio` (`{ moneda, importe }`, con lo acordado), `transferencia`, `limites`, `uso`, `inmobiliaria`, `pagos` sin los anulados y la última `solicitud` de datos. |
 | `GET /cuenta/planes` | Admin. Los planes activos con precio, el propio, y el pedido de cambio pendiente. |
 | `POST /cuenta/pedido-plan` | Admin. `{ plan_id }`. Avisa a la plataforma. 409 si ya hay uno pendiente. |
 | `POST /cuenta/datos` | Admin. Pide una copia de los datos y avisa a la plataforma. 409 si hay otra sin enviar. |
 | `POST /platform/tenants/:id/pagos` | super_admin. `{ fecha, desde, hasta, moneda, importe, medio, nota? }`. `nota` es interna. |
-| `POST /platform/tenants/:id/pagos/:pago/anular` | super_admin. Deja de contar para el vencimiento; el registro queda. |
+| `POST /platform/tenants/:id/pagos/:pago/anular` | super_admin. `{ motivo }`. Deja de contar para el vencimiento; el registro y su comprobante quedan. |
+| `POST` y `GET /platform/tenants/:id/pagos/:pago/comprobante` | super_admin. Se sube con `?nombre=` y el archivo en el cuerpo, como `application/octet-stream`: PDF, JPG, PNG o WebP de hasta 10 MB. Uno nuevo reemplaza al anterior. |
+| `GET /cuenta/pagos/:pago/comprobante` | Admin. El de un pago propio que no esté anulado. |
+| `GET /platform/pagos` | super_admin. De todas las inmobiliarias. Filtros `mes`, `medio`, `moneda` y `ver` (`sin_comprobante` o `anulados`). `totales` por moneda, sin convertir. |
+| `PUT /platform/tenants/:id/precio` | super_admin. `{ precio: { importe, moneda, motivo, hasta } }`, o `null` para volver al del plan. Vale para la forma de pago actual. |
+| `POST /platform/tenants/:id/recordatorio` | super_admin. Aviso en el panel y correo a los administradores. Devuelve a cuántos les salió el correo. |
+| `GET` y `PUT /platform/transferencia` | super_admin. `{ alias, titular, indicaciones }`. Se ven en Mi cuenta y van en el recordatorio. |
 | `GET /platform/tenants/:id/datos` | super_admin, con un pedido pendiente o la inmobiliaria de baja. `.zip` con una planilla por tema: propiedades, personas, consultas, mensajes, contratos, cargos, pagos y tareas. |
 | `POST /platform/tenants/:id/datos/enviar` | super_admin. `{ por: "correo" }` la manda a quien la pidió; `{ por: "manual" }` la marca como enviada. |
 
-`vence` es la fecha más lejana entre el fin de la prueba y lo que cubren los pagos. Una cuenta vencida sigue funcionando: la suspensión se hace a mano. Cinco días antes de vencer, y otra vez al vencer, sale un aviso a los administradores; el segundo también a la plataforma. `GET /tenants` y `GET /platform/tenants/:id` incluyen el estado de cuenta.
+`vence` es la fecha más lejana entre el fin de la prueba y lo que cubren los pagos. Una cuenta vencida sigue funcionando: la suspensión se hace a mano. Cinco días antes de vencer, y otra vez al vencer, sale un aviso a los administradores y a la plataforma. `GET /tenants` y `GET /platform/tenants/:id` incluyen el estado de cuenta y el precio.
+
+El estado, el vencimiento y el precio salen de una sola función de la base, `cuentas()`. `fotos_mensuales` guarda cómo terminó cada mes cada inmobiliaria: estado, plan, precio, propiedades, contratos y usuarios. La tarea automática la actualiza cada hora hasta que el mes termina.
+
+Cada pago guarda su `origen` (`manual` o `automatico`) y un `externo_id` único, para la pasarela.
 
 `consumo_mensual` suma mensajes, seguimientos y los tokens que informa `agent-ia` en `uso` (respuestas, lectura de adjuntos y pruebas). `GET /platform/tenants/:id` agrega `metricas`: uso del plan, actividad del mes y doce meses de consumo. Son solo totales, sin nombres, teléfonos ni mensajes.
 

@@ -57,7 +57,7 @@ export async function tenantDetail(auth: AccessClaims, id: string) {
       espacioUsadoMb(id)
     ]);
     return { ...tenant, users: tenant.users.map((u) => { const s = sesiones.find((x) => x.id === u.id); return { ...u, ultimo_ingreso: s?.ultimo ?? null, sesiones: s?.abiertas ?? 0 }; }),
-      metricas: { ...metricas, uso: { ...metricas.uso, espacio_mb } }, suscripcion: await suscripcionDe(tx, { ...tenant, baja: Boolean(tenant.cliente?.bajaAt) }) };
+      metricas: { ...metricas, uso: { ...metricas.uso, espacio_mb } }, suscripcion: await suscripcionDe(tx, tenant) };
   });
 }
 export async function statistics(auth: AccessClaims) {

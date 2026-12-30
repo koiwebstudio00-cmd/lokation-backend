@@ -2,23 +2,16 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { config } from "../src/config.js";
 import { runWithContext } from "../src/lib/prisma.js";
-import { avisarSuscripciones, estadoDeCuenta } from "../src/modules/suscripcion/service.js";
+import { avisarSuscripciones, cuentaDe, guardarFotos } from "../src/modules/suscripcion/service.js";
 import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedSuperAdmin, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
 const dia = (dias: number) => new Date(Date.now() - 3 * 3_600_000 + dias * 86_400_000).toISOString().slice(0, 10);
-
-it("el estado de la cuenta sale de la prueba y de los pagos", () => {
-  const cuenta = (pruebaHasta: string | null, pagadoHasta: string | null, estado = "activo") => estadoDeCuenta({ estado, pruebaHasta, pagadoHasta }, "2027-01-10");
-  expect(cuenta(null, null)).toEqual({ estado: "sin_vencimiento", vence: null });
-  expect(cuenta("2027-01-10", null)).toEqual({ estado: "prueba", vence: "2027-01-10" });
-  expect(cuenta("2027-01-09", null)).toEqual({ estado: "vencida", vence: "2027-01-09" });
-  expect(cuenta("2027-01-09", "2027-02-09")).toEqual({ estado: "al_dia", vence: "2027-02-09" });
-  expect(cuenta("2027-01-31", "2027-01-05")).toEqual({ estado: "prueba", vence: "2027-01-31" });
-  expect(cuenta(null, "2027-02-09", "suspendido").estado).toBe("suspendida");
-});
 
 describe.runIf(DB_AVAILABLE)("Suscripción y Mi cuenta", () => {
   const app = buildTestApp(), db = adminDb;
@@ -27,7 +20,7 @@ describe.runIf(DB_AVAILABLE)("Suscripción y Mi cuenta", () => {
   async function sesion(email: string) {
     const s = request.agent(app);
     const { body } = await s.post("/v1/auth/login").send({ email, password: TEST_PASSWORD }).expect(200);
-    return { get: (ruta: string) => s.get("/v1" + ruta), enviar: (metodo: "post" | "patch", ruta: string, datos: object = {}) => s[metodo]("/v1" + ruta).set("x-csrf-token", body.csrf_token).send(datos) };
+    return { get: (ruta: string) => s.get("/v1" + ruta), enviar: (metodo: "post" | "patch" | "put", ruta: string, datos: object = {}) => s[metodo]("/v1" + ruta).set("x-csrf-token", body.csrf_token).send(datos) };
   }
   const ultimoAviso = (email: string) => db().notification.findFirst({ where: { user: { email } }, orderBy: { createdAt: "desc" } });
   const pago = (datos: object = {}) => ({ fecha: dia(0), desde: dia(0), hasta: dia(30), moneda: "USD", importe: 49, medio: "transferencia", ...datos });
@@ -42,25 +35,45 @@ describe.runIf(DB_AVAILABLE)("Suscripción y Mi cuenta", () => {
   });
   afterEach(() => { vi.unstubAllGlobals(); config.RESEND_API_KEY = undefined; });
 
+  it("el estado de la cuenta sale de la prueba, de los pagos y de la baja", async () => {
+    const cuenta = async (prueba: string | null, pagado: string | null, estado: "activo" | "suspendido" = "activo") => {
+      await db().tenant.update({ where: { id: a.tenant.id }, data: { estado, pruebaHasta: prueba && new Date(prueba) } });
+      await db().pagoSuscripcion.deleteMany();
+      if (pagado) await db().pagoSuscripcion.create({ data: { tenantId: a.tenant.id, fecha: new Date("2026-12-01"), desde: new Date("2026-12-01"), hasta: new Date(pagado), moneda: "USD", importe: 1, medio: "otro" } });
+      const { estado: resultado, vence } = await runWithContext({ rol: "super_admin", userId: a.admin.id }, (tx) => cuentaDe(tx, a.tenant.id, "2027-01-10"));
+      return [resultado, vence];
+    };
+    expect(await cuenta(null, null)).toEqual(["sin_vencimiento", null]);
+    expect(await cuenta("2027-01-10", null)).toEqual(["prueba", "2027-01-10"]);
+    expect(await cuenta("2027-01-09", null)).toEqual(["vencida", "2027-01-09"]);
+    expect(await cuenta("2027-01-09", "2027-02-09")).toEqual(["al_dia", "2027-02-09"]);
+    expect(await cuenta("2027-01-31", "2027-01-05")).toEqual(["prueba", "2027-01-31"]);
+    expect(await cuenta(null, "2027-02-09", "suspendido")).toEqual(["suspendida", "2027-02-09"]);
+    await db().cliente.create({ data: { tenantId: a.tenant.id, bajaAt: new Date(), bajaMotivo: "otro" } });
+    expect((await cuenta(null, "2027-02-09", "suspendido"))[0]).toBe("baja");
+  });
+
   it("el administrador ve su plan, el vencimiento y sus pagos; la plataforma los carga", async () => {
     const { body: { plan } } = await plataforma.enviar("post", "/platform/plans", { nombre: "Asistente", limites: { propiedades: 34, usuarios: 1 }, moneda: "USD", precioMensual: 49, precioAnual: 490 }).expect(201);
     await plataforma.enviar("patch", "/tenants/" + a.tenant.id, { plan_id: plan.id, limites: { usuarios: 2 }, prueba_hasta: dia(3) }).expect(200);
-    expect((await admin.get("/cuenta").expect(200)).body).toMatchObject({ estado: "prueba", vence: dia(3), ciclo: "mensual", plan: { nombre: "Asistente", moneda: "USD", precio: 49 },
+    expect((await admin.get("/cuenta").expect(200)).body).toMatchObject({ estado: "prueba", vence: dia(3), ciclo: "mensual", plan: "Asistente", precio: { moneda: "USD", importe: 49 },
       limites: { propiedades: 34, usuarios: 2 }, uso: { propiedades: 0, usuarios: 2 }, inmobiliaria: { nombre: a.tenant.nombre }, pagos: [], solicitud: null });
     await plataforma.enviar("patch", "/tenants/" + a.tenant.id, { ciclo: "anual" }).expect(200);
     await plataforma.enviar("post", pagos(), pago({ hasta: dia(-1) })).expect(400);
     await plataforma.enviar("post", pagos(randomUUID()), pago()).expect(404);
     const { body: { pago: creado } } = await plataforma.enviar("post", pagos(), pago({ nota: "Interna" })).expect(201);
     const cuenta = (await admin.get("/cuenta").expect(200)).body;
-    expect(cuenta).toMatchObject({ estado: "al_dia", desde: dia(0), vence: dia(30), plan: { precio: 490 }, pagos: [{ id: creado.id, importe: "49", moneda: "USD", medio: "transferencia" }] });
+    expect(cuenta).toMatchObject({ estado: "al_dia", desde: dia(0), vence: dia(30), precio: { importe: 490 }, pagos: [{ id: creado.id, importe: "49", moneda: "USD", medio: "transferencia" }] });
     expect(JSON.stringify(cuenta)).not.toContain("Interna");
     const ficha = (await plataforma.get("/platform/tenants/" + a.tenant.id).expect(200)).body.tenant;
     expect(ficha.suscripcion).toMatchObject({ estado: "al_dia", ciclo: "anual", pruebaHasta: dia(3), solicitud: null, pagos: [{ nota: "Interna", anuladoAt: null }] });
     expect((await plataforma.get("/tenants")).body.data.find((t: { id: string }) => t.id === a.tenant.id)).toMatchObject({ cuenta: { estado: "al_dia" }, pideDatos: false });
     // Anular deja el registro y devuelve el vencimiento anterior.
-    await plataforma.enviar("post", `${pagos(b.tenant.id)}/${creado.id}/anular`).expect(404);
-    await plataforma.enviar("post", `${pagos()}/${creado.id}/anular`).expect(200);
-    await plataforma.enviar("post", `${pagos()}/${creado.id}/anular`).expect(404);
+    const anular = (ruta = pagos(), motivo = "Duplicado") => plataforma.enviar("post", `${ruta}/${creado.id}/anular`, { motivo });
+    await anular(pagos(b.tenant.id)).expect(404);
+    await anular(pagos(), "").expect(400);
+    await anular().expect(200);
+    await anular().expect(404);
     expect((await admin.get("/cuenta")).body).toMatchObject({ estado: "prueba", pagos: [] });
     expect((await plataforma.get("/platform/tenants/" + a.tenant.id)).body.tenant.suscripcion.pagos).toHaveLength(1);
     expect((await db().platformAudit.findMany({ where: { targetId: a.tenant.id }, orderBy: { createdAt: "asc" } })).map((x) => x.action))
@@ -137,16 +150,119 @@ describe.runIf(DB_AVAILABLE)("Suscripción y Mi cuenta", () => {
     const avisos = async (userId: string) => (await db().notification.findMany({ where: { userId }, orderBy: { createdAt: "asc" } })).map((n) => n.title);
     await db().tenant.update({ where: { id: a.tenant.id }, data: { pruebaHasta: new Date(dia(5)) } });
     expect(await avisarSuscripciones(dia(-1))).toBe(0);
-    expect(await avisarSuscripciones(dia(0))).toBe(1);
+    expect(await avisarSuscripciones(dia(0))).toBe(2);
     expect(await avisarSuscripciones(dia(1))).toBe(0);
-    expect(await avisos(operador.id)).toEqual([]);
+    expect(await avisos(operador.id)).toEqual(["Plan por vencer"]);
     expect(await avisarSuscripciones(dia(6))).toBe(2);
     expect(await avisos(a.admin.id)).toEqual(["Tu plan está por vencer", "Plan vencido"]);
+    expect(await avisos(operador.id)).toEqual(["Plan por vencer", "Plan vencido"]);
     expect(await avisos(a.agente.id)).toEqual([]);
-    expect((await db().notification.findFirstOrThrow({ where: { userId: operador.id } })).body).toContain(a.tenant.nombre + ": el plan venció el ");
+    expect((await db().notification.findFirstOrThrow({ where: { userId: operador.id }, orderBy: { createdAt: "desc" } })).body).toContain(a.tenant.nombre + ": el plan venció el ");
     // Con un pago nuevo, el aviso siguiente es por la fecha nueva.
     await plataforma.enviar("post", pagos(), pago({ hasta: dia(40) })).expect(201);
     expect(await avisarSuscripciones(dia(7))).toBe(0);
-    expect(await avisarSuscripciones(dia(36))).toBe(1);
+    expect(await avisarSuscripciones(dia(36))).toBe(2);
+  });
+
+  it("el comprobante es privado: lo ven la plataforma y el administrador de esa inmobiliaria", async () => {
+    const { body: { pago: creado } } = await plataforma.enviar("post", pagos(), pago()).expect(201), ruta = `${pagos()}/${creado.id}/comprobante`;
+    const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF"), png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(40)]);
+    const subir = (s: typeof plataforma, archivo: Buffer, nombre = "transferencia.pdf", destino = ruta) => s.enviar("post", `${destino}?nombre=${encodeURIComponent(nombre)}`, archivo).type("application/octet-stream");
+    const clave = async () => (await db().pagoSuscripcion.findUniqueOrThrow({ where: { id: creado.id } })).comprobanteClave!, enDisco = (c: string) => existsSync(join(config.LOCAL_STORAGE_DIR, "private", c));
+    try {
+      expect((await plataforma.get("/platform/pagos?ver=sin_comprobante").expect(200)).body.data).toHaveLength(1);
+      await subir(plataforma, Buffer.from("<html>no es un comprobante</html>")).expect(400);
+      await subir(plataforma, pdf, "x.pdf", `${pagos(b.tenant.id)}/${creado.id}/comprobante`).expect(404);
+      await subir(admin, pdf).expect(403);
+      await subir(plataforma, pdf).expect(201);
+      const primera = await clave();
+      await subir(plataforma, png, "nuevo ñ.png").expect(201);
+      expect([enDisco(primera), enDisco(await clave())]).toEqual([false, true]);
+      expect((await plataforma.get("/platform/pagos?ver=sin_comprobante")).body.data).toEqual([]);
+      const { body: cuenta } = await admin.get("/cuenta").expect(200);
+      expect(cuenta.pagos[0].comprobante).toBe("nuevo ñ.png");
+      expect(JSON.stringify([cuenta, (await plataforma.get("/platform/pagos")).body])).not.toContain("/comprobantes/");
+      const propio = `/cuenta/pagos/${creado.id}/comprobante`, visto = await admin.get(propio).expect(200);
+      expect([visto.headers["content-type"], visto.headers["cache-control"], visto.headers["content-disposition"]]).toEqual(["image/png", "private, no-store", "inline; filename*=UTF-8''nuevo%20%C3%B1.png"]);
+      await plataforma.get(ruta).expect(200);
+      await (await sesion(b.admin.email)).get(propio).expect(404);
+      await (await sesion(a.agente.email)).get(propio).expect(403);
+      await admin.get(ruta).expect(403);
+      // Anulado, la inmobiliaria no lo ve más. La plataforma sí.
+      await plataforma.enviar("post", `${pagos()}/${creado.id}/anular`, { motivo: "Cargado dos veces" }).expect(200);
+      await admin.get(propio).expect(404);
+      await plataforma.get(ruta).expect(200);
+    } finally { await rm(join(config.LOCAL_STORAGE_DIR, "private", a.tenant.id), { recursive: true, force: true }); }
+  });
+
+  it("los cobros se filtran y se suman por moneda, sin los anulados", async () => {
+    const crear = async (id: string, datos: object) => (await plataforma.enviar("post", pagos(id), pago(datos)).expect(201)).body.pago.id as string;
+    await crear(a.tenant.id, { fecha: "2026-11-30", importe: 49 }); await crear(b.tenant.id, { fecha: "2026-12-01", importe: 99 }); await crear(b.tenant.id, { fecha: "2026-12-31", importe: 45000.5, moneda: "ARS", medio: "efectivo" });
+    const anulado = await crear(a.tenant.id, { fecha: "2026-12-10", importe: 10 });
+    await plataforma.enviar("post", `${pagos()}/${anulado}/anular`, { motivo: "Error de carga" }).expect(200);
+    const ver = async (filtro: string) => (await plataforma.get("/platform/pagos?" + filtro).expect(200)).body as { data: { importe: string; anuladoMotivo: string | null; tenant: { nombre: string } }[]; totales: object[] };
+    const diciembre = await ver("mes=2026-12");
+    expect(diciembre.data.map((p) => [p.tenant.nombre, p.importe])).toEqual([[b.tenant.nombre, "45000.5"], [b.tenant.nombre, "99"]]);
+    expect(diciembre.totales).toEqual([{ moneda: "USD", importe: "99", cantidad: 1 }, { moneda: "ARS", importe: "45000.5", cantidad: 1 }]);
+    expect((await ver("moneda=ARS")).data).toHaveLength(1);
+    expect((await ver("mes=2026-12&medio=efectivo")).data).toHaveLength(1);
+    expect((await ver("ver=anulados")).data.map((p) => p.anuladoMotivo)).toEqual(["Error de carga"]);
+    await plataforma.get("/platform/pagos?mes=2026-13").expect(400);
+    await admin.get("/platform/pagos").expect(403);
+    expect(await ultimoAviso(a.admin.email)).toMatchObject({ title: "Pago registrado", body: expect.stringMatching(/^Recibimos tu pago de USD 10\. Cubre hasta el /) });
+  });
+
+  it("el precio acordado pisa al del plan mientras vale y para esa forma de pago", async () => {
+    const { body: { plan } } = await plataforma.enviar("post", "/platform/plans", { nombre: "Asistente", limites: {}, precioMensual: 49, precioAnual: 490 }).expect(201);
+    await plataforma.enviar("patch", "/tenants/" + a.tenant.id, { plan_id: plan.id }).expect(200);
+    const acordar = (precio: object | null) => plataforma.enviar("put", `/platform/tenants/${a.tenant.id}/precio`, { precio }), precio = async () => (await admin.get("/cuenta").expect(200)).body.precio;
+    await acordar({ importe: 40000, moneda: "ARS", motivo: "", hasta: null }).expect(400);
+    await acordar({ importe: 40000, moneda: "ARS", motivo: "Primer cliente", hasta: dia(0) }).expect(200);
+    const cuenta = (await admin.get("/cuenta")).body;
+    expect(cuenta.precio).toEqual({ moneda: "ARS", importe: 40000 });
+    expect(JSON.stringify(cuenta)).not.toContain("Primer cliente");
+    expect((await plataforma.get("/platform/plans")).body.data.find((p: { id: string }) => p.id === plan.id).tenants[0]).toMatchObject({ moneda: "ARS", precio: 40000 });
+    await plataforma.enviar("patch", "/tenants/" + a.tenant.id, { ciclo: "anual" }).expect(200);
+    expect(await precio()).toEqual({ moneda: "USD", importe: 490 });
+    await plataforma.enviar("patch", "/tenants/" + a.tenant.id, { ciclo: "mensual" }).expect(200);
+    await acordar({ importe: 0, moneda: "USD", motivo: "Bonificado", hasta: dia(-1) }).expect(200);
+    expect(await precio()).toEqual({ moneda: "USD", importe: 49 });
+    await acordar(null).expect(200);
+    expect((await plataforma.get("/platform/tenants/" + a.tenant.id)).body.tenant.suscripcion).toMatchObject({ acordado: null, precio: 49, precio_propio: false });
+    await admin.enviar("put", `/platform/tenants/${a.tenant.id}/precio`, { precio: null }).expect(403);
+  });
+
+  it("los datos para transferir se ven en Mi cuenta y van en el recordatorio", async () => {
+    await plataforma.enviar("put", "/platform/transferencia", { alias: "cubiko.pagos", titular: "Joaquín Medina", indicaciones: "" }).expect(200);
+    await admin.get("/platform/transferencia").expect(403);
+    expect((await admin.get("/cuenta")).body.transferencia).toEqual({ alias: "cubiko.pagos", titular: "Joaquín Medina" });
+    const recordar = () => plataforma.enviar("post", `/platform/tenants/${a.tenant.id}/recordatorio`);
+    await recordar().expect(409);
+    await db().tenant.update({ where: { id: a.tenant.id }, data: { pruebaHasta: new Date(dia(-2)) } });
+    expect((await recordar().expect(200)).body).toEqual({ correos: 0 });
+    config.RESEND_API_KEY = "clave";
+    const correo = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ id: "1" }));
+    vi.stubGlobal("fetch", correo);
+    expect((await recordar().expect(200)).body).toEqual({ correos: 1 });
+    const { to, text } = JSON.parse(String(correo.mock.lastCall![1]!.body));
+    expect(to).toBe(a.admin.email);
+    expect(text).toContain(`Tu plan venció el ${dia(-2).split("-").reverse().join("/")}.`);
+    expect(text).toContain("Alias: cubiko.pagos\nTitular: Joaquín Medina");
+    expect(await ultimoAviso(a.admin.email)).toMatchObject({ title: "Recordatorio de pago", href: "/cuenta" });
+    expect(await db().notification.count({ where: { user: { tenantId: b.tenant.id } } })).toBe(0);
+    await plataforma.enviar("put", "/platform/transferencia", {}).expect(200);
+    expect((await admin.get("/cuenta")).body.transferencia).toBeNull();
+    const ctx = { rol: "admin" as const, tenantId: a.tenant.id, userId: a.admin.id };
+    expect(await runWithContext(ctx, (tx) => tx.$queryRaw`SELECT * FROM avisar_administradores(${b.tenant.id}::uuid, 'x', 'x', '/')`)).toEqual([]);
+    expect(await runWithContext(ctx, (tx) => tx.$queryRaw`SELECT tenant_id FROM cuentas(current_date)`)).toEqual([{ tenant_id: a.tenant.id }]);
+  });
+
+  it("guarda una foto por mes de cada inmobiliaria", async () => {
+    await db().tenant.update({ where: { id: a.tenant.id }, data: { pruebaHasta: new Date("2027-01-31") } });
+    expect(await guardarFotos("2026-12-31")).toBe(2);
+    await db().property.create({ data: { tenantId: a.tenant.id, userId: a.admin.id, titulo: "Casa", slug: "casa", operacion: "venta", tipo: "casa", precio: 1 } });
+    await guardarFotos("2026-12-31"); await guardarFotos("2027-02-01");
+    expect((await db().fotoMensual.findMany({ where: { tenantId: a.tenant.id }, orderBy: { mes: "asc" } })).map((f) => [f.mes.toISOString().slice(0, 10), f.cuenta, f.propiedades, f.usuarios])).toEqual([["2026-12-01", "prueba", 1, 2], ["2027-02-01", "vencida", 1, 2]]);
+    expect(await runWithContext({ rol: "admin", tenantId: a.tenant.id, userId: a.admin.id }, (tx) => tx.fotoMensual.count())).toBe(0);
   });
 });

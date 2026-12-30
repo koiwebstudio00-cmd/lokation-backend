@@ -75,6 +75,15 @@ export function dataCopyEmail(to: string, nombre: string, tenantNombre: string, 
   };
 }
 
+export function paymentReminderEmail(to: string, nombre: string, tenantNombre: string, cuenta: string, pago: { alias?: string; titular?: string; indicaciones?: string }): Mail {
+  const datos = [pago.alias && `Alias: ${pago.alias}`, pago.titular && `Titular: ${pago.titular}`, pago.indicaciones].filter(Boolean).join("\n");
+  return {
+    to,
+    subject: `Recordatorio de pago de ${tenantNombre}`,
+    text: `Hola ${nombre}:\n\n${cuenta}\n${datos ? `\nPara transferir:\n${datos}\n` : ""}\nTu plan y tus pagos están en Mi cuenta:\n${config.FRONT_URL}/cuenta\n\nSi ya pagaste, mandanos el comprobante.\n\nCubiko`
+  };
+}
+
 export function resetEmail(to: string, token: string): Mail {
   return {
     to,

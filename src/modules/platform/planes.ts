@@ -6,6 +6,7 @@ import { cambiosDeLimites, type Limites } from "../../lib/limites.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { rentalDay } from "../rentals/billing.worker.js";
+import { cuentasDe } from "../suscripcion/service.js";
 import { exigirServicioDeMartina } from "../tenants/service.js";
 import { audit, cambios } from "./security.js";
 
@@ -14,10 +15,13 @@ export type DatosPlan = { nombre: string; descripcion: string | null; limites: L
 export type Alcance = { aplicar: "nuevos" | "todos"; desde: string };
 
 export async function listPlans(auth: AccessClaims) {
-  return runWithContext(auth, (tx) => tx.plan.findMany({
-    orderBy: [{ archivadoAt: { sort: "asc", nulls: "first" } }, { orden: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-    include: { tenants: { select: { id: true, nombre: true, estado: true, ciclo: true }, orderBy: { nombre: "asc" } }, _count: { select: { tenants: true } } }
-  }));
+  return runWithContext(auth, async (tx) => {
+    const cuentas = await cuentasDe(tx), planes = await tx.plan.findMany({
+      orderBy: [{ archivadoAt: { sort: "asc", nulls: "first" } }, { orden: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      include: { tenants: { select: { id: true, nombre: true, ciclo: true }, orderBy: { nombre: "asc" } }, _count: { select: { tenants: true } } }
+    });
+    return planes.map((p) => ({ ...p, tenants: p.tenants.map((t) => ({ ...t, ...cuentas.get(t.id)! })) }));
+  });
 }
 async function plan(tx: Tx, id: string) {
   const encontrado = await tx.plan.findUnique({ where: { id }, include: { _count: { select: { tenants: true } } } });

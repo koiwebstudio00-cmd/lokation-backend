@@ -92,7 +92,7 @@ describe.runIf(DB_AVAILABLE)("Planes: funciones, versiones y cambios de plan", (
     const { body: { plan: nuevo } } = await plataforma.enviar("patch", "/platform/plans/" + plan.id, { ...datos, aplicar: "nuevos" }).expect(200);
     expect(nuevo.id).not.toBe(plan.id);
     expect((await vigente()).plan).toMatchObject({ id: plan.id, reemplazadoPor: nuevo.id, archivadoAt: expect.any(Date) });
-    expect((await admin.get("/cuenta").expect(200)).body.plan).toMatchObject({ nombre: "Pro", precio: 49 });
+    expect((await admin.get("/cuenta").expect(200)).body).toMatchObject({ plan: "Pro", precio: { importe: 49 } });
     await cambiar({ plan_id: plan.id }, b.tenant.id).expect(409);
     await plataforma.enviar("patch", "/platform/plans/" + plan.id, datos).expect(409);
     // Sin clientes, o cambiando solo la presentación, no hace falta otra versión.
