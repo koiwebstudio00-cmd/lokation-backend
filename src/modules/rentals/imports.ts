@@ -6,6 +6,7 @@ import { config } from "../../config.js";
 import { signAgentServiceToken } from "../../lib/agent-service-token.js";
 import { ACCESS_COOKIE } from "../../lib/cookies.js";
 import { ApiError } from "../../lib/errors.js";
+import { exigirEspacio } from "../../lib/espacio.js";
 import { sealTransfer } from "../../lib/file-transfer-tickets.js";
 import { cupoRestante, registrarConsumoIA } from "../../lib/limites.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
@@ -96,6 +97,7 @@ rentalImportRoutes.post("/rental-imports", express.raw({ type: ["application/pdf
   const auth = req.auth!, data = req.body;
   const sha256 = createHash("sha256").update(data).digest("hex");
   const key = newDocumentKey(auth.tenantId!, auth.userId);
+  await exigirEspacio(auth.tenantId!, data.length);
   await saveRentalPdf(key, data);
   try {
     const item = await runWithContext(auth, async (tx) => {

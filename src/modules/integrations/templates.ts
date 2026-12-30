@@ -5,6 +5,7 @@ import type { Prisma } from "@prisma/client";
 import { Router } from "express";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
+import { exigirFuncion, tieneFuncion } from "../../lib/funciones.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { ZernioApiError, zernioFetch } from "../../lib/zernio.js";
@@ -220,8 +221,10 @@ const SIN_NOMBRE = /^(?:[\d\s()+.-]*|Contacto de \S+|Visitante del sitio)$/;
 const paraEnviar = (p: Plantilla) => ({ id: p.id, name: p.name, language: p.language, components: componentes(p), variables: variables(p) });
 
 /** Plantilla aprobada con los datos del chat, o `null` si hoy no se puede enviar. */
+const funcionesDe = async (tx: Tx, tenantId: string) =>
+  (await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { funcionesActivas: true } })).funcionesActivas;
 export async function plantillaParaChat(tx: Tx, tenantId: string, conversationId: string, plantillaId: string | null | undefined, extra: Record<string, string> = {}) {
-  const chat = plantillaId ? await datosDelChat(tx, tenantId, conversationId) : null;
+  const chat = plantillaId && tieneFuncion("plantillas", await funcionesDe(tx, tenantId)) ? await datosDelChat(tx, tenantId, conversationId) : null;
   const p = chat && await tx.whatsappTemplate.findFirst({ where: { id: plantillaId!, tenantId, channelAccountId: chat.cuentaId, status: "APPROVED", deletedAt: null } });
   if (!p || !leer(componentes(p), variables(p)).enviable) return null;
   return completar(paraEnviar(p), { ...chat.valores, ...extra });
@@ -233,6 +236,7 @@ export async function plantillasDelChat(auth: AccessClaims, conversationId: stri
   return runWithContext(auth, async (tx) => {
     const chat = await datosDelChat(tx, tenantId, conversationId);
     if (!chat) throw new ApiError("NOT_FOUND", "La conversación no existe.");
+    exigirFuncion("plantillas", await funcionesDe(tx, tenantId));
     const { nombre } = await tx.user.findUniqueOrThrow({ where: { id: auth.userId }, select: { nombre: true } });
     const conocidos: Record<string, string> = { ...chat.valores, responsable: nombre };
     const filas = await tx.whatsappTemplate.findMany({ where: { tenantId, channelAccountId: chat.cuentaId, status: "APPROVED", deletedAt: null }, orderBy: { name: "asc" } });

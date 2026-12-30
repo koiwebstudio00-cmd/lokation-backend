@@ -5,6 +5,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { csv } from "../../lib/csv.js";
 import { ApiError } from "../../lib/errors.js";
+import { exigirEspacio } from "../../lib/espacio.js";
 import type { Tx } from "../../lib/prisma.js";
 import { deleteRentalPdf, detectPrivateFile, readRentalPdf, savePrivateFile } from "../../lib/rental-documents-storage.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -243,6 +244,7 @@ async function attach(req: express.Request, owner: { batchId?: string; settlemen
     if (!found) throw new ApiError("NOT_FOUND", owner.batchId ? "El cobro no existe." : "El pago al propietario no existe.");
   });
   const key = `${auth.tenantId}/comprobantes/${parent}/${randomUUID()}.${file.extension}`;
+  await exigirEspacio(auth.tenantId!, req.body.length);
   await savePrivateFile(key, req.body);
   let replaced: string[] = [];
   try {

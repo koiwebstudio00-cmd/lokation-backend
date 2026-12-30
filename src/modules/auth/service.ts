@@ -271,16 +271,17 @@ export async function createInvitation(
   };
 }
 
-export async function me(ctx: AccessClaims): Promise<SafeUser> {
+export async function me(ctx: AccessClaims): Promise<SafeUser & { funciones: string[] }> {
   return runWithContext(
     { userId: ctx.userId, tenantId: ctx.tenantId, rol: ctx.rol },
     async (tx) => {
       const user = await tx.user.findUnique({
         where: { id: ctx.userId },
-        include: { tenant: { select: { id: true, nombre: true, slug: true } } }
+        include: { tenant: { select: { id: true, nombre: true, slug: true, funcionesActivas: true } } }
       });
       if (!user) throw new ApiError("UNAUTHORIZED", "Sesión inválida.");
-      return toSafeUser(user);
+      const { funcionesActivas = [], ...tenant } = user.tenant ?? {};
+      return { ...toSafeUser({ ...user, tenant: user.tenant && tenant as SafeUser["tenant"] }), funciones: funcionesActivas };
     }
   );
 }

@@ -5,11 +5,11 @@ import { ApiError } from "./errors.js";
 import { runWithContext, type Tx } from "./prisma.js";
 
 const tope = z.number().int().min(0).max(1_000_000).nullable();
-export const limitesSchema = z.object({ propiedades: tope, usuarios: tope, canales: tope, mensajes_ia: tope, seguimientos: tope, contratos_ia: tope }).partial().strict();
+export const limitesSchema = z.object({ propiedades: tope, usuarios: tope, canales: tope, mensajes_ia: tope, seguimientos: tope, contratos_ia: tope, espacio_mb: tope }).partial().strict();
 export type Limites = z.infer<typeof limitesSchema>;
 
 export const NOMBRES_LIMITES: Record<keyof Limites, string> = { propiedades: "Propiedades", usuarios: "Usuarios", canales: "Canales", mensajes_ia: "Mensajes de Martina",
-  seguimientos: "Seguimientos", contratos_ia: "Lecturas de contratos" };
+  seguimientos: "Seguimientos", contratos_ia: "Lecturas de contratos", espacio_mb: "Espacio para archivos (MB)" };
 /** Antes y después de cada límite, para la actividad. */
 export function cambiosDeLimites(antes: Limites, despues: Limites, ausente = "Sin límite") {
   const texto = (l: Limites, clave: keyof Limites) => l[clave] === undefined ? ausente : l[clave] === null ? "Sin límite" : String(l[clave]);

@@ -56,7 +56,7 @@
 | POST | `/tenants` | super_admin | `{ nombre, slug, admin_email, plan_id?, martina? }` → crea tenant + invitación de admin (ver `onboarding.md`). El `slug` es el subdominio de su web: minúsculas, números y guiones, sin guion al final, de 2 a 49. Los que usa la plataforma (`app`, `api`, `admin`, `www`…) dan 409. Sin `plan_id` usa el plan más antiguo |
 | GET | `/tenants/current` | admin, agente | Tenant propio con config |
 | PATCH | `/tenants/current` | admin | `{ logo_url?, config_sitio?, agente_activo?, seguimiento_activo?, seguimiento_mensaje_1?, seguimiento_mensaje_2? }`. Los mensajes son texto no vacío de hasta 1000 caracteres |
-| PATCH | `/tenants/:id` | super_admin | `{ estado }` suspende o reactiva. `{ plan_id?, limites?, martina?, ciclo?, prueba_hasta? }` cambia el plan, las excepciones, la suscripción o habilita Martina |
+| PATCH | `/tenants/:id` | super_admin | `{ estado }` suspende o reactiva. `{ plan_id?, desde?, limites?, funciones?, ciclo?, prueba_hasta? }` cambia el plan, sus excepciones o la suscripción. Con `desde` futuro, el cambio de plan queda programado; mandar el plan actual lo cancela |
 | GET | `/tenants/current/consumo` | admin | Mensajes y seguimientos de Martina de este mes, con su límite |
 
 *(Dominios/subdominios custom: fuera de alcance por ahora.)*
@@ -384,7 +384,27 @@ vendedor, silencia el bot y marca la atención con usuario desconocido; uno con
 
 ### Planes, límites y consumo
 
-`super_admin` administra los planes en `/platform/plans` (`GET`, `POST`, `PATCH /:id`, `DELETE /:id`; un plan en uso no se elimina). Un plan es `{ nombre, limites, moneda, precioMensual, precioAnual }`; un precio `null` es sin precio. Las claves de `limites` son `propiedades`, `usuarios`, `canales`, `mensajes_ia`, `seguimientos` y `contratos_ia`; `null` o ausente es sin límite. `tenants.limites` guarda las excepciones de una inmobiliaria con la misma forma: una clave presente pisa al plan.
+`super_admin` administra los planes en `/platform/plans`. Un plan es `{ nombre, descripcion, limites, funciones, moneda, precioMensual, precioAnual, orden, recomendado }`; un precio `null` es sin precio.
+
+| Ruta | Resultado |
+| --- | --- |
+| `GET /platform/plans` | Primero los activos. Cada uno con las inmobiliarias que lo tienen |
+| `POST /platform/plans` | Crea un plan |
+| `PATCH /platform/plans/:id` | Además del plan, `aplicar` y `desde`. Si cambian precio, funciones o límites y hay clientes: `nuevos` archiva el plan con sus condiciones y crea otro con el mismo nombre; `todos` cambia el mismo plan, o programa el pase si `desde` es futuro. Nombre, descripción y orden siempre cambian en el lugar |
+| `POST /platform/plans/:id/estado` | `{ archivado }`, o `{ inicial: true }` para asignarlo en las altas |
+| `DELETE /platform/plans/:id` | Solo si nadie lo tiene ni lo tiene programado, y no es el de las altas |
+| `POST /platform/tenants/:id/pedido-plan/rechazar` | Rechaza el pedido de la inmobiliaria. Se aprueba cambiándole el plan |
+
+Las claves de `limites` son `propiedades`, `usuarios`, `canales`, `mensajes_ia`, `seguimientos`, `contratos_ia` y `espacio_mb`; `null` o ausente es sin límite. Las de `funciones` son `martina`, `alquileres`, `web` y `plantillas`; ausente es incluida, salvo Martina. `tenants.limites` y `tenants.funciones` guardan las excepciones de una inmobiliaria con la misma forma: una clave presente pisa al plan. La base deja el resultado en `tenants.funciones_activas`, que también devuelve `GET /auth/me` en `funciones`.
+
+| Función apagada | Qué pasa |
+| --- | --- |
+| `martina` | Deja de responder y se cortan los seguimientos. Las consultas entran para el equipo |
+| `alquileres` | Las rutas de contratos, cobros, ajustes, solicitudes e importación responden 403, el portal no abre y no se emiten cargos ni avisos. Personas y documentos siguen |
+| `web` | El sitio se despublica y vuelve a publicarse solo al incluirla de nuevo. Se puede seguir editando |
+| `plantillas` | No se administran ni se envían |
+
+No se borra nada: al volver a incluirla, los datos están como quedaron.
 
 | Límite | Al completarlo |
 |---|---|
@@ -392,6 +412,7 @@ vendedor, silencia el bot y marca la atención con usuario desconocido; uno con
 | `mensajes_ia` (mes) | Las consultas nuevas pasan al equipo con el motivo `limite_mensual` y un aviso fijo. No se llama al modelo |
 | `seguimientos` (mes) | No se mandan más recordatorios ni novedades hasta el mes siguiente |
 | `contratos_ia` (mes) | Los contratos en PDF se siguen subiendo, pero no se leen: se cargan a mano con el archivo a la vista |
+| `espacio_mb` | Subir fotos, documentos o comprobantes responde `422 LIMIT_EXCEEDED`. No corta lo que llega por el chat ni lo que sube un inquilino en el portal. Se mide sobre el disco y se guarda cinco minutos |
 
 El mes es calendario, en horario de Tucumán. Se avisa a los administradores al 80 % y al completar cada cupo; al completarlo también a la plataforma. Un mensaje se cuenta al enviarse: borrar la consulta no devuelve cupo.
 
@@ -419,6 +440,8 @@ Sin correo configurado, y fuera de producción, las invitaciones y el enlace de 
 | Ruta | Acceso y resultado |
 | --- | --- |
 | `GET /cuenta` | Admin. `estado` (`prueba`, `al_dia`, `vencida`, `suspendida` o `sin_vencimiento`), `desde` y `vence` del período que corre, `ciclo`, `plan` con su precio, `limites`, `uso`, `inmobiliaria`, `pagos` sin los anulados y la última `solicitud` de datos. |
+| `GET /cuenta/planes` | Admin. Los planes activos con precio, el propio, y el pedido de cambio pendiente. |
+| `POST /cuenta/pedido-plan` | Admin. `{ plan_id }`. Avisa a la plataforma. 409 si ya hay uno pendiente. |
 | `POST /cuenta/datos` | Admin. Pide una copia de los datos y avisa a la plataforma. 409 si hay otra sin enviar. |
 | `POST /platform/tenants/:id/pagos` | super_admin. `{ fecha, desde, hasta, moneda, importe, medio, nota? }`. `nota` es interna. |
 | `POST /platform/tenants/:id/pagos/:pago/anular` | super_admin. Deja de contar para el vencimiento; el registro queda. |

@@ -4,10 +4,13 @@ import { z } from "zod";
 import { config } from "../../config.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { setAuthCookies } from "../../lib/cookies.js";
+import { funcionesSchema } from "../../lib/funciones.js";
 import { limitesSchema } from "../../lib/limites.js";
 import * as clientes from "./clientes.js";
+import * as planes from "./planes.js";
 import * as platform from "./service.js";
 import * as security from "./security.js";
+import { rentalDay } from "../rentals/billing.worker.js";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 export const platformRoutes = Router();
 platformRoutes.use(["/platform", "/auth/passkey"], (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
@@ -84,11 +87,21 @@ platformRoutes.get("/platform/actividad", async (req, res) => {
 });
 
 const precio = z.number().min(0).max(9_999_999_999).multipleOf(0.01).nullable().default(null);
-const plan = z.object({ nombre: z.string().trim().min(2).max(60), limites: limitesSchema, moneda: z.enum(["USD", "ARS"]).default("USD"), precioMensual: precio, precioAnual: precio }).strict();
-platformRoutes.get("/platform/plans", async (req, res) => res.json({ data: await platform.listPlans(req.auth!) }));
-platformRoutes.post("/platform/plans", async (req, res) => res.status(201).json({ plan: await platform.createPlan(req.auth!, plan.parse(req.body)) }));
-platformRoutes.patch("/platform/plans/:id", async (req, res) => res.json({ plan: await platform.updatePlan(req.auth!, uuid.parse(req.params.id), plan.parse(req.body)) }));
-platformRoutes.delete("/platform/plans/:id", async (req, res) => { await platform.deletePlan(req.auth!, uuid.parse(req.params.id)); res.status(204).end(); });
+const plan = z.object({ nombre: z.string().trim().min(2).max(60), descripcion: z.string().trim().max(300).nullable().default(null).transform((v) => v || null), limites: limitesSchema, funciones: funcionesSchema.default({}),
+  moneda: z.enum(["USD", "ARS"]).default("USD"), precioMensual: precio, precioAnual: precio, orden: z.number().int().min(0).max(999).default(0), recomendado: z.boolean().default(false) }).strict();
+const alcance = z.object({ aplicar: z.enum(["nuevos", "todos"]).default("todos"), desde: z.string().date().default(() => rentalDay()) });
+platformRoutes.get("/platform/plans", async (req, res) => res.json({ data: await planes.listPlans(req.auth!) }));
+platformRoutes.post("/platform/plans", async (req, res) => res.status(201).json({ plan: await planes.createPlan(req.auth!, plan.parse(req.body)) }));
+platformRoutes.patch("/platform/plans/:id", async (req, res) => {
+  const { aplicar, desde, ...datos } = req.body as Record<string, unknown>;
+  res.json({ plan: await planes.updatePlan(req.auth!, uuid.parse(req.params.id), plan.parse(datos), alcance.parse({ aplicar, desde })) });
+});
+platformRoutes.post("/platform/plans/:id/estado", async (req, res) => {
+  const body = z.union([z.object({ archivado: z.boolean() }).strict(), z.object({ inicial: z.literal(true) }).strict()]).parse(req.body);
+  res.json({ plan: await planes.estadoDelPlan(req.auth!, uuid.parse(req.params.id), body) });
+});
+platformRoutes.delete("/platform/plans/:id", async (req, res) => { await planes.deletePlan(req.auth!, uuid.parse(req.params.id)); res.status(204).end(); });
+platformRoutes.post("/platform/tenants/:id/pedido-plan/rechazar", async (req, res) => { await planes.rechazarPedido(req.auth!, uuid.parse(req.params.id)); res.json({ ok: true }); });
 platformRoutes.get("/platform/operators", async (req, res) => res.json({ data: await platform.listOperators(req.auth!) }));
 platformRoutes.post("/platform/operators", limiter, async (req, res) => {
   const body = z.object({ nombre: z.string().trim().min(2).max(120), email: z.string().email().max(254), password }).parse(req.body);

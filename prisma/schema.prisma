@@ -465,6 +465,14 @@ model Tenant {
   pruebaHasta           DateTime?    @map("prueba_hasta") @db.Date
   createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  /// Excepciones de las funciones del plan y las que quedan activas, que mantiene la base.
+  funciones             Json         @default("{}")
+  funcionesActivas      String[]     @default(["alquileres", "web", "plantillas"]) @map("funciones_activas")
+  webEnPausa            Boolean      @default(false) @map("web_en_pausa")
+  planSiguienteId       String?      @map("plan_siguiente_id") @db.Uuid
+  planSiguienteDesde    DateTime?    @map("plan_siguiente_desde") @db.Date
+  planSiguiente         Plan?        @relation("planSiguiente", fields: [planSiguienteId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  pedidosPlan           PedidoPlan[]
   cliente               Cliente?
   notasCliente          ClienteNota[]
   pagosSuscripcion      PagoSuscripcion[]
@@ -532,10 +540,36 @@ model Plan {
   moneda        String   @default("USD")
   precioMensual Decimal? @map("precio_mensual") @db.Decimal(12, 2)
   precioAnual   Decimal? @map("precio_anual") @db.Decimal(12, 2)
+  descripcion   String?
+  /// Martina, alquileres, web y plantillas. Sin la clave está incluida, salvo Martina.
+  funciones     Json      @default("{}")
+  orden         Int       @default(0)
+  recomendado   Boolean   @default(false)
+  inicial       Boolean   @default(false)
+  archivadoAt   DateTime? @map("archivado_at") @db.Timestamptz(6)
+  reemplazadoPor String?  @map("reemplazado_por") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   tenants   Tenant[]
+  proximos  Tenant[] @relation("planSiguiente")
+  pedidos   PedidoPlan[]
 
   @@map("planes")
+}
+
+/// Pedido de cambio de plan desde Mi cuenta. Hay uno pendiente por inmobiliaria, como máximo.
+model PedidoPlan {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  planId     String    @map("plan_id") @db.Uuid
+  userId     String?   @map("user_id") @db.Uuid
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  resueltoAt DateTime? @map("resuelto_at") @db.Timestamptz(6)
+  aprobado   Boolean?
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  plan       Plan      @relation(fields: [planId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user       User?     @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@map("pedidos_plan")
 }
 
 /// Datos comerciales de la inmobiliaria. Solo los ve la plataforma.
@@ -644,6 +678,7 @@ model User {
   security          UserSecurity?
   passkeys          Passkey[]
   notasCliente      ClienteNota[]
+  pedidosPlan       PedidoPlan[]
   rol               UserRol
   estado            UserEstado         @default(activo)
   // Avisos de la campana también al celular (PWA). Ver push_subscriptions.

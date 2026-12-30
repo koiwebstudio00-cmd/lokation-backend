@@ -1,9 +1,11 @@
 import { ApiError } from "../../lib/errors.js";
 import { config } from "../../config.js";
+import { cambiosDeFunciones, exigirFuncion, type Funciones } from "../../lib/funciones.js";
 import { cambiosDeLimites, type Limites } from "../../lib/limites.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { audit, cambios } from "../platform/security.js";
+import { rentalDay } from "../rentals/billing.worker.js";
 import { resumenDeCuentas } from "../suscripcion/service.js";
 import { RESERVADOS } from "../public-site/direccion.js";
 import { snapshotLegacy, legacySite } from "../public-site/versions.js";
@@ -20,7 +22,7 @@ export async function listTenants(auth: AccessClaims) {
     const [tenants, consumo, cuentaDe, ingresos] = await Promise.all([
       tx.tenant.findMany({
         orderBy: { createdAt: "desc" },
-        include: { _count: { select: { users: true, properties: true } }, plan: { select: { id: true, nombre: true, limites: true } },
+        include: { _count: { select: { users: true, properties: true } }, plan: { select: { id: true, nombre: true, limites: true, funciones: true } },
           cliente: { select: { responsable: true, telefono: true, email: true, bajaAt: true } } }
       }),
       tx.$queryRaw<{ id: string; mensajes: number }[]>`
@@ -43,14 +45,14 @@ export async function createTenant(
     const slugTaken = await tx.tenant.findUnique({ where: { slug: data.slug } });
     if (slugTaken) throw new ApiError("CONFLICT", "Ese slug ya está en uso.");
     await exigirCorreoLibre(tx, data.adminEmail);
-    if (data.martina) exigirServicioDeMartina();
-    const plan = await tx.plan.findFirst({ where: { id: data.planId }, orderBy: { createdAt: "asc" }, select: { id: true, nombre: true } });
+    const plan = await tx.plan.findFirst({ where: data.planId ? { id: data.planId, archivadoAt: null } : { inicial: true }, select: { id: true, nombre: true } });
     if (data.planId && !plan) throw new ApiError("NOT_FOUND", "El plan no existe.");
     const tenant = await tx.tenant.create({
-      data: { nombre: data.nombre, slug: data.slug, planId: plan?.id, martinaHabilitada: data.martina, agentEnabled: data.martina, ciclo: data.ciclo,
+      data: { nombre: data.nombre, slug: data.slug, planId: plan?.id, funciones: data.martina ? { martina: true } : {}, ciclo: data.ciclo,
         pruebaHasta: data.pruebaHasta ? new Date(data.pruebaHasta) : undefined,
         cliente: { create: { responsable: data.responsable || null, telefono: data.telefono || null, email: data.adminEmail } } }
     });
+    if (tenant.martinaHabilitada) exigirServicioDeMartina();
     const invitation = await createInvitation(
       tx,
       { tenantId: tenant.id, invitedBy: auth.userId, email: data.adminEmail, rol: "admin" },
@@ -97,7 +99,7 @@ export async function updateCurrentTenant(
   return runWithContext(ctxOf(auth), async (tx) => {
     await tx.$queryRaw`SELECT id FROM tenants WHERE id=${auth.tenantId}::uuid FOR UPDATE`;
     const current = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId! },
-      select: { configSitio: true, estado: true, nombre: true, logoUrl: true, sitePublished: true, martinaHabilitada: true } });
+      select: { configSitio: true, estado: true, nombre: true, logoUrl: true, sitePublished: true, martinaHabilitada: true, funcionesActivas: true } });
     if (data.agentEnabled && !current.martinaHabilitada) {
       throw new ApiError("CONFLICT", "Martina no está habilitada para tu inmobiliaria. Pedile a Cubiko que la active.");
     }
@@ -116,6 +118,7 @@ export async function updateCurrentTenant(
       ? { ...previousConfig, ...data.configSitio, ...(data.websiteMode ? { website_mode: data.websiteMode } : {}) }
       : undefined;
     if (data.sitePublished === true) {
+      exigirFuncion("web", current.funcionesActivas);
       const site = siteConfig ?? current.configSitio;
       if (current.estado !== "activo" || !site || typeof site !== "object" ||
           typeof (site as { descripcion?: unknown }).descripcion !== "string" ||
@@ -155,40 +158,47 @@ export async function updateCurrentTenant(
   });
 }
 
-/** Lo que solo decide la plataforma: plan, excepciones de sus límites, suscripción y Martina. */
+/** Lo que solo decide la plataforma: plan, excepciones de sus límites y funciones, y suscripción. */
 export async function updateTenantPlan(
   auth: AccessClaims,
   id: string,
-  data: { planId?: string | null; limites?: Limites; martina?: boolean; ciclo?: string; pruebaHasta?: string | null }
+  data: { planId?: string | null; desde?: string; limites?: Limites; funciones?: Funciones; ciclo?: string; pruebaHasta?: string | null }
 ) {
-  if (data.martina) exigirServicioDeMartina();
   return runWithContext(ctxOf(auth), async (tx) => {
-    const actual = await tx.tenant.findUnique({ where: { id }, select: { martinaHabilitada: true, limites: true, ciclo: true, pruebaHasta: true, plan: { select: { nombre: true } } } });
+    const incluir = { plan: { select: { nombre: true } }, planSiguiente: { select: { nombre: true } } };
+    const actual = await tx.tenant.findUnique({ where: { id }, include: incluir });
     if (!actual) throw new ApiError("NOT_FOUND", "La inmobiliaria no existe.");
-    if (data.planId && !await tx.plan.findUnique({ where: { id: data.planId }, select: { id: true } })) {
-      throw new ApiError("NOT_FOUND", "El plan no existe.");
+    const cambiaDePlan = data.planId !== undefined && data.planId !== actual.planId;
+    if (cambiaDePlan && data.planId) {
+      const elegido = await tx.plan.findUnique({ where: { id: data.planId }, select: { archivadoAt: true } });
+      if (!elegido) throw new ApiError("NOT_FOUND", "El plan no existe.");
+      if (elegido.archivadoAt) throw new ApiError("CONFLICT", "Ese plan está archivado. Elegí uno activo.");
     }
-    const cambiaMartina = data.martina !== undefined && data.martina !== actual.martinaHabilitada;
-    const tenant = await tx.tenant.update({ where: { id }, include: { plan: { select: { nombre: true } } }, data: {
-      ...(data.planId !== undefined && { planId: data.planId }),
+    const programado = cambiaDePlan && data.planId && data.desde && data.desde > rentalDay();
+    const tenant = await tx.tenant.update({ where: { id }, include: incluir, data: {
+      // Elegir el plan actual cancela el cambio programado.
+      ...(data.planId !== undefined && (programado
+        ? { planSiguienteId: data.planId, planSiguienteDesde: new Date(data.desde!) }
+        : { planId: data.planId, planSiguienteId: null, planSiguienteDesde: null })),
       ...(data.limites && { limites: data.limites }),
+      ...(data.funciones && { funciones: data.funciones }),
       ...(data.ciclo && { ciclo: data.ciclo }),
-      ...(data.pruebaHasta !== undefined && { pruebaHasta: data.pruebaHasta && new Date(data.pruebaHasta) }),
-      // Al habilitarla queda atendiendo; la inmobiliaria puede pausarla desde su panel.
-      ...(cambiaMartina && { martinaHabilitada: data.martina, agentEnabled: data.martina })
+      ...(data.pruebaHasta !== undefined && { pruebaHasta: data.pruebaHasta && new Date(data.pruebaHasta) })
     } });
-    if (cambiaMartina && !data.martina) await cancelarSeguimientos(tx, id);
-    if (cambiaMartina) await audit(tx, auth.userId, data.martina ? "tenant.martina.enabled" : "tenant.martina.disabled", id);
+    if (tenant.martinaHabilitada && !actual.martinaHabilitada) exigirServicioDeMartina();
+    if (data.planId) await tx.pedidoPlan.updateMany({ where: { tenantId: id, planId: data.planId, resueltoAt: null }, data: { resueltoAt: new Date(), aprobado: true } });
     const ciclo = (valor: string) => valor === "anual" ? "Por año" : "Por mes", dia = (fecha: Date | null) => fecha?.toISOString().slice(0, 10);
+    const siguiente = (t: typeof tenant) => t.planSiguiente && `${t.planSiguiente.nombre} desde el ${dia(t.planSiguienteDesde)!.split("-").reverse().join("/")}`;
     const suscripcion = cambios({ Paga: [ciclo(actual.ciclo), ciclo(tenant.ciclo)], "Prueba gratis hasta": [dia(actual.pruebaHasta), dia(tenant.pruebaHasta)] });
     if (suscripcion.cambios.length) await audit(tx, auth.userId, "tenant.suscripcion.updated", id, suscripcion);
-    const plan = cambios({ Plan: [actual.plan?.nombre ?? "Sin plan", tenant.plan?.nombre ?? "Sin plan"], ...cambiosDeLimites(actual.limites as Limites, tenant.limites as Limites, "Según el plan") });
+    const plan = cambios({ Plan: [actual.plan?.nombre ?? "Sin plan", tenant.plan?.nombre ?? "Sin plan"], "Próximo plan": [siguiente(actual), siguiente(tenant)],
+      ...cambiosDeLimites(actual.limites as Limites, tenant.limites as Limites, "Según el plan"), ...cambiosDeFunciones(actual.funciones as Funciones, tenant.funciones as Funciones, "Según el plan") });
     if (plan.cambios.length) await audit(tx, auth.userId, "tenant.plan.updated", id, plan);
     return tenant;
   });
 }
 
-function exigirServicioDeMartina() {
+export function exigirServicioDeMartina() {
   if (!config.AGENT_SERVICE_URL || !config.AGENT_SERVICE_SECRET) {
     throw new ApiError("CONFLICT", "Falta configurar el servicio de Martina en el servidor (AGENT_SERVICE_URL y AGENT_SERVICE_SECRET).");
   }

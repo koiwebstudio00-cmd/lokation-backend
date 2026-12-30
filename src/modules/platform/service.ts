@@ -1,6 +1,6 @@
-import { runWithContext, type Tx } from "../../lib/prisma.js";
+import { runWithContext } from "../../lib/prisma.js";
 import { ApiError } from "../../lib/errors.js";
-import { cambiosDeLimites, type Limites } from "../../lib/limites.js";
+import { espacioUsadoMb } from "../../lib/espacio.js";
 import { hashPassword } from "../../lib/passwords.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { suscripcionDe } from "../suscripcion/service.js";
@@ -41,7 +41,8 @@ export async function tenantDetail(auth: AccessClaims, id: string) {
   return runWithContext(auth, async (tx) => {
     const tenant = await tx.tenant.findUnique({ where: { id }, select: {
       id: true, nombre: true, slug: true, estado: true, createdAt: true, sitePublished: true, logoUrl: true,
-      agentEnabled: true, martinaHabilitada: true, limites: true, ciclo: true, pruebaHasta: true, plan: true, configSitio: true,
+      agentEnabled: true, martinaHabilitada: true, limites: true, funciones: true, funcionesActivas: true, ciclo: true, pruebaHasta: true, plan: true, planSiguiente: { select: { id: true, nombre: true } }, planSiguienteDesde: true,
+      pedidosPlan: { where: { resueltoAt: null }, select: { id: true, createdAt: true, plan: { select: { id: true, nombre: true } }, user: { select: { nombre: true } } } }, configSitio: true,
       _count: { select: { users: true, properties: true, leads: true, conversations: true } },
       razonSocial: true, cuit: true, cliente: { select: clienteSelect },
       notasCliente: { select: { id: true, texto: true, createdAt: true, autor: { select: { nombre: true } } }, orderBy: { createdAt: "desc" }, take: 100 },
@@ -49,52 +50,14 @@ export async function tenantDetail(auth: AccessClaims, id: string) {
       invitations: { where: { acceptedAt: null }, select: { id: true, email: true, rol: true, expiresAt: true }, orderBy: { createdAt: "asc" } }
     } });
     if (!tenant) throw new ApiError("NOT_FOUND", "Inmobiliaria no encontrada.");
-    const [[{ metricas }], sesiones] = await Promise.all([
-      tx.$queryRaw<[{ metricas: object }]>`SELECT plataforma_metricas(${id}::uuid) AS metricas`,
+    const [[{ metricas }], sesiones, espacio_mb] = await Promise.all([
+      tx.$queryRaw<[{ metricas: { uso: object } }]>`SELECT plataforma_metricas(${id}::uuid) AS metricas`,
       tx.$queryRaw<{ id: string; ultimo: Date; abiertas: number }[]>`SELECT r.user_id AS id, max(r.created_at) AS ultimo, count(*) FILTER (WHERE r.revoked_at IS NULL AND r.expires_at > now())::int AS abiertas
-        FROM refresh_tokens r JOIN users u ON u.id = r.user_id WHERE u.tenant_id = ${id}::uuid GROUP BY 1`
+        FROM refresh_tokens r JOIN users u ON u.id = r.user_id WHERE u.tenant_id = ${id}::uuid GROUP BY 1`,
+      espacioUsadoMb(id)
     ]);
     return { ...tenant, users: tenant.users.map((u) => { const s = sesiones.find((x) => x.id === u.id); return { ...u, ultimo_ingreso: s?.ultimo ?? null, sesiones: s?.abiertas ?? 0 }; }),
-      metricas, suscripcion: await suscripcionDe(tx, { ...tenant, baja: Boolean(tenant.cliente?.bajaAt) }) };
-  });
-}
-export async function listPlans(auth: AccessClaims) {
-  return runWithContext(auth, (tx) => tx.plan.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }], include: { _count: { select: { tenants: true } } } }));
-}
-type PlanInput = { nombre: string; limites: Limites; moneda: string; precioMensual: number | null; precioAnual: number | null };
-/** El índice único es la garantía; esto solo da un mensaje claro. */
-async function nombreLibre(tx: Tx, nombre: string, id?: string) {
-  if (await tx.plan.findFirst({ where: { nombre: { equals: nombre, mode: "insensitive" }, id: { not: id } }, select: { id: true } })) {
-    throw new ApiError("CONFLICT", "Ya hay un plan con ese nombre.");
-  }
-}
-export async function createPlan(auth: AccessClaims, data: PlanInput) {
-  return runWithContext(auth, async (tx) => {
-    await nombreLibre(tx, data.nombre);
-    const plan = await tx.plan.create({ data });
-    await audit(tx, auth.userId, "plan.created", plan.id, { plan: plan.nombre });
-    return plan;
-  });
-}
-export async function updatePlan(auth: AccessClaims, id: string, data: PlanInput) {
-  return runWithContext(auth, async (tx) => {
-    const antes = await tx.plan.findUnique({ where: { id } });
-    if (!antes) throw new ApiError("NOT_FOUND", "El plan no existe.");
-    await nombreLibre(tx, data.nombre, id);
-    const plan = await tx.plan.update({ where: { id }, data });
-    const precio = (p: typeof antes, valor: typeof antes.precioMensual) => valor && `${p.moneda} ${valor}`;
-    await audit(tx, auth.userId, "plan.updated", id, { plan: plan.nombre, ...cambios({ Nombre: [antes.nombre, plan.nombre], "Por mes": [precio(antes, antes.precioMensual), precio(plan, plan.precioMensual)],
-      "Por año": [precio(antes, antes.precioAnual), precio(plan, plan.precioAnual)], ...cambiosDeLimites(antes.limites as Limites, plan.limites as Limites) }) });
-    return plan;
-  });
-}
-export async function deletePlan(auth: AccessClaims, id: string) {
-  await runWithContext(auth, async (tx) => {
-    if (await tx.tenant.count({ where: { planId: id } })) throw new ApiError("CONFLICT", "Hay inmobiliarias con este plan. Cambialas de plan antes de eliminarlo.");
-    const plan = await tx.plan.findUnique({ where: { id }, select: { nombre: true } });
-    if (!plan) throw new ApiError("NOT_FOUND", "El plan no existe.");
-    await tx.plan.delete({ where: { id } });
-    await audit(tx, auth.userId, "plan.deleted", id, { plan: plan.nombre });
+      metricas: { ...metricas, uso: { ...metricas.uso, espacio_mb } }, suscripcion: await suscripcionDe(tx, { ...tenant, baja: Boolean(tenant.cliente?.bajaAt) }) };
   });
 }
 export async function statistics(auth: AccessClaims) {

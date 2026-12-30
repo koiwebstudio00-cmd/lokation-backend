@@ -75,7 +75,7 @@ describe.runIf(DB_AVAILABLE)("Planes, límites y consumo", () => {
     await cambiar({ limites: {} }).expect(200);
     expect(await cupo()).toBe(80);
     await cambiar({}).expect(400);
-    await cambiar({ estado: "suspendido", martina: true }).expect(400);
+    await cambiar({ estado: "suspendido", limites: {} }).expect(400);
     expect(await vigente(b.tenant.id)).toMatchObject({ planId: null, limites: {} });
   });
 
@@ -84,18 +84,19 @@ describe.runIf(DB_AVAILABLE)("Planes, límites y consumo", () => {
     const config = () => request(app).get("/v1/agent/config").set("X-Agent-Service-Token", signAgentServiceToken(a.tenant.id));
     await encender(true).expect(409);
     await config().expect(403);
-    await cambiar({ martina: true }).expect(200);
+    await cambiar({ funciones: { martina: true } }).expect(200);
     expect(await vigente()).toMatchObject({ martinaHabilitada: true, agentEnabled: true });
     await config().expect(200);
     await encender(false).expect(200);
     // Guardar el plan no reanuda lo que la inmobiliaria pausó.
-    await cambiar({ martina: true, limites: {} }).expect(200);
+    await cambiar({ funciones: { martina: true }, limites: {} }).expect(200);
     expect(await vigente()).toMatchObject({ martinaHabilitada: true, agentEnabled: false });
     await encender(true).expect(200);
-    await cambiar({ martina: false }).expect(200);
+    await cambiar({ funciones: {} }).expect(200);
     expect(await vigente()).toMatchObject({ martinaHabilitada: false, agentEnabled: false });
     const { body: { data } } = await plataforma.get("/platform/actividad?inmobiliaria=" + a.tenant.id).expect(200);
-    expect(data.map((x: { action: string }) => x.action)).toEqual(["tenant.martina.disabled", "tenant.martina.enabled"]);
+    expect(data.map((x: { action: string; detalle: { cambios: object[] } }) => [x.action, x.detalle.cambios])).toEqual([["Incluida", "Según el plan"], ["Según el plan", "Incluida"]]
+      .map(([antes, despues]) => ["tenant.plan.updated", [{ campo: "Martina", antes, despues }]]));
   });
 
   it("corta usuarios y canales al llegar al límite", async () => {
@@ -183,7 +184,7 @@ describe.runIf(DB_AVAILABLE)("Planes, límites y consumo", () => {
       await registrarConsumoIA(a.tenant.id, "prueba", { uso: [{ modelo: "gpt-prueba", entrada: 10, salida: 5 }] });
       for (const invalido of [null, {}, { uso: "x" }, { uso: [{ modelo: "", entrada: -1, salida: 0 }] }]) await registrarConsumoIA(a.tenant.id, "prueba", invalido);
       const { body } = await plataforma.get("/platform/tenants/" + a.tenant.id).expect(200);
-      expect(body.tenant.metricas.uso).toEqual({ propiedades: 0, usuarios: 2, canales: 1, mensajes_ia: 3, seguimientos: 0, contratos_ia: 0 });
+      expect(body.tenant.metricas.uso).toEqual({ propiedades: 0, usuarios: 2, canales: 1, mensajes_ia: 3, seguimientos: 0, contratos_ia: 0, espacio_mb: 0 });
       const mes = body.tenant.metricas.meses[0].mes;
       expect(body.tenant.metricas.meses).toEqual([
         { mes, concepto: "mensaje", modelo: "", cantidad: 3, tokens_entrada: 0, tokens_salida: 0 },

@@ -7,6 +7,7 @@ import { ACCESS_COOKIE } from "../../lib/cookies.js";
 import express, { Router } from "express";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
+import { exigirEspacio } from "../../lib/espacio.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { detectPrivateFile, savePrivateFile, deleteRentalPdf, newDocumentKey, readRentalPdf, saveRentalPdf } from "../../lib/rental-documents-storage.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
@@ -68,6 +69,7 @@ rentalDocumentRoutes.post("/rental-documents", express.raw({ type: "application/
   const type = detectPrivateFile(req.body);
   const auth = req.auth!;
   const key = newDocumentKey(auth.tenantId!, auth.userId).replace(/pdf$/, type.extension);
+  await exigirEspacio(auth.tenantId!, req.body.length);
   await savePrivateFile(key, req.body);
   try {
     const document = await runWithContext(auth,
@@ -153,6 +155,7 @@ rentalDocumentRoutes.post("/rental-contracts/:id/documents", express.raw({ type:
     if (!contract) throw new ApiError("NOT_FOUND", "El contrato no existe.");
   });
   const key = newDocumentKey(auth.tenantId!, id);
+  await exigirEspacio(auth.tenantId!, req.body.length);
   await saveRentalPdf(key, req.body);
   try {
     const subject=uuid.optional().parse(req.query.subjectPersonId);

@@ -195,14 +195,17 @@ Tests de integración obligatorios por tabla: (a) usuario de tenant B no ve/edit
 | Recurso | super_admin | Admin | Los demás |
 |---|---|---|---|
 | `planes` | Todo | — | — |
-| `tenants.plan_id`, `limites`, `martina_habilitada` | Cambia | Lee | Lee su inmobiliaria |
+| `tenants.plan_id`, `limites`, `funciones`, `plan_siguiente_id`, `martina_habilitada` | Cambia | Lee | Lee su inmobiliaria |
+| `pedidos_plan` | Lee y resuelve | Crea y lee el suyo | — |
 | `consumo_mensual` | Lee | Lee el suyo | — |
 
 `clientes` y `cliente_notas` son solo de `super_admin`: los datos comerciales no van en `tenants`, que la inmobiliaria lee completa. `borrar_inmobiliaria()` corre como dueña de las tablas, exige `super_admin` y vuelve a controlar los 90 días o que no haya usuarios. Cobertura: `test/clientes.test.ts`.
 
 La suscripción sigue la misma regla. `pagos_suscripcion` la carga y anula solo `super_admin`; el admin lee los pagos de su inmobiliaria y no hay `DELETE`. En `solicitudes_datos` el admin crea la suya y la lee; solo `super_admin` la marca como enviada. El plan propio se lee con `cuenta_propia()`, porque `planes` no se abre a las inmobiliarias. La copia de los datos se arma con el contexto del admin que la pidió, así que RLS la limita a su inmobiliaria, y la plataforma solo puede bajarla con un pedido pendiente; cada descarga queda en `platform_audit`. Cobertura: `test/suscripcion.test.ts`.
 
-El trigger `tenant_solo_plataforma` rechaza que otro rol cambie el plan, los límites, el período de pago, la prueba o la habilitación, aunque la política de `tenants` le permita editar su fila. Nadie escribe `consumo_mensual` desde la API: lo hacen el trigger de mensajes y `consumo_ia` (`worker` y `admin`, solo en su inmobiliaria). `plataforma_metricas` devuelve totales y solo a `super_admin`. Cobertura: `test/planes.test.ts`.
+El trigger `tenant_solo_plataforma` rechaza que otro rol cambie el plan, los límites, las funciones, el período de pago, la prueba o la habilitación, aunque la política de `tenants` le permita editar su fila. Nadie escribe `consumo_mensual` desde la API: lo hacen el trigger de mensajes y `consumo_ia` (`worker` y `admin`, solo en su inmobiliaria). `plataforma_metricas` devuelve totales y solo a `super_admin`. Cobertura: `test/planes.test.ts`.
+
+`tenants.funciones_activas` la calcula el trigger `tenant_y_funciones` a partir del plan y las excepciones. La API la lee en cada request junto con la sesión y corta las rutas de lo que no está incluido (`src/lib/funciones.ts`). Dos restricciones impiden publicar la web o encender a Martina sin su función. La inmobiliaria ve los planes que se ofrecen con `planes_ofrecidos()`, solo para su administrador. `aplicar_planes()` hace los cambios programados y exige `worker`. Cobertura: `test/planes-funciones.test.ts`.
 
 ## CRM comercial
 

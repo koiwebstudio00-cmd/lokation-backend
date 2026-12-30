@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { funcionesSchema } from "../../lib/funciones.js";
 import { limitesSchema } from "../../lib/limites.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { runWithContext } from "../../lib/prisma.js";
@@ -132,11 +133,11 @@ tenantRoutes.patch("/tenants/:id", requireRole("super_admin"), async (req, res) 
   const id = z.string().uuid().parse(req.params.id);
   const body = z.union([
     z.object({ estado: z.enum(["activo", "suspendido"]) }).strict(),
-    z.object({ plan_id: z.string().uuid().nullable(), limites: limitesSchema, martina: z.boolean(), ciclo: z.enum(["mensual", "anual"]), prueba_hasta: z.string().date().nullable() }).partial().strict()
+    z.object({ plan_id: z.string().uuid().nullable(), desde: z.string().date(), limites: limitesSchema, funciones: funcionesSchema, ciclo: z.enum(["mensual", "anual"]), prueba_hasta: z.string().date().nullable() }).partial().strict()
       .refine((b) => Object.keys(b).length > 0, "No hay cambios para guardar.")
   ]).parse(req.body);
   const tenant = "estado" in body
     ? await cambiarEstado(req.auth!, id, body.estado)
-    : await tenants.updateTenantPlan(req.auth!, id, { planId: body.plan_id, limites: body.limites, martina: body.martina, ciclo: body.ciclo, pruebaHasta: body.prueba_hasta });
+    : await tenants.updateTenantPlan(req.auth!, id, { planId: body.plan_id, desde: body.desde, limites: body.limites, funciones: body.funciones, ciclo: body.ciclo, pruebaHasta: body.prueba_hasta });
   res.json({ tenant });
 });

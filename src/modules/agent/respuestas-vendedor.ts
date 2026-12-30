@@ -47,7 +47,7 @@ export async function aceptarRespuesta(auth: AccessClaims, id: string, input: Re
       const [habilitada] = await tx.$queryRaw<{id:string}[]>`SELECT o.id FROM martina_oportunidades o JOIN martina_coincidencias m USING(tenant_id,busqueda_id,propiedad_id,conversation_id)
         JOIN conversations c ON c.id=o.conversation_id JOIN tenants t ON t.id=o.tenant_id WHERE c.id=${id}::uuid AND o.id=${oportunidadId}::uuid
         AND o.descartada_at IS NULL AND c.permiso_novedades AND (c.canal='web' OR c.ultimo_mensaje_lead_at>now()-interval '24 hours'
-        OR (c.canal='whatsapp' AND EXISTS (SELECT FROM whatsapp_templates w WHERE w.id=t.novedades_plantilla_id AND w.status='APPROVED' AND w.deleted_at IS NULL)))`;
+        OR (c.canal='whatsapp' AND 'plantillas'=ANY(t.funciones_activas) AND EXISTS (SELECT FROM whatsapp_templates w WHERE w.id=t.novedades_plantilla_id AND w.status='APPROVED' AND w.deleted_at IS NULL)))`;
       if (!habilitada) throw new ApiError("CONFLICT","Revisá la vigencia de la oferta, el permiso de contacto y la ventana del canal.");
     }
     await takeLeadInTx(tx, auth, chat.leadId);

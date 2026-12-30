@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
+import { exigirEspacio } from "../../lib/espacio.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { requirePortal } from "./portal.js";
 import { runWithRentalContext } from "./management-context.js";
@@ -476,6 +477,8 @@ requestRoutes.post(
       type = detectRequestFile(data, typeof req.query.tipo === "string" ? req.query.tipo : undefined),
       file = randomUUID();
     const key = `${ctx.tenantId}/solicitudes/${ctx.userId}/${file}.${type.extension}`;
+    // Al inquilino o propietario que escribe por el portal no se lo corta por el plan de su inmobiliaria.
+    if (ctx.rol !== "portal") await exigirEspacio(ctx.tenantId, data.length);
     await savePrivateFile(key, data);
     try {
       await runWithRentalContext(

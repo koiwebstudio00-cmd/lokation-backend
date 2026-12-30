@@ -3,6 +3,7 @@ import { catalog, catalogQuery } from "./catalog.js";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { ApiError } from "../../lib/errors.js";
+import { exigirFuncion } from "../../lib/funciones.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 
@@ -271,6 +272,7 @@ async function state(tx: Tx, tenantId: string) {
       logoUrl: true,
       configSitio: true,
       sitePublished: true,
+      funcionesActivas: true,
       sitePublication: { select: { version: true } }
     }
   });
@@ -378,6 +380,7 @@ export async function writeSite(tx: Tx, tenantId: string, actorId: string, input
     throw new ApiError("CONFLICT", "El sitio cambió. Actualizá la página antes de guardar.");
   const { tenant } = current;
   const publish = input.accion === "publicar";
+  if (publish) exigirFuncion("web", tenant.funcionesActivas);
   let config = current.config;
   if (input.accion === "perfil") {
     const { horarios, imagen_movil_url, imagen_equipo_url, ...fields } = input.perfil;
