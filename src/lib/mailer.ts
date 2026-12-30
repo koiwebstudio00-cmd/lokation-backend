@@ -15,8 +15,7 @@ export function mailConfigured(): boolean {
 
 let _transporter: Transporter | null = null;
 
-function transporter(): Transporter | null {
-  if (!config.SMTP_HOST) return null;
+function transporter(): Transporter {
   _transporter ??= nodemailer.createTransport({
     host: config.SMTP_HOST,
     port: config.SMTP_PORT,
@@ -29,34 +28,36 @@ function transporter(): Transporter | null {
   return _transporter;
 }
 
-/** true significa que el proveedor aceptó el envío, no que llegó a la bandeja. */
-export async function sendMail(mail: Mail): Promise<boolean> {
+/** `ok`: el proveedor aceptó el envío, no que llegó a la bandeja. */
+export type Entrega = { ok: true; id?: string } | { ok: false; error: string };
+/** Con `clave`, repetir el mismo envío no manda dos correos. */
+export async function entregar(mail: Mail, clave?: string): Promise<Entrega> {
+  if (!mailConfigured()) {
+    console.info("[mail-dev] envío omitido: configurar RESEND_API_KEY y EMAIL_FROM.");
+    return { ok: false, error: "Falta configurar el correo en el servidor." };
+  }
   try {
     if (config.RESEND_API_KEY) {
       const response = await fetch("https://api.resend.com/emails", {
         method: "POST",
-        headers: { Authorization: `Bearer ${config.RESEND_API_KEY}`, "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${config.RESEND_API_KEY}`, "Content-Type": "application/json", ...(clave && { "Idempotency-Key": clave }) },
         body: JSON.stringify({ from: config.EMAIL_FROM, ...mail }),
         signal: AbortSignal.timeout(mail.attachments ? 30_000 : 4000)
       });
-      if (!response.ok) throw new Error("Resend rejected request");
-      const data = await response.json() as { id?: string };
-      if (!data.id) throw new Error("Missing message id");
-      return true;
+      const { id } = response.ok ? await response.json() as { id?: string } : {};
+      if (id) return { ok: true, id };
+      console.error("[mail] el proveedor no confirmó el envío");
+      return { ok: false, error: `El proveedor de correo lo rechazó (código ${response.status}).` };
     }
-    const t = transporter();
-    if (!t) {
-      console.info("[mail-dev] envío omitido: configurar RESEND_API_KEY y EMAIL_FROM.");
-      return false;
-    }
-    await t.sendMail({ from: config.EMAIL_FROM, ...mail, attachments: mail.attachments?.map((a) => ({ ...a, encoding: "base64" })) });
-    return true;
+    await transporter().sendMail({ from: config.EMAIL_FROM, ...mail, attachments: mail.attachments?.map((a) => ({ ...a, encoding: "base64" })) });
+    return { ok: true };
   } catch {
     // No registrar tokens, destinatarios ni respuestas del proveedor.
     console.error("[mail] el proveedor no confirmó el envío");
-    return false;
+    return { ok: false, error: "El proveedor de correo no respondió." };
   }
 }
+export const sendMail = async (mail: Mail) => (await entregar(mail)).ok;
 
 export function invitationEmail(to: string, token: string, tenantNombre: string): Mail {
   return {

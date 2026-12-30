@@ -38,6 +38,9 @@ function totp(secret: string, email = "") {
 export async function audit(tx: Tx, actorId: string, action: string, targetId = actorId, detalle: Prisma.InputJsonObject = {}) {
   await tx.platformAudit.createMany({ data: { actorId, action, targetId, detalle } });
 }
+/** Al dueño de la cuenta, cuando algo cambia en su forma de entrar. */
+export const avisarAcceso = (tx: Tx, userId: string, texto: string) =>
+  tx.$executeRaw`SELECT avisar_desde_api('acceso', 'Cambios en tu acceso', ${texto + " Si no fuiste vos, avisale al resto del equipo."}, '/perfil', ${userId}::uuid)`;
 /** Lo que cambió, listo para leer. Sin diferencia no queda registrado. */
 export function cambios(campos: Record<string, [antes: string | number | null | undefined, despues: string | number | null | undefined]>) {
   return { cambios: Object.entries(campos).map(([campo, [antes, despues]]) => ({ campo, antes: String(antes ?? ""), despues: String(despues ?? "") })).filter((c) => c.antes !== c.despues) };
@@ -105,6 +108,7 @@ export async function enableTotp(userId: string, code: string) {
     if (!updated.count) throw invalid();
     await revoke(tx, userId);
     await audit(tx, userId, "security.2fa.enabled");
+    await avisarAcceso(tx, userId, "Se activó la verificación en dos pasos.");
     return { recoveryCodes };
   });
 }
@@ -114,6 +118,7 @@ export async function disableTotp(userId: string, password: string, otp: string)
     await tx.userSecurity.deleteMany({ where: { userId } });
     await revoke(tx, userId);
     await audit(tx, userId, "security.2fa.disabled");
+    await avisarAcceso(tx, userId, "Se desactivó la verificación en dos pasos.");
     return { ok: true };
   });
 }
@@ -125,6 +130,7 @@ export async function changeOwnPassword(userId: string, newPassword: string, otp
     await tx.user.update({ where: { id: userId }, data: { passwordHash: await hashPassword(newPassword) } });
     await revoke(tx, userId);
     await audit(tx, userId, "security.password.changed");
+    await avisarAcceso(tx, userId, "Cambió tu contraseña.");
     return { ok: true };
   });
 }
@@ -165,6 +171,7 @@ export async function registerPasskey(userId: string, challengeId: string, respo
     await tx.passkey.create({ data: { id: credential.id, userId, publicKey: Buffer.from(credential.publicKey),
       counter: BigInt(credential.counter), transports: credential.transports ?? [], nombre } });
     await audit(tx, userId, "security.passkey.created");
+    await avisarAcceso(tx, userId, "Se agregó una passkey.");
     return { ok: true };
   });
 }
@@ -194,6 +201,7 @@ export async function removePasskey(userId: string, id: string, password: string
     if (!(await tx.passkey.deleteMany({ where: { userId, id } })).count) throw new ApiError("NOT_FOUND", "Passkey no encontrada.");
     await revoke(tx, userId);
     await audit(tx, userId, "security.passkey.deleted");
+    await avisarAcceso(tx, userId, "Se quitó una passkey.");
     return { ok: true };
   });
 }

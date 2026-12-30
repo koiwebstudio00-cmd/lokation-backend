@@ -7,9 +7,10 @@ import { tieneFuncion } from "../../lib/funciones.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { randomToken, sha256, addDays, addHours } from "../../lib/tokens.js";
 import { hashPassword, verifyPassword } from "../../lib/passwords.js";
-import { mailConfigured, sendMail } from "../../lib/mailer.js";
+import { mailConfigured } from "../../lib/mailer.js";
 import { config } from "../../config.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
+import { enviarCorreo } from "../avisos/correos.js";
 import { readRentalPdf } from "../../lib/rental-documents-storage.js";
 
 type PortalIdentity = { accountId: string; tenantId: string; slug: string };
@@ -92,8 +93,8 @@ rentalPortalRoutes.post("/rental-people/:id/portal-invite", requireAuth, require
     return tenant;
   });
   const path = `/portal/${tenant.slug}/activar?token=${token}`;
-  const delivered = await sendMail({ to: person.email!, subject: `Acceso al portal de ${tenant.nombre}`,
-    text: `Te invitaron a consultar tus alquileres en ${tenant.nombre}.\n\nActivá el acceso (vence en 7 días):\n${config.FRONT_URL}${path}` });
+  const delivered = await enviarCorreo({ to: person.email!, subject: `Acceso al portal de ${tenant.nombre}`,
+    text: `Te invitaron a consultar tus alquileres en ${tenant.nombre}.\n\nActivá el acceso (vence en 7 días):\n${config.FRONT_URL}${path}` }, { tipo: "portal", tenantId: auth.tenantId });
   if (!delivered && config.NODE_ENV === "production") {
     await runWithContext(authCtx, (tx) => tx.rentalPortalInvitation.delete({ where: { tokenHash: sha256(token) } }));
     throw new ApiError("CONFLICT", "El correo no pudo enviarse. Intentá nuevamente.");
@@ -163,12 +164,12 @@ rentalPortalRoutes.post("/portal/:slug/forgot-password", limiter, async (req, re
     const token = randomToken();
     await tx.rentalPortalPasswordReset.create({ data: { tenantId: tenant.id, accountId: account.id,
       tokenHash: sha256(token), expiresAt: addHours(1) } });
-    return { token, to: account.email, tenantName: tenant.nombre };
+    return { token, to: account.email, tenantId: tenant.id, tenantName: tenant.nombre };
   });
   if (result) {
     const path = `/portal/${requestedSlug}/restablecer?token=${result.token}`;
-    const sent = await sendMail({ to: result.to, subject: `Restablecer acceso a ${result.tenantName}`,
-      text: `Para crear una contraseña nueva abrí este enlace (vence en 1 hora):\n${config.FRONT_URL}${path}\n\nSi no lo pediste, ignorá este mensaje.` });
+    const sent = await enviarCorreo({ to: result.to, subject: `Restablecer acceso a ${result.tenantName}`,
+      text: `Para crear una contraseña nueva abrí este enlace (vence en 1 hora):\n${config.FRONT_URL}${path}\n\nSi no lo pediste, ignorá este mensaje.` }, { tipo: "portal", tenantId: result.tenantId });
     if (!sent && config.NODE_ENV === "production") throw new ApiError("CONFLICT", "No pudimos enviar el correo.");
     if (config.NODE_ENV !== "production") { res.json({ ok: true, dev_reset_url: path }); return; }
   }

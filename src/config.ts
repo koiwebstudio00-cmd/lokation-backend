@@ -32,13 +32,13 @@ const envSchema = z.object({
   FRONT_URL: z.string().default("http://localhost:3005"),
   // Resend tiene prioridad sobre SMTP. Sin proveedor, desarrollo omite envíos.
   RESEND_API_KEY: z.string().optional(),
+  // Para saber si cada correo llegó y se abrió. Sin esto queda en "enviado".
+  RESEND_WEBHOOK_SECRET: z.string().optional(),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().default(587),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   EMAIL_FROM: z.string().default("Plataforma <no-reply@localhost>"),
-  // Casilla de Koi que recibe los reportes de error y problemas del panel.
-  SUPPORT_EMAIL: z.string().email().optional().or(z.literal("").transform(() => undefined)),
   // Archivos en el disco persistente del VPS: imágenes públicas servidas en
   // /media y documentos privados en LOCAL_STORAGE_DIR/private.
   LOCAL_STORAGE_DIR: z.string().default("./storage"),

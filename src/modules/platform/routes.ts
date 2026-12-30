@@ -99,7 +99,7 @@ platformRoutes.delete("/platform/tenants/:id", async (req, res) => {
 });
 platformRoutes.get("/platform/inicio", async (req, res) => res.json(await inicio(req.auth!)));
 platformRoutes.get("/platform/actividad", async (req, res) => {
-  const filtro = z.object({ inmobiliaria: uuid.optional(), persona: uuid.optional(), tipo: z.enum(["clientes", "pagos", "planes", "equipo"]).optional(),
+  const filtro = z.object({ inmobiliaria: uuid.optional(), persona: uuid.optional(), tipo: z.enum(["clientes", "pagos", "planes", "avisos", "equipo"]).optional(),
     pagina: z.coerce.number().int().min(1).max(10_000).default(1) }).parse(req.query);
   res.json(await clientes.actividad(req.auth!, filtro));
 });

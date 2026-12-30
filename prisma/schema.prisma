@@ -2109,6 +2109,9 @@ model Notification {
   href          String
   readAt        DateTime?      @map("read_at") @db.Timestamptz(6)
   createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Solo en los avisos de Cubiko. Los del trabajo de la inmobiliaria no llevan.
+  tipo          String?
+  envioId       String?        @map("envio_id") @db.Uuid
   user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   tenant        Tenant?        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   pushSalientes PushSaliente[]
@@ -2121,7 +2124,8 @@ model Notification {
 // instalada). RLS: cada persona los suyos; el worker para enviar.
 model PushSubscription {
   id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId  String    @map("tenant_id") @db.Uuid
+  /// Nulo en los de un superadministrador.
+  tenantId  String?   @map("tenant_id") @db.Uuid
   userId    String    @map("user_id") @db.Uuid
   endpoint  String    @unique
   p256dh    String
@@ -2130,7 +2134,7 @@ model PushSubscription {
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   ultimoUso DateTime? @map("ultimo_uso") @db.Timestamptz(6)
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
@@ -2142,7 +2146,7 @@ model PushSubscription {
 // campana) y el aviso de prueba del perfil; la vacía modules/push/worker.ts.
 model PushSaliente {
   id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId       String    @map("tenant_id") @db.Uuid
+  tenantId       String?   @map("tenant_id") @db.Uuid
   userId         String    @map("user_id") @db.Uuid
   notificationId String?   @map("notification_id") @db.Uuid
   tipo           String
@@ -2156,13 +2160,95 @@ model PushSaliente {
   error          String?
   enviadoAt      DateTime? @map("enviado_at") @db.Timestamptz(6)
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// El tipo, en los avisos de Cubiko.
+  aviso          String?
+  envioId        String?   @map("envio_id") @db.Uuid
 
-  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant       Tenant?       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   notification Notification? @relation(fields: [notificationId], references: [id])
 
   @@index([tenantId, createdAt(sort: Desc)])
   @@map("push_salientes")
+}
+
+/// Cola e historial de correos de la plataforma. `texto` nulo: no se guarda ni se reintenta desde acá.
+model CorreoSaliente {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String?   @map("tenant_id") @db.Uuid
+  userId         String?   @map("user_id") @db.Uuid
+  tipo           String
+  envioId        String?   @map("envio_id") @db.Uuid
+  para           String?
+  asunto         String
+  texto          String?
+  enlace         String?
+  estado         String    @default("pendiente")
+  intentos       Int       @default(0)
+  proximoIntento DateTime  @default(now()) @map("proximo_intento") @db.Timestamptz(6)
+  reclamadoAt    DateTime? @map("reclamado_at") @db.Timestamptz(6)
+  error          String?
+  proveedorId    String?   @unique @map("proveedor_id")
+  enviadoAt      DateTime? @map("enviado_at") @db.Timestamptz(6)
+  entregadoAt    DateTime? @map("entregado_at") @db.Timestamptz(6)
+  abiertoAt      DateTime? @map("abierto_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([createdAt(sort: Desc)], map: "correos_salientes_fecha")
+  @@map("correos_salientes")
+}
+
+/// Por dónde le llega cada aviso a un superadministrador, si cambió lo que viene de `tipos_aviso`.
+model PreferenciaAviso {
+  userId  String  @map("user_id") @db.Uuid
+  tipo    String
+  campana Boolean
+  correo  Boolean
+  push    Boolean
+
+  @@id([userId, tipo])
+  @@map("preferencias_avisos")
+}
+
+/// Los que Cubiko manda solo a las inmobiliarias. Sin `titulo` o `texto` propios, van los originales.
+model AvisoAutomatico {
+  tipo           String   @id
+  nombre         String
+  orden          Int
+  campana        Boolean
+  correo         Boolean
+  push           Boolean
+  tituloOriginal String   @map("titulo_original")
+  textoOriginal  String   @map("texto_original")
+  variables      String[]
+  titulo         String?
+  texto          String?
+
+  @@map("avisos_automaticos")
+}
+
+/// Un aviso escrito por la plataforma para las inmobiliarias. Lo manda `enviar_programados()`.
+model Envio {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clase         String
+  titulo        String
+  texto         String
+  enlace        String    @default("/notificaciones")
+  campana       Boolean
+  correo        Boolean
+  push          Boolean
+  destino       Json
+  equipo        Boolean   @default(false)
+  fijoHasta     DateTime? @map("fijo_hasta") @db.Date
+  programadoPara DateTime @default(now()) @map("programado_para") @db.Timestamptz(6)
+  estado        String    @default("programado")
+  inmobiliarias Int?
+  personas      Int?
+  enviadoAt     DateTime? @map("enviado_at") @db.Timestamptz(6)
+  creadoPor     String?   @map("creado_por") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("envios")
 }
 
 // Datos internos de una propiedad (1 a 1). Nunca salen por el sitio, el export,

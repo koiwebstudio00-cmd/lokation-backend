@@ -1,9 +1,9 @@
-import { mailConfigured } from "../../lib/mailer.js";
 import { ApiError } from "../../lib/errors.js";
 import { config } from "../../config.js";
-import { invitationEmail, resetEmail, sendMail } from "../../lib/mailer.js";
+import { invitationEmail, mailConfigured, resetEmail } from "../../lib/mailer.js";
 import { hashPassword, verifyPassword } from "../../lib/passwords.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
+import { enviarCorreo } from "../avisos/correos.js";
 import {
   addDays,
   addHours,
@@ -170,7 +170,7 @@ export async function crearEnlaceDeClave(email: string) {
     await tx.passwordReset.create({
       data: { userId: user.id, tokenHash: sha256(token), expiresAt: addHours(RESET_TTL_HOURS) }
     });
-    return { enviado: await sendMail(resetEmail(user.email, token)),
+    return { enviado: await enviarCorreo(resetEmail(user.email, token), { tipo: "clave", tenantId: user.tenantId, userId: user.id }),
       devUrl: config.NODE_ENV !== "production" && !mailConfigured() ? `${config.FRONT_URL}/actualizar-clave?token=${token}` : undefined };
   });
 }
@@ -258,7 +258,7 @@ export async function createInvitation(
       expiresAt: addDays(INVITATION_TTL_DAYS)
     }
   });
-  const delivered = await sendMail(invitationEmail(data.email, token, tenantNombre));
+  const delivered = await enviarCorreo(invitationEmail(data.email, token, tenantNombre), { tipo: "invitacion", tenantId: data.tenantId }, tx);
   if (mailConfigured() && !delivered) {
     throw new ApiError("INTERNAL", "No pudimos enviar la invitación. Probá de nuevo.");
   }

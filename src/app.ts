@@ -57,6 +57,8 @@ import { publicSiteRoutes } from "./modules/public-site/routes.js";
 import { tenantRoutes } from "./modules/tenants/routes.js";
 import { userRoutes } from "./modules/users/routes.js";
 import { webhookRoutes } from "./modules/webhooks/routes.js";
+import { avisosRoutes } from "./modules/avisos/routes.js";
+import { resendWebhookRoutes } from "./modules/avisos/webhook.js";
 
 export function buildApp() {
   const app = express();
@@ -83,6 +85,7 @@ export function buildApp() {
   // JSON re-serializado. Fuera de /v1 a propósito (regla 12: /v1 es el
   // contrato versionado; esto es transporte de un proveedor externo).
   app.use("/webhooks/zernio", express.raw({ type: "*/*", limit: "1mb" }), zernioWebhookRoutes);
+  app.use("/webhooks/resend", express.raw({ type: "*/*", limit: "1mb" }), resendWebhookRoutes);
   app.use("/media", localStorageRouter());
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
@@ -98,6 +101,7 @@ export function buildApp() {
   v1.use(rentalTermsRoutes);
   v1.use(notificationRoutes);
   v1.use(pushRoutes);
+  v1.use(avisosRoutes);
   v1.use(authRoutes);
   v1.use(platformRoutes);
   v1.use(suscripcionRoutes);

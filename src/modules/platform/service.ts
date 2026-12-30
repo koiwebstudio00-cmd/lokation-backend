@@ -5,7 +5,7 @@ import { hashPassword } from "../../lib/passwords.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { suscripcionDe } from "../suscripcion/service.js";
 import { clienteSelect } from "./clientes.js";
-import { audit, cambios, revoke } from "./security.js";
+import { audit, avisarAcceso, cambios, revoke } from "./security.js";
 const safe = { id: true, nombre: true, email: true, estado: true, createdAt: true } as const;
 export async function listOperators(auth: AccessClaims) {
   return runWithContext(auth, (tx) => tx.user.findMany({ where: { rol: "super_admin", deletedAt: null }, select: safe, orderBy: { createdAt: "asc" } }));
@@ -33,6 +33,7 @@ export async function updateOperator(auth: AccessClaims, id: string, data: { nom
     if (data.email && await tx.user.findFirst({ where: { email: data.email, id: { not: id } } })) throw new ApiError("CONFLICT", "Ese email ya tiene una cuenta.");
     const user = await tx.user.update({ where: { id }, data: { ...data, ...(data.email ? { googleSubject: null } : {}), ...(remove ? { deletedAt: new Date(), estado: "inactivo" as const } : {}) }, select: safe });
     if (remove || data.estado || data.email) await revoke(tx, id);
+    if (id !== auth.userId) await avisarAcceso(tx, id, "Otro superadministrador cambió los datos de tu cuenta.");
     await audit(tx, auth.userId, remove ? "operator.deleted" : "operator.updated", id, { persona: user.nombre, ...cambios(remove ? {} : { Nombre: [target.nombre, user.nombre], Correo: [target.email, user.email], Estado: [target.estado, user.estado] }) });
     return user;
   });

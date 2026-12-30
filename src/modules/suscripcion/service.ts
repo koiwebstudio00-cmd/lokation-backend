@@ -2,9 +2,10 @@
 import { ApiError } from "../../lib/errors.js";
 import { espacioUsadoMb } from "../../lib/espacio.js";
 import type { Limites } from "../../lib/limites.js";
-import { dataCopyEmail, mailConfigured, sendMail } from "../../lib/mailer.js";
+import { dataCopyEmail, mailConfigured } from "../../lib/mailer.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
+import { enviarCorreo } from "../avisos/correos.js";
 import { audit } from "../platform/security.js";
 import { rentalDay } from "../rentals/billing.worker.js";
 import type { ReceiptIssuer } from "../rentals/receipt-pdf.js";
@@ -120,7 +121,7 @@ export async function enviarDatos(auth: AccessClaims, tenantId: string, por: "co
   const { id, user, tenant } = await pedidoPendiente(auth, tenantId);
   if (por === "correo") {
     if (!mailConfigured()) throw new ApiError("CONFLICT", "Falta configurar el correo en el servidor. Descargá el archivo y mandalo vos.");
-    if (!await sendMail(dataCopyEmail(user.email, user.nombre, tenant.nombre, await copiaDeDatos(tenantId, user.id)))) {
+    if (!await enviarCorreo(dataCopyEmail(user.email, user.nombre, tenant.nombre, await copiaDeDatos(tenantId, user.id)), { tipo: "datos", tenantId, userId: user.id })) {
       throw new ApiError("CONFLICT", "No se pudo enviar el correo. Probá de nuevo o descargá el archivo y mandalo vos.");
     }
   }

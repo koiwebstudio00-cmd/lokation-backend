@@ -3,10 +3,11 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { ApiError } from "../../lib/errors.js";
-import { paymentReminderEmail, sendMail } from "../../lib/mailer.js";
+import { paymentReminderEmail } from "../../lib/mailer.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { deletePrivateFile, detectPrivateFile, readPrivateFile, savePrivateFile } from "../../lib/rental-documents-storage.js";
 import type { AccessClaims } from "../../lib/tokens.js";
+import { enviarCorreo } from "../avisos/correos.js";
 import { audit, cambios } from "../platform/security.js";
 import { cuentaDe, iso, type Transferencia } from "./service.js";
 
@@ -18,8 +19,6 @@ async function inmobiliaria(tx: Tx, id: string) {
   if (!tenant) throw new ApiError("NOT_FOUND", "La inmobiliaria no existe.");
   return tenant;
 }
-const avisar = (tx: Tx, tenantId: string, titulo: string, texto: string) =>
-  tx.$queryRaw<{ nombre: string; email: string }[]>`SELECT * FROM avisar_administradores(${tenantId}::uuid, ${titulo}, ${texto}, '/cuenta')`;
 
 /* ── Pagos ───────────────────────────────────────────────────────────── */
 
@@ -34,7 +33,7 @@ export async function registrarPago(auth: AccessClaims, tenantId: string, pago: 
     const creado = await tx.pagoSuscripcion.create({ data: { ...pago, fecha: new Date(pago.fecha), desde: new Date(pago.desde), hasta: new Date(pago.hasta),
       nota: pago.nota || null, tenantId, creadoPor: auth.userId } });
     await audit(tx, auth.userId, "tenant.pago.registrado", tenantId, { importe: dinero(pago.moneda, pago.importe), desde: pago.desde, hasta: pago.hasta });
-    await avisar(tx, tenantId, "Pago registrado", `Recibimos tu pago de ${dinero(pago.moneda, pago.importe)}. Cubre hasta el ${dia(pago.hasta)}.`);
+    await tx.$executeRaw`SELECT avisar_pago(${tenantId}::uuid, ${dinero(pago.moneda, pago.importe)}, ${dia(pago.hasta)})`;
     return publico(creado);
   });
 }
@@ -123,11 +122,11 @@ export async function recordarPago(auth: AccessClaims, tenantId: string) {
     if (!cuenta.vence || !["prueba", "al_dia", "vencida"].includes(cuenta.estado)) throw new ApiError("CONFLICT", "La cuenta no tiene un vencimiento para recordar.");
     const importe = cuenta.precio != null ? ` Son ${dinero(cuenta.moneda!, cuenta.precio)}.` : "";
     const texto = `Tu plan ${cuenta.estado === "vencida" ? "venció" : "vence"} el ${dia(cuenta.vence)}.${importe}`;
-    const destinos = await avisar(tx, tenantId, "Recordatorio de pago", texto);
+    const destinos = await tx.$queryRaw<{ nombre: string; email: string }[]>`SELECT * FROM avisar_administradores(${tenantId}::uuid, 'Recordatorio de pago', ${texto}, '/cuenta')`;
     if (!destinos.length) throw new ApiError("CONFLICT", "La inmobiliaria no tiene un administrador activo para avisarle.");
     await audit(tx, auth.userId, "tenant.pago.recordatorio", tenantId, { vence: iso(cuenta.vence) });
     return { nombre, cuenta: texto, transferencia: ((await tx.ajustesPlataforma.findUnique({ where: { id: true } }))?.transferencia ?? {}) as Transferencia, destinos };
   });
-  const enviados = await Promise.all(destinos.map((d) => sendMail(paymentReminderEmail(d.email, d.nombre, nombre, cuenta, transferencia))));
+  const enviados = await Promise.all(destinos.map((d) => enviarCorreo(paymentReminderEmail(d.email, d.nombre, nombre, cuenta, transferencia), { tipo: "recordatorio", tenantId })));
   return { correos: enviados.filter(Boolean).length };
 }

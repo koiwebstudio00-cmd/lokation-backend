@@ -433,6 +433,24 @@ Solo `super_admin`. Los meses son calendario, en horario de Tucumán, y se compa
 
 Cada dato es `{ tema, clave, valor }`. Los totales son la suma de las filas de cada inmobiliaria (`estadisticas()` en la base), y las consultas y chats siguen la misma regla que sus propias analíticas: no cuentan las pruebas del panel. El costo de IA (`ia_costo`, con clave `uso|modelo`) falta si el modelo no tenía precio ese mes. El ingreso esperado y las cantidades a fin de mes salen de `fotos_mensuales`, desde diciembre de 2026.
 
+### Avisos de Cubiko
+
+Solo `super_admin`, bajo `/platform/avisos`. Los avisos del trabajo de cada inmobiliaria (consultas, alquileres) son otra cosa y no pasan por acá.
+
+| Ruta | Resultado |
+| --- | --- |
+| `GET /preferencias`, `PUT /preferencias/:tipo` | Los activadores de quien está en la sesión: `{ campana, correo, push }` por tipo |
+| `POST /alcance` | `{ destino, equipo }` devuelve cuántas `inmobiliarias` y `personas` lo recibirían |
+| `GET /envios`, `POST /envios` | Avisos escritos a mano. `destino` es `{ a: "todas" }` o `{ a: "plan" \| "cuenta" \| "elegidas", valores }`; con `programadoPara` sale después y con `fijoHasta` queda arriba en el panel |
+| `POST /envios/:id/cancelar` | Solo si todavía no salió |
+| `GET /automaticos`, `PUT /automaticos/:tipo` | Texto y canales de lo que Cubiko manda solo. Las variables van entre llaves; una que el aviso no conoce responde 400 |
+| `GET /historial` | Filtros `canal`, `estado`, `inmobiliaria`, `envio` y `pagina`. Últimos 90 días |
+| `POST /historial/:canal/:id/reintentar` | `correo` o `push` fallidos. Las invitaciones y las claves no: llevan un enlace que no se guarda |
+
+En el panel, `GET /avisos-fijos` y `POST /avisos-fijos/:id/cerrar` son de la persona de la sesión. Las rutas de `/push` valen también para `super_admin`.
+
+Los correos salen de una cola con cuatro intentos en 36 minutos. `POST /webhooks/resend`, fuera de `/v1`, recibe de Resend si cada uno llegó, se abrió o rebotó; exige la firma con `RESEND_WEBHOOK_SECRET`.
+
 ### Gestión de clientes
 
 Todas exigen `super_admin`. Cada cambio queda en `platform_audit` con su `detalle`: `cambios: [{ campo, antes, despues }]` o datos sueltos.

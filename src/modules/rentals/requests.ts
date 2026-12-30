@@ -17,7 +17,7 @@ import {
   readRentalPdf,
   savePrivateFile,
 } from "../../lib/rental-documents-storage.js";
-import { sendMail } from "../../lib/mailer.js";
+import { enviarCorreo } from "../avisos/correos.js";
 
 export const requestRoutes = express.Router();
 const uuid = z.string().uuid();
@@ -99,13 +99,13 @@ async function append(
   >`SELECT request_notice_address(${id}::uuid) AS email`;
   return notice?.email;
 }
-async function notify(email: string | null | undefined, item: Item) {
+async function notify(email: string | null | undefined, item: Item, tenantId?: string) {
   if (email)
-    await sendMail({
+    await enviarCorreo({
       to: email,
       subject: `Solicitud ${item.code} · ${item.title}`,
       text: "Se actualizó tu solicitud de alquiler.",
-    });
+    }, { tipo: "portal", tenantId });
 }
 // Plan 2 §3.4: la conversación es con el inquilino. Si la cargó el equipo sin
 // indicar quién la pidió, se muestra el inquilino del contrato.
@@ -241,7 +241,7 @@ requestRoutes.post(prefix[0]!, async (req, res) => {
     const email = await append(tx, ctx, item!.id, { ...input, internal: true }, { section: "pedido" });
     return { item: item!, email };
   });
-  await notify(result.email, result.item);
+  await notify(result.email, result.item, ctx.tenantId);
   res
     .status(201)
     .json({ item: { id: result.item.id, number: result.item.number, code: result.item.code } });
@@ -313,7 +313,7 @@ requestRoutes.post("/rental-requests/:id/messages", async (req, res) => {
       throw new ApiError("CONFLICT", "La solicitud está cerrada.");
     return { item, email: await append(tx, ctx, id, input) };
   });
-  await notify(result.email, result.item);
+  await notify(result.email, result.item, ctx.tenantId);
   res.sendStatus(204);
 });
 const amountFields = z.object({
@@ -374,7 +374,7 @@ requestRoutes.post("/rental-requests/:id/entries", async (req, res) => {
     const internal = entry.section !== "avance" || !entry.shared;
     return { item, email: await append(tx, ctx, id, {...input, internal}, {...entry, operation_id: operationId}) };
   });
-  await notify(result.email, result.item);
+  await notify(result.email, result.item, ctx.tenantId);
   res.sendStatus(204);
 });
 const patch = z

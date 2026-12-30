@@ -1,10 +1,11 @@
 import { ApiError } from "../../lib/errors.js";
 import { exigirLugar } from "../../lib/limites.js";
-import { adminPasswordChangedEmail, sendMail } from "../../lib/mailer.js";
+import { adminPasswordChangedEmail } from "../../lib/mailer.js";
 import { hashPassword, verifyPassword } from "../../lib/passwords.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { createInvitation } from "../auth/service.js";
+import { enviarCorreo } from "../avisos/correos.js";
 
 const ctxOf = (a: AccessClaims) => ({
   userId: a.userId,
@@ -142,7 +143,7 @@ export async function adminChangePassword(
     });
 
     if (data.notify) {
-      await sendMail(adminPasswordChangedEmail(target.email, target.nombre, data.newPassword));
+      await enviarCorreo(adminPasswordChangedEmail(target.email, target.nombre, data.newPassword), { tipo: "clave", tenantId: target.tenantId, userId: target.id });
     }
   });
 }
