@@ -2,7 +2,7 @@
 // datos salen de `GET /tenants`; acá va lo que esa lista no trae.
 import { runWithContext } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
-import { conNombres } from "./clientes.js";
+import { conNombres, visibles } from "./clientes.js";
 
 const POR_TIPO = 20;
 export async function inicio(auth: AccessClaims) {
@@ -19,7 +19,7 @@ export async function inicio(auth: AccessClaims) {
         WHERE f.estado IN ('nuevo', 'en_revision') AND (c.created_at IS NULL OR c.autor_tenant_id IS NOT NULL) ORDER BY 5 LIMIT ${POR_TIPO}`,
       tx.$queryRaw<{ tenant_id: string; clave: string; limite: number }[]>`SELECT * FROM cupos_completos()`,
       tx.$queryRaw<{ tenant_id: string; pasos: Record<string, boolean> }[]>`SELECT * FROM puesta_en_marcha()`,
-      tx.platformAudit.findMany({ orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 8 }),
+      tx.platformAudit.findMany({ where: visibles(auth), orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 8 }),
       tx.incidente.findMany({ where: { resueltoAt: null }, orderBy: { desde: "asc" }, take: POR_TIPO, select: { id: true, tenantId: true, nombre: true, desde: true, tenant: { select: { nombre: true } } } })
     ]);
     return { invitaciones, sinComprobante, feedback, cupos, puesta, actividad: await conNombres(tx, actividad), incidentes };

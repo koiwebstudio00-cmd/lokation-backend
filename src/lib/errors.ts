@@ -44,3 +44,5 @@ export class ApiError extends Error {
 
 export const notFound = () =>
   new ApiError("NOT_FOUND", "El recurso no existe.");
+
+export const SOPORTE_NO_GUARDA = "Estás viendo el panel como soporte: no se puede guardar.";

@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { ZodError } from "zod";
-import { ApiError } from "../lib/errors.js";
+import { ApiError, SOPORTE_NO_GUARDA } from "../lib/errors.js";
 
 export function notFoundHandler(_req: Request, res: Response) {
   res.status(404).json({
@@ -38,6 +38,12 @@ export function errorHandler(
   // Cuerpo más grande que el límite de la ruta (por ejemplo, un comprobante de más de 10 MB).
   if (typeof err === "object" && err !== null && (err as { type?: string }).type === "entity.too.large") {
     res.status(413).json({ error: { code: "PAYLOAD_TOO_LARGE", message: "El archivo supera el tamaño permitido (10 MB)." } });
+    return;
+  }
+
+  // Una escritura dentro de una transacción de solo lectura (sesión de soporte).
+  if (err instanceof Error && /25006|read-only transaction/.test(err.message)) {
+    res.status(403).json({ error: { code: "FORBIDDEN", message: SOPORTE_NO_GUARDA } });
     return;
   }
 

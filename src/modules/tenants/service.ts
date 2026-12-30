@@ -28,7 +28,7 @@ export async function listTenants(auth: AccessClaims) {
       tx.$queryRaw<{ id: string; mensajes: number }[]>`
         SELECT tenant_id AS id, sum(cantidad)::int AS mensajes FROM consumo_mensual
         WHERE mes=mes_de(now()) AND concepto='mensaje' GROUP BY 1`,
-      resumenDeCuentas(tx),
+      resumenDeCuentas(tx, auth.nivel),
       tx.$queryRaw<{ id: string; ultimo: Date }[]>`SELECT u.tenant_id AS id, max(r.created_at) AS ultimo FROM refresh_tokens r JOIN users u ON u.id = r.user_id WHERE u.tenant_id IS NOT NULL GROUP BY 1`
     ]);
     const usados = new Map(consumo.map((c) => [c.id, c.mensajes])), ultimos = new Map(ingresos.map((i) => [i.id, i.ultimo]));

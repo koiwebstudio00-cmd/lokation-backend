@@ -27,7 +27,8 @@ describe.runIf(DB_AVAILABLE)("Inicio de la plataforma", () => {
     for (const tenantId of [vacia.id, a.tenant.id]) await db().invitation.create({ data: { tenantId, email: randomUUID().slice(0, 8) + "@x.test", rol: "admin", tokenHash: randomUUID(), expiresAt: new Date(), invitedBy: a.admin.id } });
     await db().pagoSuscripcion.createMany({ data: [null, new Date()].map((anuladoAt) => ({ tenantId: a.tenant.id, fecha: new Date(), desde: new Date(), hasta: new Date(), moneda: "USD", importe: 1, medio: "otro", anuladoAt })) });
     const reporte = (titulo: string, estado: "nuevo" | "resuelta" = "nuevo") => db().feedbackItem.create({ data: { tenantId: a.tenant.id, autorId: a.admin.id, tipo: "problema", titulo, descripcion: "Detalle del problema", estado } });
-    const comentar = (feedbackId: string, autorTenantId: string | null) => db().feedbackComentario.create({ data: { tenantId: a.tenant.id, feedbackId, autorId: a.admin.id, autorTenantId, cuerpo: "Respuesta" } });
+    // Uno por segundo: el orden no depende de que entren en el mismo milisegundo.
+    let segundo = 0; const comentar = (feedbackId: string, autorTenantId: string | null) => db().feedbackComentario.create({ data: { tenantId: a.tenant.id, feedbackId, autorId: a.admin.id, autorTenantId, cuerpo: "Respuesta", createdAt: new Date(Date.now() + 1000 * segundo++) } });
     await reporte("Sin respuesta"); await reporte("Resuelto", "resuelta");
     await comentar((await reporte("Respondido")).id, null);
     const vuelve = await reporte("Volvió a escribir"); await comentar(vuelve.id, null); await comentar(vuelve.id, a.tenant.id);

@@ -60,6 +60,7 @@ import { webhookRoutes } from "./modules/webhooks/routes.js";
 import { avisosRoutes } from "./modules/avisos/routes.js";
 import { resendWebhookRoutes } from "./modules/avisos/webhook.js";
 import { respaldoRoutes, saludRoutes } from "./modules/salud/routes.js";
+import { soporteRoutes } from "./modules/soporte/routes.js";
 
 export function buildApp() {
   const app = express();
@@ -105,6 +106,7 @@ export function buildApp() {
   v1.use(pushRoutes);
   v1.use(avisosRoutes);
   v1.use(saludRoutes);
+  v1.use(soporteRoutes);
   v1.use(authRoutes);
   v1.use(platformRoutes);
   v1.use(suscripcionRoutes);

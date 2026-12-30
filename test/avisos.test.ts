@@ -39,7 +39,7 @@ describe.runIf(DB_AVAILABLE)("Avisos de Cubiko", () => {
 
   it("cada superadministrador elige qué le llega y por dónde, y solo cambia lo suyo", async () => {
     const { body } = await plataforma.get("/platform/avisos/preferencias").expect(200);
-    expect(body.tipos).toHaveLength(12);
+    expect(body.tipos).toHaveLength(13);
     expect(body.tipos.find((t: { tipo: string }) => t.tipo === "datos")).toEqual({ tipo: "datos", nombre: "Pedido de una copia de los datos", campana: true, correo: true, push: false });
     await plataforma.enviar("put", "/platform/avisos/preferencias/datos", { campana: true, correo: false, push: false }).expect(200);
     await plataforma.enviar("put", "/platform/avisos/preferencias/inventado", { campana: true, correo: false, push: false }).expect(404);

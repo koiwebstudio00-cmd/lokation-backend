@@ -60,4 +60,12 @@ npm run admin -- set-rol --email <email> --rol admin|agente
 npm run admin -- set-password --email <email> [--password <pass>]
 ```
 
+Para un superadministrador que no puede entrar (perdió la clave, el celular de los dos pasos o lo suspendieron por error):
+
+```
+npm run build && npm run recuperar-superadmin -- <email>
+```
+
+Le da una clave nueva, que imprime una sola vez, quita sus dos pasos y sus passkeys, cierra sus sesiones y lo deja en nivel Completo. Al entrar tiene que activar los dos pasos de nuevo. En producción se corre desde la consola del contenedor de la API; el comando está en `deploy-runbook.md`.
+
 Sin `--password` genera una contraseña fuerte y la imprime una sola vez — preferible, porque así no queda en el historial del shell. `set-rol` replica la protección de "último admin" del endpoint `PATCH /users/:id`: no deja al tenant sin admins activos. En el VPS se corre desde la consola del contenedor de la API en Dokploy.

@@ -642,6 +642,8 @@ model PagoSuscripcion {
 model AjustesPlataforma {
   id            Boolean @id @default(true)
   transferencia Json    @default("{}")
+  /// WhatsApp, correo y horario de soporte, para las inmobiliarias.
+  contacto      Json    @default("{}")
 
   @@map("ajustes_plataforma")
 }
@@ -731,6 +733,7 @@ model User {
   pushSubscriptions PushSubscription[]
   pushSalientes     PushSaliente[]
   security          UserSecurity?
+  accesosSoporte    AccesoSoporte[]
   passkeys          Passkey[]
   notasCliente      ClienteNota[]
   pedidosPlan       PedidoPlan[]
@@ -738,6 +741,8 @@ model User {
   estado            UserEstado         @default(activo)
   // Avisos de la campana también al celular (PWA). Ver push_subscriptions.
   notifPush         Boolean            @default(false) @map("notif_push")
+  /// `completo` o `soporte`. Solo cambia algo en los superadministradores.
+  nivel             String             @default("completo")
   createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant                       Tenant?                  @relation(fields: [tenantId], references: [id])
@@ -1589,6 +1594,9 @@ model RefreshToken {
   revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
   userAgent String?   @map("user_agent")
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Une las renovaciones desde que la persona entró.
+  sesionId   String   @default(dbgenerated("gen_random_uuid()")) @map("sesion_id") @db.Uuid
+  iniciadaAt DateTime @default(now()) @map("iniciada_at") @db.Timestamptz(6)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -2277,6 +2285,33 @@ model Incidente {
 
   @@index([desde(sort: Desc)], map: "incidentes_fecha")
   @@map("incidentes")
+}
+
+/// Permiso de un administrador para que soporte vea su panel, sin guardar nada.
+model AccesoSoporte {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  otorgadoPor String    @map("otorgado_por") @db.Uuid
+  hasta       DateTime  @db.Timestamptz(6)
+  cortadoAt   DateTime? @map("cortado_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  administrador User    @relation(fields: [otorgadoPor], references: [id], onDelete: Cascade)
+  entradas    SoporteEntrada[]
+
+  @@index([tenantId, createdAt(sort: Desc)], map: "accesos_soporte_tenant")
+  @@map("accesos_soporte")
+}
+
+model SoporteEntrada {
+  id         String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accesoId   String        @map("acceso_id") @db.Uuid
+  operadorId String?       @map("operador_id") @db.Uuid
+  operador   String
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  acceso     AccesoSoporte @relation(fields: [accesoId], references: [id], onDelete: Cascade)
+
+  @@index([accesoId], map: "soporte_entradas_acceso")
+  @@map("soporte_entradas")
 }
 
 // Datos internos de una propiedad (1 a 1). Nunca salen por el sitio, el export,

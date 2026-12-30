@@ -9,6 +9,9 @@ import { revisarCanales, revisarSalud } from "../src/modules/salud/service.js";
 import { buildTestApp } from "./http-app.js";
 import { adminDb, DB_AVAILABLE, seedSuperAdmin, seedTenantWithUsers, TEST_PASSWORD, truncateAll } from "./helpers.js";
 
+// El disco de quien corre las pruebas puede estar lleno.
+vi.mock("node:fs/promises", async (original) => ({ ...await original<typeof import("node:fs/promises")>(), statfs: async () => ({ bavail: 50, blocks: 100, bsize: 1024 ** 3 }) }));
+
 describe.runIf(DB_AVAILABLE)("Salud del servicio", () => {
   const app = buildTestApp(), db = adminDb;
   let a: Awaited<ReturnType<typeof seedTenantWithUsers>>, b: typeof a, plataforma: Awaited<ReturnType<typeof sesion>>, admin: typeof plataforma;

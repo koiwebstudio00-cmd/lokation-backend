@@ -57,7 +57,9 @@ function toSafeUser(u: {
 export async function createSession(
   tx: Tx,
   user: Parameters<typeof toSafeUser>[0],
-  userAgent?: string
+  userAgent?: string,
+  /** La sesión que se renueva. Sin esto, empieza otra. */
+  previa?: { sesionId: string; iniciadaAt: Date }
 ): Promise<Session> {
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
   const currentUser = await tx.user.findUniqueOrThrow({ where: { id: user.id }, select: { authVersion: true, estado: true, deletedAt: true } });
@@ -74,8 +76,9 @@ export async function createSession(
     throw new ApiError("FORBIDDEN", "La cuenta de la inmobiliaria está suspendida.");
   }
   const refresh = randomToken();
-  await tx.refreshToken.create({
+  const { sesionId } = await tx.refreshToken.create({
     data: {
+      ...previa,
       userId: user.id,
       tokenHash: sha256(refresh),
       expiresAt: addDays(REFRESH_TTL_DAYS),
@@ -87,7 +90,8 @@ export async function createSession(
     userAuthVersion: currentUser.authVersion,
     tenantId: user.tenantId ?? undefined,
     authVersion: tenant?.authVersion,
-    rol: user.rol as AccessClaims["rol"]
+    rol: user.rol as AccessClaims["rol"],
+    sesion: sesionId
   });
   return { user: toSafeUser(user), access, refresh, csrf: randomToken() };
 }
@@ -141,7 +145,7 @@ export async function refresh(refreshToken: string, userAgent?: string): Promise
       where: { id: stored.id, revokedAt: null }, data: { revokedAt: new Date() }
     });
     if (!rotated.count) throw new ApiError("UNAUTHORIZED", "Sesión expirada o inválida.");
-    return createSession(tx, stored.user, userAgent);
+    return createSession(tx, stored.user, userAgent, { sesionId: stored.sesionId, iniciadaAt: stored.iniciadaAt });
   });
 }
 
@@ -271,7 +275,7 @@ export async function createInvitation(
   };
 }
 
-export async function me(ctx: AccessClaims): Promise<SafeUser & { funciones: string[] }> {
+export async function me(ctx: AccessClaims): Promise<SafeUser & { funciones: string[]; nivel?: string; falta2fa?: boolean; soporte?: boolean }> {
   return runWithContext(
     { userId: ctx.userId, tenantId: ctx.tenantId, rol: ctx.rol },
     async (tx) => {
@@ -281,7 +285,8 @@ export async function me(ctx: AccessClaims): Promise<SafeUser & { funciones: str
       });
       if (!user) throw new ApiError("UNAUTHORIZED", "Sesión inválida.");
       const { funcionesActivas = [], ...tenant } = user.tenant ?? {};
-      return { ...toSafeUser({ ...user, tenant: user.tenant && tenant as SafeUser["tenant"] }), funciones: funcionesActivas };
+      return { ...toSafeUser({ ...user, tenant: user.tenant && tenant as SafeUser["tenant"] }), funciones: funcionesActivas,
+        ...(ctx.rol === "super_admin" && { nivel: ctx.nivel, falta2fa: ctx.falta2fa }), ...(ctx.soporte && { soporte: true }) };
     }
   );
 }

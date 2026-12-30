@@ -2,6 +2,7 @@
 import { ApiError } from "../../lib/errors.js";
 import { espacioUsadoMb } from "../../lib/espacio.js";
 import type { Limites } from "../../lib/limites.js";
+import { sinImportes, type Nivel } from "../../lib/niveles.js";
 import { dataCopyEmail, mailConfigured } from "../../lib/mailer.js";
 import { latido } from "../../lib/latidos.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
@@ -91,14 +92,14 @@ export async function suscripcionDe(tx: Tx, tenant: { id: string; ciclo: string;
 }
 
 /** Estado de cuenta y pedidos pendientes, para el listado de inmobiliarias. */
-export async function resumenDeCuentas(tx: Tx) {
+export async function resumenDeCuentas(tx: Tx, nivel?: Nivel) {
   const [cuentas, solicitudes, pedidos] = await Promise.all([
     cuentasDe(tx),
     tx.solicitudDatos.findMany({ where: { enviadaAt: null }, select: { tenantId: true } }),
     tx.pedidoPlan.findMany({ where: { resueltoAt: null }, select: { tenantId: true } })
   ]);
   const piden = new Set(solicitudes.map((s) => s.tenantId)), cambian = new Set(pedidos.map((p) => p.tenantId));
-  return (id: string) => ({ cuenta: cuentas.get(id)!, pideDatos: piden.has(id), pidePlan: cambian.has(id) });
+  return (id: string) => ({ cuenta: sinImportes(cuentas.get(id)!, nivel), pideDatos: piden.has(id), pidePlan: cambian.has(id) });
 }
 
 async function pedidoPendiente(auth: AccessClaims, tenantId: string) {

@@ -25,7 +25,8 @@ export async function estadisticas(auth: AccessClaims, desde: string, hasta: str
   const numero = (mes: string) => +mes.slice(0, 4) * 12 + +mes.slice(5, 7);
   const n = numero(hasta) - numero(desde) + 1, inicio = mover(desde, 0), fin = mover(hasta, 1), previo = mover(desde, -n);
   return runWithContext(auth, async (tx) => {
-    const filas = (a: string, b: string) => tx.$queryRaw<Fila[]>`SELECT tenant_id, to_char(mes, 'YYYY-MM') AS mes, tema, clave, valor FROM estadisticas(${a}::date, ${b}::date, ${solo}::uuid)`;
+    // A Soporte no le llegan los ingresos ni el costo de IA.
+    const filas = (a: string, b: string) => tx.$queryRaw<Fila[]>`SELECT tenant_id, to_char(mes, 'YYYY-MM') AS mes, tema, clave, valor FROM estadisticas(${a}::date, ${b}::date, ${solo}::uuid) WHERE ${auth.nivel !== "soporte"} OR tema !~ '^(cobrado|esperado|ia_costo)'`;
     const respuesta = (a: string, b: string) => tx.$queryRaw<{ tenant_id: string | null; minutos: number | null }[]>`SELECT * FROM tiempos_de_respuesta(${a}::date, ${b}::date, ${solo}::uuid)`;
     const [actuales, anteriores, ahora, tiempos, tiemposAntes] = await Promise.all([filas(inicio, fin), filas(previo, inicio),
       tx.$queryRaw<(Dato & { tenant_id: string })[]>`SELECT * FROM estado_actual(${rentalDay()}::date, ${solo}::uuid)`, respuesta(inicio, fin), respuesta(previo, inicio)]);

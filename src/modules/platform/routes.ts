@@ -99,7 +99,7 @@ platformRoutes.delete("/platform/tenants/:id", async (req, res) => {
 });
 platformRoutes.get("/platform/inicio", async (req, res) => res.json(await inicio(req.auth!)));
 platformRoutes.get("/platform/actividad", async (req, res) => {
-  const filtro = z.object({ inmobiliaria: uuid.optional(), persona: uuid.optional(), tipo: z.enum(["clientes", "pagos", "planes", "avisos", "equipo"]).optional(),
+  const filtro = z.object({ inmobiliaria: uuid.optional(), persona: uuid.optional(), tipo: z.enum(["clientes", "pagos", "planes", "avisos", "equipo", "soporte"]).optional(),
     pagina: z.coerce.number().int().min(1).max(10_000).default(1) }).parse(req.query);
   res.json(await clientes.actividad(req.auth!, filtro));
 });
@@ -120,28 +120,27 @@ platformRoutes.post("/platform/plans/:id/estado", async (req, res) => {
 });
 platformRoutes.delete("/platform/plans/:id", async (req, res) => { await planes.deletePlan(req.auth!, uuid.parse(req.params.id)); res.status(204).end(); });
 platformRoutes.post("/platform/tenants/:id/pedido-plan/rechazar", async (req, res) => { await planes.rechazarPedido(req.auth!, uuid.parse(req.params.id)); res.json({ ok: true }); });
+const nivel = z.enum(["completo", "soporte"]);
 platformRoutes.get("/platform/operators", async (req, res) => res.json({ data: await platform.listOperators(req.auth!) }));
 platformRoutes.post("/platform/operators", limiter, async (req, res) => {
-  const body = z.object({ nombre: z.string().trim().min(2).max(120), email: z.string().email().max(254), password }).parse(req.body);
+  const body = z.object({ nombre: z.string().trim().min(2).max(120), email: z.string().email().max(254), password, nivel: nivel.default("completo") }).parse(req.body);
   res.status(201).json({ user: await platform.createOperator(req.auth!, body) });
 });
 platformRoutes.patch("/platform/operators/:id", async (req, res) => {
-  const body = z.object({ nombre: z.string().trim().min(2).max(120).optional(), email: z.string().email().max(254).optional(), estado: z.enum(["activo", "inactivo"]).optional() }).strict().parse(req.body);
+  const body = z.object({ nombre: z.string().trim().min(2).max(120).optional(), email: z.string().email().max(254).optional(), estado: z.enum(["activo", "inactivo"]).optional(), nivel: nivel.optional() }).strict().parse(req.body);
   res.json({ user: await platform.updateOperator(req.auth!, uuid.parse(req.params.id), body) });
 });
 platformRoutes.delete("/platform/operators/:id", async (req, res) => res.json({ user: await platform.updateOperator(req.auth!, uuid.parse(req.params.id), {}, true) }));
-platformRoutes.get("/platform/security", async (req, res) => res.json(await security.securityStatus(req.auth!.userId)));
+platformRoutes.post("/platform/operators/:id/sesiones", async (req, res) => { await platform.cerrarSesionesDe(req.auth!, uuid.parse(req.params.id)); res.json({ ok: true }); });
+platformRoutes.get("/platform/security", async (req, res) => res.json(await security.securityStatus(req.auth!)));
 platformRoutes.use("/platform/security", limiter);
 platformRoutes.post("/platform/security/password", async (req, res) => {
   const body = z.object({ newPassword: password, otp: z.string().max(100).optional() }).parse(req.body);
   res.json(await security.changeOwnPassword(req.auth!.userId, body.newPassword, body.otp));
 });
-platformRoutes.post("/platform/security/2fa/setup", async (req, res) => res.json(await security.setupTotp(req.auth!.userId, proof.parse(req.body).password)));
+platformRoutes.post("/platform/security/sesiones/cerrar", async (req, res) => { await security.cerrarSesiones(req.auth!, z.object({ id: uuid.optional() }).strict().parse(req.body).id); res.json({ ok: true }); });
+platformRoutes.post("/platform/security/2fa/setup", async (req, res) => { const { password, otp } = proof.parse(req.body); res.json(await security.setupTotp(req.auth!.userId, password, otp)); });
 platformRoutes.post("/platform/security/2fa/enable", async (req, res) => res.json(await security.enableTotp(req.auth!.userId, z.object({ code: z.string().regex(/^\d{6}$/) }).parse(req.body).code)));
-platformRoutes.post("/platform/security/2fa/disable", async (req, res) => {
-  const body = proof.extend({ otp: z.string().min(1).max(100) }).parse(req.body);
-  res.json(await security.disableTotp(req.auth!.userId, body.password, body.otp));
-});
 platformRoutes.post("/platform/security/passkeys/options", async (req, res) => {
   const body = proof.parse(req.body); res.json(await security.registrationOptions(req.auth!.userId, body.password, body.otp));
 });

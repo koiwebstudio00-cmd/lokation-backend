@@ -13,6 +13,8 @@ if (process.env.DATABASE_URL_TEST) {
   process.env.BANDEJA_LISTEN_URL = process.env.DATABASE_URL;
 }
 process.env.NODE_ENV = "test";
+// La verificación en dos pasos obligatoria se prueba en soporte.test.ts.
+process.env.EXIGIR_2FA = "false";
 // Fijo y conocido para los tests de firma del webhook de Zernio — no depende
 // de si el .env local tiene (o no) un secret real configurado.
 process.env.ZERNIO_WEBHOOK_SECRET = "test-zernio-secret";

@@ -156,12 +156,14 @@ export async function borrar(auth: AccessClaims, id: string, confirmacion: strin
   for (const carpeta of [id, `private/${id}`]) await rm(resolve(config.LOCAL_STORAGE_DIR, carpeta), { recursive: true, force: true });
 }
 
-export type FiltroActividad = { inmobiliaria?: string; persona?: string; tipo?: "clientes" | "pagos" | "planes" | "avisos" | "equipo"; pagina: number };
-const TIPOS = { clientes: { startsWith: "tenant." }, pagos: { startsWith: "tenant.pago." }, planes: { startsWith: "plan." }, avisos: { startsWith: "aviso." }, equipo: { startsWith: "operator." } } as const;
+export type FiltroActividad = { inmobiliaria?: string; persona?: string; tipo?: keyof typeof TIPOS; pagina: number };
+const TIPOS = { clientes: { startsWith: "tenant." }, pagos: { startsWith: "tenant.pago." }, planes: { startsWith: "plan." }, avisos: { startsWith: "aviso." }, equipo: { startsWith: "operator." }, soporte: { startsWith: "tenant.soporte." } } as const;
 const POR_PAGINA = 30;
+/** Soporte no ve lo de pagos, planes y ajustes, que trae importes. */
+export const visibles = (auth: AccessClaims) => auth.nivel === "soporte" ? { NOT: ["tenant.pago.", "plan.", "ajustes."].map((p) => ({ action: { startsWith: p } })) } : {};
 export async function actividad(auth: AccessClaims, f: FiltroActividad) {
   return runWithContext(auth, async (tx) => {
-    const where = { targetId: f.inmobiliaria, actorId: f.persona, action: f.tipo && TIPOS[f.tipo] };
+    const where = { ...visibles(auth), targetId: f.inmobiliaria, actorId: f.persona, action: f.tipo && TIPOS[f.tipo] };
     const [filas, total] = await Promise.all([
       tx.platformAudit.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: POR_PAGINA, skip: (f.pagina - 1) * POR_PAGINA }),
       tx.platformAudit.count({ where })

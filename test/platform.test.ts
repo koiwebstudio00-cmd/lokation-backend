@@ -67,7 +67,14 @@ describe.runIf(DB_AVAILABLE)("Plataforma: permisos, operadores y seguridad", () 
     expect((await session.agent.get("/v1/platform/security")).status).toBe(401);
     session = await login(owner.email, password, enabled.body.recoveryCodes[2]); expect(session.res.status).toBe(200);
     expect((await session.agent.post("/v1/users/me/password").set("x-csrf-token", session.csrf).send({ current_password: password, new_password: "bypass-123456" })).status).toBe(403);
-    expect((await session.agent.post("/v1/platform/security/2fa/disable").set("x-csrf-token", session.csrf).send({ password, otp: enabled.body.recoveryCodes[3] })).status).toBe(200);
+    // Pasarla a otra app: pide el código de la anterior, que sirve hasta confirmar la nueva.
+    await session.agent.post("/v1/platform/security/2fa/setup").set("x-csrf-token", session.csrf).send({ password }).expect(401);
+    const otra = await session.agent.post("/v1/platform/security/2fa/setup").set("x-csrf-token", session.csrf).send({ password, otp: enabled.body.recoveryCodes[3] }).expect(200), nueva = new OTPAuth.TOTP({ secret: otra.body.secret });
+    const cambiada = await session.agent.post("/v1/platform/security/2fa/enable").set("x-csrf-token", session.csrf).send({ code: nueva.generate() }).expect(200);
+    expect((await login(owner.email, password, enabled.body.recoveryCodes[4])).res.status).toBe(401);
+    expect((await login(owner.email, password, cambiada.body.recoveryCodes[0])).res.status).toBe(200);
+    // La recuperación por servidor la prueba soporte.test.ts.
+    await adminDb().userSecurity.deleteMany({ where: { userId: owner.id } });
     session = await login(owner.email, password); expect(session.res.status).toBe(200);
   });
   it("registra y autentica una passkey con firma real; rechaza origen incorrecto y replay", async () => {

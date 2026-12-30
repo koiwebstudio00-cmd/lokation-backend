@@ -5,6 +5,8 @@ const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().default(3000),
   DATABASE_URL: z.string().min(1),
+  // Ningún superadministrador usa la plataforma sin verificación en dos pasos. Se apaga solo en las pruebas.
+  EXIGIR_2FA: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
   SUPER_ADMIN_URL: z.string().url().default("http://localhost:3003"),
   GOOGLE_CLIENT_ID: z.string().optional(),
   SECURITY_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
@@ -115,6 +117,7 @@ if (config.NODE_ENV === "production") {
   if ((!config.LOCAL_STORAGE_DIR.startsWith("/") || !config.LOCAL_STORAGE_URL.startsWith("https://"))) {
     throw new Error("Almacenamiento local requiere LOCAL_STORAGE_DIR absoluto y LOCAL_STORAGE_URL HTTPS en producción.");
   }
+  if (!config.EXIGIR_2FA) throw new Error("EXIGIR_2FA no se puede apagar en producción.");
   if (!config.SUPER_ADMIN_URL.startsWith("https://")) throw new Error("SUPER_ADMIN_URL debe usar HTTPS en producción.");
   if (!config.JWT_SECRET) {
     throw new Error("JWT_SECRET es obligatorio en producción (openssl rand -hex 32).");

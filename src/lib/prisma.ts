@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Prisma, PrismaClient } from "@prisma/client";
 
 // 'auth', 'worker', 'export' y 'agent' son contextos internos (módulo auth,
@@ -42,6 +43,9 @@ export function getPrisma(): PrismaClient {
   return _prisma;
 }
 
+/** Dentro de `run`, ninguna transacción puede escribir, sin importar con qué rol se abra. Lo garantiza Postgres. */
+export const soloLectura = new AsyncLocalStorage<true>();
+
 /**
  * Ejecuta `fn` dentro de una transacción con el contexto RLS seteado
  * (SET LOCAL app.user_id / app.tenant_id / app.rol). Las policies de Postgres
@@ -59,6 +63,7 @@ export async function runWithContext<T>(
         set_config('app.tenant_id', ${ctx.tenantId ?? ""}, true),
         set_config('app.rol', ${ctx.rol}, true)
     `;
+    if (soloLectura.getStore()) await tx.$executeRaw`SET TRANSACTION READ ONLY`;
     return fn(tx);
   }, options);
 }

@@ -7,7 +7,7 @@ import { config, jwtSecret } from "../../config.js";
 import { ApiError } from "../../lib/errors.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { verifyPassword, hashPassword } from "../../lib/passwords.js";
-import { randomToken, sha256 } from "../../lib/tokens.js";
+import { randomToken, sha256, type AccessClaims } from "../../lib/tokens.js";
 import { createSession } from "../auth/service.js";
 
 const ctx = { rol: "auth" as const };
@@ -75,20 +75,29 @@ async function verifyOwner(tx: Tx, userId: string, password: string, otp?: strin
   await verifySecondFactor(tx, userId, otp);
   return user;
 }
-export async function securityStatus(userId: string) {
+export async function securityStatus({ userId, sesion }: AccessClaims) {
   return runWithContext(ctx, async (tx) => {
-    const [security, passkeys] = await Promise.all([
+    const [security, passkeys, sesiones] = await Promise.all([
       tx.userSecurity.findUnique({ where: { userId }, select: { enabled: true, recoveryHashes: true } }),
-      tx.passkey.findMany({ where: { userId }, select: { id: true, nombre: true, createdAt: true } })
+      tx.passkey.findMany({ where: { userId }, select: { id: true, nombre: true, createdAt: true } }),
+      tx.refreshToken.findMany({ where: { userId, revokedAt: null, expiresAt: { gt: new Date() } }, orderBy: { createdAt: "desc" }, select: { sesionId: true, userAgent: true, iniciadaAt: true, createdAt: true } })
     ]);
-    return { twoFactorEnabled: security?.enabled ?? false, recoveryCodesRemaining: security?.recoveryHashes.length ?? 0, passkeys };
+    return { twoFactorEnabled: security?.enabled ?? false, recoveryCodesRemaining: security?.recoveryHashes.length ?? 0, passkeys,
+      sesiones: sesiones.map(({ sesionId, ...s }) => ({ id: sesionId, ...s, actual: sesionId === sesion })) };
   });
 }
-export async function setupTotp(userId: string, password: string) {
+/** Una, o todas menos la que se está usando. */
+export async function cerrarSesiones({ userId, sesion }: AccessClaims, id?: string) {
+  await runWithContext(ctx, async (tx) => {
+    const { count } = await tx.refreshToken.updateMany({ where: { userId, revokedAt: null, sesionId: id ?? { not: sesion } }, data: { revokedAt: new Date() } });
+    if (!count) throw new ApiError("NOT_FOUND", "Esa sesión ya estaba cerrada.");
+    await audit(tx, userId, "security.sesiones");
+  });
+}
+/** Para activar los dos pasos o pasarlos a otra app. La anterior sirve hasta confirmar la nueva. */
+export async function setupTotp(userId: string, password: string, otp?: string) {
   return runWithContext(ctx, async (tx) => {
-    const security = await tx.userSecurity.findUnique({ where: { userId } });
-    if (security?.enabled) throw new ApiError("CONFLICT", "2FA ya está activado.");
-    const user = await verifyOwner(tx, userId, password);
+    const user = await verifyOwner(tx, userId, password, otp);
     const secret = new OTPAuth.Secret({ size: 20 }).base32;
     const data = { pendingSecret: encrypt(secret), pendingExpiresAt: new Date(Date.now() + 600000) };
     await tx.userSecurity.upsert({ where: { userId }, create: { userId, ...data }, update: data });
@@ -98,28 +107,18 @@ export async function setupTotp(userId: string, password: string) {
 export async function enableTotp(userId: string, code: string) {
   return runWithContext(ctx, async (tx) => {
     const security = await tx.userSecurity.findUnique({ where: { userId } });
-    if (!security?.pendingSecret || !security.pendingExpiresAt || security.pendingExpiresAt < new Date() || security.enabled) throw invalid();
+    if (!security?.pendingSecret || !security.pendingExpiresAt || security.pendingExpiresAt < new Date()) throw invalid();
     const delta = totp(decrypt(security.pendingSecret)).validate({ token: code, window: 1 });
     if (delta === null) throw invalid();
     const recoveryCodes = Array.from({ length: 10 }, () => randomBytes(8).toString("hex").toUpperCase());
-    const updated = await tx.userSecurity.updateMany({ where: { userId, enabled: false, pendingSecret: security.pendingSecret },
+    const updated = await tx.userSecurity.updateMany({ where: { userId, pendingSecret: security.pendingSecret },
       data: { enabled: true, secret: security.pendingSecret, pendingSecret: null, pendingExpiresAt: null,
         lastStep: Math.floor(Date.now() / 30000) + delta, recoveryHashes: recoveryCodes.map(sha256) } });
     if (!updated.count) throw invalid();
     await revoke(tx, userId);
-    await audit(tx, userId, "security.2fa.enabled");
-    await avisarAcceso(tx, userId, "Se activó la verificación en dos pasos.");
+    await audit(tx, userId, security.enabled ? "security.2fa.changed" : "security.2fa.enabled");
+    await avisarAcceso(tx, userId, security.enabled ? "Se cambió la app de la verificación en dos pasos." : "Se activó la verificación en dos pasos.");
     return { recoveryCodes };
-  });
-}
-export async function disableTotp(userId: string, password: string, otp: string) {
-  return runWithContext(ctx, async (tx) => {
-    await verifyOwner(tx, userId, password, otp);
-    await tx.userSecurity.deleteMany({ where: { userId } });
-    await revoke(tx, userId);
-    await audit(tx, userId, "security.2fa.disabled");
-    await avisarAcceso(tx, userId, "Se desactivó la verificación en dos pasos.");
-    return { ok: true };
   });
 }
 export async function changeOwnPassword(userId: string, newPassword: string, otp?: string) {

@@ -466,6 +466,28 @@ Un servicio caído o una tarea detenida abre un incidente, avisa a los diez minu
 
 `POST /webhooks/respaldo`, fuera de `/v1`, recibe el aviso de Dokploy al terminar cada respaldo, con `Authorization: Bearer` y `BACKUP_WEBHOOK_SECRET`.
 
+### Soporte y equipo
+
+`super_admin` tiene dos niveles, en `users.nivel`. `completo` puede todo. `soporte` solo usa las rutas de la lista de `src/lib/niveles.ts`; el resto responde 403, y una ruta nueva queda afuera hasta sumarla. No le llegan precios, pagos, ingresos ni costo de IA.
+
+Sin la verificación en dos pasos activa, un `super_admin` solo puede usar `/auth/*`, `/users/me` y `/platform/security/*`. `EXIGIR_2FA=false` la vuelve opcional en desarrollo; en producción la API no arranca así. `GET /auth/me` devuelve `nivel` y `falta2fa`.
+
+| Ruta | Quién | Resultado |
+| --- | --- | --- |
+| `GET/POST /platform/operators`, `PATCH/DELETE /platform/operators/:id` | Completo; Soporte solo lo lee | El equipo, con nivel, dos pasos, último ingreso y sesiones abiertas. Nadie cambia su propio nivel y siempre queda uno completo activo |
+| `POST /platform/operators/:id/sesiones` | Completo | Cierra todas las de esa persona |
+| `GET /platform/security`, `POST /platform/security/sesiones/cerrar` | Cada uno | Sus sesiones con el dispositivo. Con `{ id }` cierra una; sin `id`, todas menos la actual. Se corta en el momento |
+| `POST /platform/security/2fa/setup`, `/enable` | Cada uno | Activa los dos pasos o los pasa a otra app. Con los dos pasos activos, `setup` pide también el código |
+| `GET/PUT /platform/soporte/contacto` | Completo | `{ whatsapp, correo, horario }` que ven las inmobiliarias |
+| `GET /platform/tenants/:id/soporte` | Los dos | Los accesos que dio la inmobiliaria y quién entró |
+| `POST /platform/tenants/:id/soporte/pedir` | Los dos | Les avisa a sus administradores |
+| `POST /platform/tenants/:id/soporte/entrar` | Los dos | `{ url }` del panel, con un código que sirve una vez y por un minuto |
+| `GET /soporte` | `admin`, `agente` | El contacto y el acceso abierto, si hay |
+| `GET/POST /cuenta/soporte`, `POST /cuenta/soporte/cortar` | `admin` | Da acceso por `{ horas }`, de 1 a 24, o lo corta |
+| `POST /auth/soporte` | Pública | Cambia el código por la sesión de soporte |
+
+La sesión de soporte ve lo que ve el administrador que dio el permiso. Termina con el permiso, no se renueva, y se corta si lo cierran o si esa persona deja el equipo. No puede guardar: `requireAuth` rechaza todo lo que no sea una consulta y cada transacción se abre en solo lectura, así que Postgres también lo rechaza.
+
 ### Gestión de clientes
 
 Todas exigen `super_admin`. Cada cambio queda en `platform_audit` con su `detalle`: `cambios: [{ campo, antes, despues }]` o datos sueltos.
