@@ -9,6 +9,7 @@ import { ApiError } from "../../lib/errors.js";
 import { exigirEspacio } from "../../lib/espacio.js";
 import { sealTransfer } from "../../lib/file-transfer-tickets.js";
 import { cupoRestante, registrarConsumoIA } from "../../lib/limites.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { deleteRentalPdf, newDocumentKey, readRentalPdf, saveRentalPdf } from "../../lib/rental-documents-storage.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -268,7 +269,7 @@ export function leerPendientes() {
   if (config.NODE_ENV === "test") return;
   while (activos < EN_PARALELO) {
     activos += 1;
-    void (async () => { while (await leerSiguiente()); })().catch(() => console.error("[importar] No se pudo revisar la cola de contratos."))
+    void latido("contratos", async () => { while (await leerSiguiente()); }).catch(() => console.error("[importar] No se pudo revisar la cola de contratos."))
       .finally(() => { activos -= 1; });
   }
 }

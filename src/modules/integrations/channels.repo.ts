@@ -96,3 +96,9 @@ export function findTenantByZernioAccountId(tx: Tx, zernioAccountId: string) {
     select: { id: true, tenantId: true, canal: true, zernioAccountId: true }
   });
 }
+
+/** Lo que Zernio informa de una cuenta. Avisa solo si cambió, y devuelve eso. */
+export async function canalRevisado(tx: Tx, zernioAccountId: string, conectado: boolean, motivo: string | null = null) {
+  const [{ cambio }] = await tx.$queryRaw<[{ cambio: boolean }]>`SELECT canal_revisado(${zernioAccountId}, ${conectado}, ${motivo}) AS cambio`;
+  return cambio;
+}

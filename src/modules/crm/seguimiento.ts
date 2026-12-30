@@ -1,4 +1,5 @@
 import type { Lead } from "@prisma/client";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import { config } from "../../config.js";
 import { politica, baseRegla } from "./politica.js";
@@ -92,7 +93,7 @@ export function iniciarSeguimientos() {
   const tick = async () => {
     if (ocupado) return;
     ocupado = true;
-    try { await procesarSeguimientos(); }
+    try { await latido("plazos", () => procesarSeguimientos()); }
     catch { console.error("[crm] Falló la revisión de plazos."); }
     finally { ocupado = false; }
   };

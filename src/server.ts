@@ -11,6 +11,7 @@ import { startFollowupWorker } from "./modules/agent/followup.worker.js";
 import { startHandoffWorker } from "./modules/agent/handoff.worker.js";
 import { startPushWorker } from "./modules/push/worker.js";
 import { startAvisosWorker } from "./modules/avisos/service.js";
+import { startSaludWorker } from "./modules/salud/service.js";
 
 import {startVaultTrashWorker} from "./modules/rentals/trash.worker.js";
 
@@ -38,6 +39,7 @@ const http = app.listen(config.PORT, () => {
   iniciarOportunidades();
   startPushWorker();
   startAvisosWorker();
+  startSaludWorker();
 });
 
 conectarBandeja(http);

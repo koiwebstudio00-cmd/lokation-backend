@@ -3,6 +3,7 @@ import { validarNovedad } from "./busquedas.js";
 import { propiedadesEnMensaje } from "./propiedades-compartidas.js";
 import { plantillaParaChat } from "../integrations/templates.js";
 import { ApiError } from "../../lib/errors.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { ZernioApiError } from "../../lib/zernio.js";
@@ -126,7 +127,7 @@ export function iniciarDespachoHumano() {
   const tick = async () => {
     if (ocupado) return;
     ocupado = true;
-    try { for (let i = 0; i < 25 && await despacharRespuesta(); i++) { /* drenar pendientes */ } }
+    try { await latido("respuestas", async () => { for (let i = 0; i < 25 && await despacharRespuesta(); i++) { /* drenar pendientes */ } }); }
     catch { console.error("[bandeja] Falló el despacho de respuestas."); }
     finally { ocupado = false; }
   };

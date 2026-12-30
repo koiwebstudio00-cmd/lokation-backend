@@ -6,6 +6,7 @@
 // aviso de la campana queda igual: el push es un canal extra.
 import { enlaceDe } from "../avisos/enlaces.js";
 import { enviarPush, PushDispositivoMuerto } from "../../lib/push.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 
 const WORKER_CTX = { rol: "worker" as const };
@@ -141,7 +142,7 @@ export function startPushWorker() {
   timer = setInterval(() => {
     if (corriendo) return;
     corriendo = true;
-    processPushOnce()
+    latido("push", () => processPushOnce())
       .catch((err) => console.error("[push] worker error:", err))
       .finally(() => {
         corriendo = false;

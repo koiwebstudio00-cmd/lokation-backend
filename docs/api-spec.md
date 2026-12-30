@@ -451,6 +451,21 @@ En el panel, `GET /avisos-fijos` y `POST /avisos-fijos/:id/cerrar` son de la per
 
 Los correos salen de una cola con cuatro intentos en 36 minutos. `POST /webhooks/resend`, fuera de `/v1`, recibe de Resend si cada uno llegó, se abrió o rebotó; exige la firma con `RESEND_WEBHOOK_SECRET`.
 
+### Salud del servicio
+
+Solo `super_admin`, bajo `/platform/salud`. Da estados, fechas y cantidades; nunca el contenido de un chat ni datos de un cliente.
+
+| Ruta | Resultado |
+| --- | --- |
+| `GET /` | `servicios` (base, Martina, Zernio, correo, disco y respaldo), `procesos` (cada tarea automática, su última vuelta y lo que tiene en espera) e `incidentes` de 30 días |
+| `POST /revisar` | Revisa todos los servicios en el momento. Solos se revisan cada minuto, y Zernio cada cinco |
+| `GET /canales?inmobiliaria=` | WhatsApp e Instagram de cada una: estado, último mensaje recibido y enviado, envíos con problemas y plantillas rechazadas o pausadas |
+| `GET /fallas`, `POST /fallas/reintentar` | Lo que falló en siete días. `{ tipo, id? }`; sin `id`, todas las de ese tipo. Solo lo que no puede mandarse dos veces: `entrante` (hasta 24 h), `plazo`, `webhook`, `correo` y `push` |
+
+Un servicio caído o una tarea detenida abre un incidente, avisa a los diez minutos y otra vez al volver. Un canal avisa en el momento. `channel_accounts.estado` pasa a `error` cuando Zernio informa que se desconectó, y vuelve a `activa` si se recupera o si entra un mensaje; `desconectada` es cuando lo quitaron desde el panel.
+
+`POST /webhooks/respaldo`, fuera de `/v1`, recibe el aviso de Dokploy al terminar cada respaldo, con `Authorization: Bearer` y `BACKUP_WEBHOOK_SECRET`.
+
 ### Gestión de clientes
 
 Todas exigen `super_admin`. Cada cambio queda en `platform_audit` con su `detalle`: `cambios: [{ campo, antes, despues }]` o datos sueltos.

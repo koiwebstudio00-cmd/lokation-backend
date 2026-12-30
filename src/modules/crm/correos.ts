@@ -1,4 +1,5 @@
 import { config } from "../../config.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { sendMail, mailConfigured, type Mail } from "../../lib/mailer.js";
 
@@ -35,7 +36,7 @@ export function iniciarCorreos() {
   setInterval(async ()=>{
     if (ocupado) return;
     ocupado=true;
-    try { await procesarCorreos(); }
+    try { await latido("correos_consultas", () => procesarCorreos()); }
     catch { console.error("[crm] No se pudo procesar la cola de correos."); }
     finally { ocupado=false; }
   },5000).unref();

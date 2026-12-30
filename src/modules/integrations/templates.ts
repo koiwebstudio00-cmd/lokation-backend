@@ -6,6 +6,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { ApiError } from "../../lib/errors.js";
 import { exigirFuncion, tieneFuncion } from "../../lib/funciones.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { ZernioApiError, zernioFetch } from "../../lib/zernio.js";
@@ -261,5 +262,5 @@ export async function revisarPlantillas() {
   }
 }
 export function startTemplateWorker() {
-  setInterval(() => void revisarPlantillas().catch(() => console.error("[plantillas] Falló la revisión.")), 10 * 60_000).unref();
+  setInterval(() => void latido("plantillas", revisarPlantillas).catch(() => console.error("[plantillas] Falló la revisión.")), 10 * 60_000).unref();
 }

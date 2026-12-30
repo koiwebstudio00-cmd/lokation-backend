@@ -2,6 +2,7 @@ import { plantillaParaChat } from "../integrations/templates.js";
 import { providerMessageId, type SendResult } from "./dispatch.service.js";
 import { zernioFetch } from "../../lib/zernio.js";
 import { cupoRestante } from "../../lib/limites.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 import * as agentRepo from "./repo.js";
 import { correspondeInsistir } from "./seguimiento-criterio.js";
@@ -233,7 +234,7 @@ export function startFollowupWorker() {
   timer = setInterval(() => {
     if (running) return;
     running = true;
-    processFollowupsOnce()
+    latido("seguimientos", () => processFollowupsOnce())
       .catch((error) => console.error("[followups] worker error:", error))
       .finally(() => {
         running = false;

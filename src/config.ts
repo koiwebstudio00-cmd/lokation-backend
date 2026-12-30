@@ -34,6 +34,8 @@ const envSchema = z.object({
   RESEND_API_KEY: z.string().optional(),
   // Para saber si cada correo llegó y se abrió. Sin esto queda en "enviado".
   RESEND_WEBHOOK_SECRET: z.string().optional(),
+  // Dokploy avisa cada respaldo de la base a /webhooks/respaldo con este valor en Authorization: Bearer.
+  BACKUP_WEBHOOK_SECRET: z.string().min(16).optional().or(z.literal("").transform(() => undefined)),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().default(587),
   SMTP_USER: z.string().optional(),

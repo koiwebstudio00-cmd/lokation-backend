@@ -1,3 +1,4 @@
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { repartirSinVendedor, procesarVencidos } from "./service.js";
 
@@ -28,7 +29,7 @@ export function startHandoffWorker() {
     if (running) return;
     running = true;
     try {
-      await processHandoffsOnce();
+      await latido("reparto", () => processHandoffsOnce());
     } catch {
       console.error("[handoffs] No se pudieron leer las inmobiliarias. Se reintentará en la próxima pasada.");
     } finally {

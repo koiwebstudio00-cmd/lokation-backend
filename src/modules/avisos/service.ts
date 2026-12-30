@@ -3,6 +3,7 @@
 // lo que maneja la plataforma: sus activadores, los envíos, los textos y el historial.
 import { Prisma } from "@prisma/client";
 import { ApiError } from "../../lib/errors.js";
+import { latido, type Proceso } from "../../lib/latidos.js";
 import { mailConfigured } from "../../lib/mailer.js";
 import { runWithContext } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
@@ -117,17 +118,17 @@ export const enviarProgramados = (ahora = new Date()) => enWorker(Prisma.sql`SEL
 export const avisarSinUso = (ahora = new Date()) => enWorker(Prisma.sql`SELECT avisar_sin_uso(${ahora}) AS total`);
 
 export function startAvisosWorker() {
-  const tarea = (cada: number, nombre: string, hacer: () => Promise<unknown>) => {
+  const tarea = (cada: number, proceso: Proceso, hacer: () => Promise<unknown>) => {
     let ocupada = false;
     const tick = async () => {
       if (ocupada) return;
       ocupada = true;
-      try { await hacer(); } catch (error) { console.error(`[avisos] ${nombre}`, error); } finally { ocupada = false; }
+      try { await latido(proceso, hacer); } catch (error) { console.error(`[avisos] Falló la tarea ${proceso}.`, error); } finally { ocupada = false; }
     };
     setInterval(() => void tick(), cada).unref();
     void tick();
   };
-  tarea(5_000, "No se pudo procesar la cola de correos.", () => procesarCorreos());
-  tarea(30_000, "No se pudieron mandar los avisos programados.", () => enviarProgramados());
-  tarea(3_600_000, "Falló la revisión de cada hora.", async () => { await avisarSinUso(); await purgarCorreos(); });
+  tarea(5_000, "correos", () => procesarCorreos());
+  tarea(30_000, "avisos", () => enviarProgramados());
+  tarea(3_600_000, "uso", async () => { await avisarSinUso(); await purgarCorreos(); });
 }

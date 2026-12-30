@@ -1,5 +1,6 @@
 import { config } from "../../config.js";
 import { Prisma } from "@prisma/client";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { actualizarIndices, leerIndices, proponer, sumarMeses } from "./indices.js";
 
@@ -44,12 +45,13 @@ export function startRentalBillingWorker() {
     running = true;
     try {
       if (Date.now() - indicesAl > 6 * HORA) {
-        const fallas = await actualizarIndices();
-        if (fallas.length) console.error("[alquileres] No se pudieron actualizar los índices: " + fallas.join(", "));
-        else indicesAl = Date.now();
+        await latido("indices", async () => {
+          const fallas = await actualizarIndices();
+          if (fallas.length) throw new Error("No se pudieron actualizar los índices: " + fallas.join(", "));
+          indicesAl = Date.now();
+        }).catch((error: Error) => console.error("[alquileres]", error.message));
       }
-      await issueRentalCharges();
-      await notifyAdjustments();
+      await latido("cargos", async () => { await issueRentalCharges(); await notifyAdjustments(); });
     } catch (error) {
       console.error("[alquileres] No se pudieron emitir los cargos", error);
     } finally {

@@ -17,6 +17,7 @@ import { config } from "../../config.js";
 import { signAgentServiceToken } from "../../lib/agent-service-token.js";
 import { emitEvent } from "../../lib/events.js";
 import { cupoRestante, registrarConsumoIA } from "../../lib/limites.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 import * as channels from "./channels.repo.js";
 import { sincronizarPlantillas } from "./templates.js";
@@ -40,7 +41,7 @@ interface ZernioEventPayload {
   // Zernio manda los dos y son el mismo valor: `id` y `accountId` ("canonical
   // field for account filtering", según la doc). Aceptamos ambos para no
   // depender de cuál incluya cada tipo de evento.
-  account?: { id?: string; accountId?: string; platform?: string };
+  account?: { id?: string; accountId?: string; platform?: string; reason?: string };
   message?: {
     id?: string;
     platformMessageId?: string;
@@ -250,7 +251,11 @@ async function ingresarEvento(event: PendingEvent): Promise<{hiloCrm?:string;dup
   const providerId = p.message?.platformMessageId ?? p.message?.id;
 
   if (![account, thread, providerId].every(v => typeof v === "string") || !account || !thread || !providerId) return {};
-  const cuenta = await runWithContext(WORKER_CTX, tx => channels.findTenantByZernioAccountId(tx, account));
+  const cuenta = await runWithContext(WORKER_CTX, async tx => {
+    // Si escriben a una cuenta que figuraba caída, es que volvió.
+    if (await channels.canalRevisado(tx, account, true)) console.info("[zernio-events] Volvió una cuenta que figuraba desconectada.");
+    return channels.findTenantByZernioAccountId(tx, account);
+  });
   if (!cuenta || (p.account?.platform && cuenta.canal !== p.account.platform)) return {};
   const canal = cuenta.canal;
   if (canal !== "whatsapp" && canal !== "instagram" && canal !== "web") return {};
@@ -374,6 +379,12 @@ async function procesarGrupo(grupo: PendingEvent[]): Promise<ResultadoEvento> {
   const primero = grupo[0]!;
   const accountId = accountIdDe(payloadDe(primero));
   if (!accountId) return { ok: false, permanente: true, error: "evento sin account.id" };
+  if (primero.evento === "account.connected" || primero.evento === "account.disconnected") {
+    // Si la desconectaron desde el panel ya figura así, y no cambia nada.
+    const motivo = payloadDe(primero).account?.reason;
+    await runWithContext(WORKER_CTX, (tx) => channels.canalRevisado(tx, accountId, primero.evento === "account.connected", typeof motivo === "string" ? motivo.slice(0, 300) : null));
+    return { ok: true };
+  }
 
   const cuenta = await runWithContext(WORKER_CTX, (tx) =>
     channels.findTenantByZernioAccountId(tx, accountId)
@@ -458,7 +469,7 @@ async function procesarGrupo(grupo: PendingEvent[]): Promise<ResultadoEvento> {
   }
   if (["message.delivered","message.read","message.failed"].includes(primero.evento)) await registrarAcuse(cuenta, primero);
   // Otros eventos (message.sent de cloud_api, delivered/read/failed,
-  // conversation.started, account.disconnected) se auditan sin despertar a Martina.
+  // conversation.started) se auditan sin despertar a Martina.
 
   return { ok: true };
 }
@@ -612,12 +623,12 @@ export function startZernioEventsWorker() {
   ingesta = setInterval(async () => {
     if (ingresando) return;
     ingresando = true;
-    try { await ingresarPendientes(); } catch { console.error("[bandeja] Falló la ingesta."); }
+    try { await latido("ingreso", ingresarPendientes); } catch { console.error("[bandeja] Falló la ingesta."); }
     finally { ingresando = false; }
   }, 500);
   ingesta.unref();
   timer = setInterval(() => {
-    processChannelEventsOnce().catch((err) => console.error("[zernio-events] worker error:", err));
+    latido("turnos", () => processChannelEventsOnce()).catch((err) => console.error("[zernio-events] worker error:", err));
   }, 5_000);
   timer.unref();
 }

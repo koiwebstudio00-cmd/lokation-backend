@@ -88,6 +88,8 @@ reintento: el receptor debe deduplicar por `X-Ubikka-Delivery`.
 
 ## 7. Webhook entrante de Zernio
 
+En Zernio, el webhook tiene que incluir los eventos `account.connected` y `account.disconnected`: con ellos Cubiko cambia el estado del canal y avisa a la inmobiliaria y a la plataforma. Sin ellos se entera igual, por la revisión de cada cinco minutos.
+
 El endpoint `POST /webhooks/zernio` recibe eventos de WhatsApp antes del parser JSON global para poder verificar la firma HMAC sobre el body crudo. El backend deduplica por id de evento y procesa la cola de forma asíncrona:
 
 - `message.received`: agrupa mensajes por cuenta y conversación durante `ZERNIO_BUFFER_MS` (8 s por defecto) y lo manda como un turno a `agent-ia`. El mensaje ya quedó en Consultas: si Martina no está habilitada, está pausada o completó su cupo del mes, lo atiende el equipo.

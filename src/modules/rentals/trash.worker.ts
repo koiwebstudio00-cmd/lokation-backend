@@ -1,3 +1,4 @@
+import {latido} from '../../lib/latidos.js';
 import {runWithContext} from '../../lib/prisma.js';
 import {deleteRentalPdf} from '../../lib/rental-documents-storage.js';
 
@@ -20,7 +21,7 @@ let timer:NodeJS.Timeout|null=null;
 let running=false;
 export function startVaultTrashWorker(){
  if(timer)return;
- const tick=async()=>{if(running)return;running=true;try{await purgeExpiredVaultFiles();}catch{console.error('[vault-trash] worker unavailable; retry scheduled');}finally{running=false;}};
+ const tick=async()=>{if(running)return;running=true;try{await latido("papelera",()=>purgeExpiredVaultFiles());}catch{console.error('[vault-trash] worker unavailable; retry scheduled');}finally{running=false;}};
  timer=setInterval(()=>{void tick();},60_000);timer.unref();void tick();
 }
 export function stopVaultTrashWorker(){if(timer)clearInterval(timer);timer=null;}

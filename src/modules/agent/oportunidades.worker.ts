@@ -1,4 +1,5 @@
 import { cupoRestante } from "../../lib/limites.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext } from "../../lib/prisma.js";
 import { revisarInventario, textoOferta } from "./busquedas.js";
 import { dispatchAgentMessage } from "./dispatch.service.js";
@@ -35,16 +36,18 @@ export function iniciarOportunidades() {
     if (ocupado) return;
     ocupado = true;
     try {
-      await revisarInventario();
-      const tenants = await runWithContext({ rol: "auth" }, (tx) =>
-        tx.tenant.findMany({ where: { estado: "activo", agentEnabled: true }, select: { id: true } }));
-      for (const { id } of tenants) {
-        try {
-          await enviarNovedades(id);
-        } catch {
-          console.error("[martina] No se pudieron despachar las novedades de la inmobiliaria", id);
+      await latido("novedades", async () => {
+        await revisarInventario();
+        const tenants = await runWithContext({ rol: "auth" }, (tx) =>
+          tx.tenant.findMany({ where: { estado: "activo", agentEnabled: true }, select: { id: true } }));
+        for (const { id } of tenants) {
+          try {
+            await enviarNovedades(id);
+          } catch {
+            console.error("[martina] No se pudieron despachar las novedades de la inmobiliaria", id);
+          }
         }
-      }
+      });
     } catch {
       console.error("[martina] Falló la revisión de inventario.");
     } finally {

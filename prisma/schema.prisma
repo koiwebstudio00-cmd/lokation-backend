@@ -529,6 +529,7 @@ model Tenant {
   martinaVisitantes MartinaVisitante[]
   plan              Plan?              @relation(fields: [planId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   consumo           ConsumoMensual[]
+  incidentes Incidente[]
 
   @@map("tenants")
 }
@@ -2249,6 +2250,33 @@ model Envio {
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@map("envios")
+}
+
+/// Último resultado de cada servicio y tarea automática.
+model Salud {
+  clave   String    @id
+  ok      Boolean
+  detalle String?
+  al      DateTime  @db.Timestamptz(6)
+  okAl    DateTime? @map("ok_al") @db.Timestamptz(6)
+
+  @@map("salud")
+}
+
+/// Algo que dejó de andar. Se abre y se cierra solo.
+model Incidente {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clave      String
+  tenantId   String?   @map("tenant_id") @db.Uuid
+  nombre     String
+  detalle    String?
+  desde      DateTime  @db.Timestamptz(6)
+  avisadoAt  DateTime? @map("avisado_at") @db.Timestamptz(6)
+  resueltoAt DateTime? @map("resuelto_at") @db.Timestamptz(6)
+  tenant     Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([desde(sort: Desc)], map: "incidentes_fecha")
+  @@map("incidentes")
 }
 
 // Datos internos de una propiedad (1 a 1). Nunca salen por el sitio, el export,

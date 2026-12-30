@@ -59,6 +59,7 @@ import { userRoutes } from "./modules/users/routes.js";
 import { webhookRoutes } from "./modules/webhooks/routes.js";
 import { avisosRoutes } from "./modules/avisos/routes.js";
 import { resendWebhookRoutes } from "./modules/avisos/webhook.js";
+import { respaldoRoutes, saludRoutes } from "./modules/salud/routes.js";
 
 export function buildApp() {
   const app = express();
@@ -89,6 +90,7 @@ export function buildApp() {
   app.use("/media", localStorageRouter());
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
+  app.use("/webhooks/respaldo", respaldoRoutes);
 
   const v1 = express.Router();
   v1.use(healthRoutes);
@@ -102,6 +104,7 @@ export function buildApp() {
   v1.use(notificationRoutes);
   v1.use(pushRoutes);
   v1.use(avisosRoutes);
+  v1.use(saludRoutes);
   v1.use(authRoutes);
   v1.use(platformRoutes);
   v1.use(suscripcionRoutes);

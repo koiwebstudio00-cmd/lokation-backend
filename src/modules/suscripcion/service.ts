@@ -3,6 +3,7 @@ import { ApiError } from "../../lib/errors.js";
 import { espacioUsadoMb } from "../../lib/espacio.js";
 import type { Limites } from "../../lib/limites.js";
 import { dataCopyEmail, mailConfigured } from "../../lib/mailer.js";
+import { latido } from "../../lib/latidos.js";
 import { runWithContext, type Tx } from "../../lib/prisma.js";
 import type { AccessClaims } from "../../lib/tokens.js";
 import { enviarCorreo } from "../avisos/correos.js";
@@ -148,9 +149,12 @@ export async function guardarFotos(hoy = rentalDay()) {
 }
 export function startSubscriptionWorker() {
   const tick = async () => {
-    await aplicarPlanes().catch((error) => console.error("[suscripción] No se pudieron aplicar los cambios de plan", error));
-    await avisarSuscripciones().catch((error) => console.error("[suscripción] No se pudieron enviar los avisos", error));
-    await guardarFotos().catch((error) => console.error("[suscripción] No se pudo guardar la foto del mes", error));
+    // Las tres se intentan siempre. Si falla alguna, queda a la vista en Salud.
+    await latido("suscripciones", async () => {
+      const fallas: unknown[] = [];
+      for (const paso of [aplicarPlanes, avisarSuscripciones, guardarFotos]) await paso().catch((error) => fallas.push(error));
+      if (fallas.length) throw fallas[0];
+    }).catch((error) => console.error("[suscripción] Falló la revisión de cada hora", error));
   };
   setInterval(() => void tick(), 3_600_000).unref();
   void tick();
