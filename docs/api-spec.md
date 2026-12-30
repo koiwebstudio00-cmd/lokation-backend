@@ -416,6 +416,10 @@ No se borra nada: al volver a incluirla, los datos están como quedaron.
 
 El mes es calendario, en horario de Tucumán. Se avisa a los administradores al 80 % y al completar cada cupo; al completarlo también a la plataforma. Un mensaje se cuenta al enviarse: borrar la consulta no devuelve cupo.
 
+### Inicio de la plataforma
+
+`GET /platform/inicio`, solo `super_admin`: `invitaciones` de cuentas en las que no entró nadie, `sinComprobante` (cuántos pagos), `feedback` sin respuesta, `cupos` mensuales completos, `puesta` en marcha de cada inmobiliaria activa y la última `actividad`. En `puesta`, cada paso es sí o no; falta la clave de lo que su plan no incluye. Los vencimientos y los pedidos salen de `GET /tenants`.
+
 ### Gestión de clientes
 
 Todas exigen `super_admin`. Cada cambio queda en `platform_audit` con su `detalle`: `cambios: [{ campo, antes, despues }]` o datos sueltos.

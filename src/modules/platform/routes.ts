@@ -7,6 +7,7 @@ import { setAuthCookies } from "../../lib/cookies.js";
 import { funcionesSchema } from "../../lib/funciones.js";
 import { limitesSchema } from "../../lib/limites.js";
 import * as clientes from "./clientes.js";
+import { inicio } from "./inicio.js";
 import * as planes from "./planes.js";
 import * as platform from "./service.js";
 import * as security from "./security.js";
@@ -80,6 +81,7 @@ platformRoutes.delete("/platform/tenants/:id", async (req, res) => {
   await clientes.borrar(req.auth!, uuid.parse(req.params.id), confirmacion);
   res.json({ ok: true });
 });
+platformRoutes.get("/platform/inicio", async (req, res) => res.json(await inicio(req.auth!)));
 platformRoutes.get("/platform/actividad", async (req, res) => {
   const filtro = z.object({ inmobiliaria: uuid.optional(), persona: uuid.optional(), tipo: z.enum(["clientes", "pagos", "planes", "equipo"]).optional(),
     pagina: z.coerce.number().int().min(1).max(10_000).default(1) }).parse(req.query);
